@@ -1530,6 +1530,13 @@ def testReadBitrixInvoiceSummaryPageReturnsHtmlPage() -> None:
     assert "filter-row" in body
     assert "filter-actions" in body
     assert ".filter-stack { display: flex" in body
+    assert '<div class="filter-stage-actions">' in body
+    assert "grid-template-columns: minmax(0, 1fr) auto" in body
+    assert ".filter-pipeline select { width: 100%; min-width: 0" in body
+    assert "min-width: min(70vw, 520px)" not in body
+    assert body.index('class="filter-stage-actions"') < body.index('id="summaryPipelineStageSelect"')
+    assert body.index('id="summaryPipelineStageSelect"') < body.index('id="summaryReloadButton"')
+    assert body.index('id="summaryReloadButton"') < body.index('id="summaryExportButton"')
     assert "flex-direction: column; align-items: stretch" in body
     assert "border: 0" in body
     assert "background: transparent" in body

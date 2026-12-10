@@ -16928,9 +16928,16 @@ def buildBitrixInvoiceSummaryPage() -> str:
       background: transparent;
     }
     .filter-row { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; }
-    .filter-row label { min-width: 210px; }
-    .filter-card-wide label { width: min(38vw, 520px); min-width: min(70vw, 420px); }
+    .filter-settings { width: min(500px, 100%); }
+    .filter-row label { flex: 1 1 140px; min-width: 0; }
+    .filter-row .filter-date-field { flex-basis: 174px; }
+    .filter-row input, .filter-row select { width: 100%; min-width: 0; }
+    .filter-stage-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; width: min(400px, 100%); }
+    .filter-pipeline { grid-template-columns: minmax(0, 1fr); }
     .filter-actions { align-self: flex-end; display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
+    @media (max-width: 420px) {
+      .filter-stage-actions { grid-template-columns: minmax(0, 1fr); }
+    }
     label { display: grid; gap: 6px; color: var(--muted); font-weight: 600; }
     input, select {
       min-height: 42px;
@@ -16941,7 +16948,7 @@ def buildBitrixInvoiceSummaryPage() -> str:
       background: #ffffff;
       color: var(--ink);
     }
-    select[multiple] { min-width: min(70vw, 520px); min-height: 90px; padding: 8px 10px; }
+    .filter-pipeline select { width: 100%; min-width: 0; min-height: 90px; padding: 8px 10px; }
     .status { margin: 14px 0; color: var(--muted); }
     .status.is-error { color: #b63d00; }
     .table-wrap { width: 100%; max-width: 100%; overflow-x: auto; overflow-y: visible; position: relative; border: 1px solid var(--line); border-radius: 14px; background: #ffffff; }
@@ -17037,12 +17044,12 @@ __BITRIX_TOP_NAV__
     </header>
     <section class="panel">
       <div class="filter-stack">
-        <div class="filter-card">
+        <div class="filter-card filter-settings">
           <div class="filter-row">
             <label>Год
               <input id="summaryYearInput" type="number" min="2000" max="2100" step="1">
             </label>
-            <label>Даты счетов
+            <label class="filter-date-field">Даты счетов
               <select id="summaryDateFieldSelect">
                 <option value="begin_date">Дата выставления</option>
                 <option value="close_date">Срок оплаты</option>
@@ -17064,14 +17071,14 @@ __BITRIX_TOP_NAV__
             </label>
           </div>
         </div>
-        <div class="filter-card filter-card-wide">
-          <label>Воронка/стадия/счет
+        <div class="filter-stage-actions">
+          <label class="filter-pipeline">Воронка/стадия/счет
             <select id="summaryPipelineStageSelect" multiple size="5"></select>
           </label>
-        </div>
-        <div class="filter-card filter-actions">
-          <button class="button button-primary" id="summaryReloadButton" type="button">Показать</button>
-          <button class="button" id="summaryExportButton" type="button">Выгрузить в Excel</button>
+          <div class="filter-actions">
+            <button class="button button-primary" id="summaryReloadButton" type="button">Показать</button>
+            <button class="button" id="summaryExportButton" type="button">Выгрузить в Excel</button>
+          </div>
         </div>
       </div>
       <div class="status" id="summaryStatus">Загружаю сводный отчет...</div>
