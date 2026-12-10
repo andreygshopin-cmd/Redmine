@@ -613,6 +613,8 @@ def ensureBitrixDealSnapshotTables() -> None:
                         assigned_by_id BIGINT,
                         assigned_by_name TEXT,
                         opportunity DOUBLE PRECISION,
+                        amount_includes_vat TEXT,
+                        amount_without_vat DOUBLE PRECISION,
                         currency_id TEXT,
                         deal_id BIGINT,
                         company_id BIGINT,
@@ -643,6 +645,8 @@ def ensureBitrixDealSnapshotTables() -> None:
             connection.execute(text("ALTER TABLE bitrix_crm_snapshot_items ADD COLUMN IF NOT EXISTS energy_products TEXT"))
             connection.execute(text("ALTER TABLE bitrix_crm_snapshot_items ADD COLUMN IF NOT EXISTS stage_group TEXT"))
             connection.execute(text("ALTER TABLE bitrix_crm_snapshot_items ADD COLUMN IF NOT EXISTS pipeline_stage_invoice TEXT"))
+            connection.execute(text("ALTER TABLE bitrix_crm_snapshot_items ADD COLUMN IF NOT EXISTS amount_includes_vat TEXT"))
+            connection.execute(text("ALTER TABLE bitrix_crm_snapshot_items ADD COLUMN IF NOT EXISTS amount_without_vat DOUBLE PRECISION"))
 
             connection.execute(
                 text(
@@ -5419,6 +5423,28 @@ def _readBitrixInvoiceExtraField(
     return _formatBitrixCustomFieldValue(item.get(fieldName), valueMap)
 
 
+def _normalizeBitrixInvoiceVatFlag(value: object) -> str | None:
+    if value is None or value == "":
+        return None
+
+    normalizedValue = str(value).strip().lower()
+    if normalizedValue in {"1", "y", "yes", "true", "да"}:
+        return "Да"
+    if normalizedValue in {"0", "n", "no", "false", "нет"}:
+        return "Нет"
+    return str(value)
+
+
+def _parseBitrixMoney(value: object) -> float | None:
+    if value is None or value == "":
+        return None
+
+    amountText = str(value).split("|", 1)[0].replace("\u00a0", "").replace(" ", "").strip()
+    if "," in amountText and "." not in amountText:
+        amountText = amountText.replace(",", ".")
+    return _toFloatOrNone(amountText)
+
+
 def createBitrixDealSnapshot(
     deals: Sequence[dict[str, object]],
     capturedForDate: str,
@@ -5963,6 +5989,18 @@ def _normalizeBitrixCrmSnapshotItems(
         dealId = _toIntOrNone(item.get("parentId2") or item.get("PARENT_ID_2") or item.get("dealId") or item.get("DEAL_ID"))
         companyId = _toIntOrNone(item.get("companyId") or item.get("COMPANY_ID") or item.get("UF_COMPANY_ID"))
         categoryId = _toIntOrNone(item.get("categoryId") or item.get("CATEGORY_ID"))
+        amountIncludesVat = _readBitrixInvoiceExtraField(
+            item,
+            "amount_includes_vat",
+            invoiceExtraFieldNames,
+            invoiceExtraFieldValueMaps,
+        )
+        amountWithoutVat = _readBitrixInvoiceExtraField(
+            item,
+            "amount_without_vat",
+            invoiceExtraFieldNames,
+            invoiceExtraFieldValueMaps,
+        )
         normalizedItems.append(
             {
                 "entity_type": entityType,
@@ -5973,6 +6011,8 @@ def _normalizeBitrixCrmSnapshotItems(
                 "assigned_by_id": assignedById,
                 "assigned_by_name": assignedByNames.get(assignedById or 0),
                 "opportunity": _toFloatOrNone(item.get("opportunity") or item.get("OPPORTUNITY") or item.get("PRICE")),
+                "amount_includes_vat": _normalizeBitrixInvoiceVatFlag(amountIncludesVat),
+                "amount_without_vat": _parseBitrixMoney(amountWithoutVat),
                 "currency_id": item.get("currencyId") or item.get("CURRENCY_ID") or item.get("CURRENCY"),
                 "deal_id": dealId,
                 "company_id": companyId,
@@ -6058,13 +6098,15 @@ def createBitrixCrmSnapshot(
             """
             INSERT INTO bitrix_crm_snapshot_items (
                 snapshot_run_id, entity_type, item_id, title, status_id, status_name,
-                assigned_by_id, assigned_by_name, opportunity, currency_id, deal_id, company_id,
+                assigned_by_id, assigned_by_name, opportunity, amount_includes_vat, amount_without_vat,
+                currency_id, deal_id, company_id,
                 company_name, category_id, category_name, begin_date, close_date,
                 kot_products, products, energy_products, stage_group, pipeline_stage_invoice,
                 created_time, updated_time, raw_payload
             ) VALUES (
                 :snapshot_run_id, :entity_type, :item_id, :title, :status_id, :status_name,
-                :assigned_by_id, :assigned_by_name, :opportunity, :currency_id, :deal_id, :company_id,
+                :assigned_by_id, :assigned_by_name, :opportunity, :amount_includes_vat, :amount_without_vat,
+                :currency_id, :deal_id, :company_id,
                 :company_name, :category_id, :category_name, :begin_date, :close_date,
                 :kot_products, :products, :energy_products, :stage_group, :pipeline_stage_invoice,
                 :created_time, :updated_time, CAST(:raw_payload AS JSONB)
@@ -6274,6 +6316,8 @@ def getBitrixCrmSnapshotItems(
             "assigned_by_id": "CAST(assigned_by_id AS TEXT)",
             "assigned_by_name": "assigned_by_name",
             "opportunity": "CAST(opportunity AS TEXT)",
+            "amount_includes_vat": "amount_includes_vat",
+            "amount_without_vat": "CAST(amount_without_vat AS TEXT)",
             "company_id": "CAST(company_id AS TEXT)",
             "company_name": "company_name",
             "deal_id": f"CONCAT_WS(' ', CAST(deal_id AS TEXT), {BITRIX_INVOICE_DEAL_TITLE_SQL})",
@@ -6308,7 +6352,8 @@ def getBitrixCrmSnapshotItems(
             text(
                 f"""
                 SELECT id, snapshot_run_id, entity_type, item_id, title, status_id, status_name,
-                       assigned_by_id, assigned_by_name, opportunity, currency_id, deal_id, company_id,
+                       assigned_by_id, assigned_by_name, opportunity, amount_includes_vat, amount_without_vat,
+                       currency_id, deal_id, company_id,
                        company_name, category_id, category_name, begin_date, close_date,
                        kot_products, products, energy_products, stage_group, pipeline_stage_invoice,
                        {BITRIX_INVOICE_STAGE_SQL} AS invoice_stage,
@@ -6341,6 +6386,7 @@ def getBitrixInvoiceSummary(
     dateField: str = "begin_date",
     capturedForDate: str | None = None,
     pipelineStages: Sequence[str] | None = None,
+    amountMode: str = "with_vat",
 ) -> dict[str, object]:
     if engine is None:
         raise RuntimeError("DATABASE_URL is not set")
@@ -6349,6 +6395,13 @@ def getBitrixInvoiceSummary(
     safeYear = int(year)
     if dateField not in {"begin_date", "close_date"}:
         raise ValueError("dateField must be begin_date or close_date")
+    amountFields = {
+        "with_vat": "opportunity",
+        "without_vat": "amount_without_vat",
+    }
+    if amountMode not in amountFields:
+        raise ValueError("amountMode must be with_vat or without_vat")
+    amountExpression = amountFields[amountMode]
 
     selectedPipelineStages = [
         str(value).strip()
@@ -6395,6 +6448,7 @@ def getBitrixInvoiceSummary(
                 "snapshot_run": None,
                 "year": safeYear,
                 "date_field": dateField,
+                "amount_mode": amountMode,
                 "available_dates": listBitrixCrmSnapshotDates("invoice"),
                 "pipeline_stage_options": [],
                 "selected_pipeline_stages": selectedPipelineStages,
@@ -6433,7 +6487,7 @@ def getBitrixInvoiceSummary(
                 deal_id,
                 {dealTitleExpression} AS deal_title,
                 {monthExpression} AS month_number,
-                SUM(COALESCE(opportunity, 0)) AS amount
+                SUM(COALESCE({amountExpression}, 0)) AS amount
             FROM bitrix_crm_snapshot_items
             WHERE {whereSql}
             GROUP BY
@@ -6481,6 +6535,7 @@ def getBitrixInvoiceSummary(
         "snapshot_run": dict(run),
         "year": safeYear,
         "date_field": dateField,
+        "amount_mode": amountMode,
         "available_dates": listBitrixCrmSnapshotDates("invoice"),
         "pipeline_stage_options": pipelineStageOptions,
         "selected_pipeline_stages": selectedPipelineStages,

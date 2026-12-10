@@ -16309,6 +16309,8 @@ def buildBitrixCrmSnapshotPage(entityType: str, pageTitle: str, apiBasePath: str
             <col class="crm-col-deal">
             <col class="crm-col-title">
             <col class="crm-col-amount">
+            <col class="crm-col-vat-flag">
+            <col class="crm-col-amount-without-vat">
             <col class="crm-col-status">
             <col class="crm-col-responsible">
             <col class="crm-col-company">
@@ -16325,6 +16327,8 @@ def buildBitrixCrmSnapshotPage(entityType: str, pageTitle: str, apiBasePath: str
               <th>Сделка<br><input data-filter="deal_id"></th>
               <th>Название<br><input data-filter="title"></th>
               <th class="amount-header">Сумма<br><input data-filter="opportunity"></th>
+              <th>Сумма с НДС?<br><input data-filter="amount_includes_vat"></th>
+              <th class="amount-header">Сумма без НДС<br><input data-filter="amount_without_vat"></th>
               <th>Статус<br><select data-filter="status_name"><option value=""></option></select></th>
               <th>Ответственный<br><select data-filter="assigned_by_name"><option value=""></option></select></th>
               <th>Компания<br><input data-filter="company_name"></th>
@@ -16341,6 +16345,8 @@ def buildBitrixCrmSnapshotPage(entityType: str, pageTitle: str, apiBasePath: str
           <td class="mono">${formatDealLink(item.deal_id, item.deal_title)}</td>
           <td>${formatValue(item.title)}</td>
           <td class="mono amount-cell">${formatIntegerAmount(item.opportunity)}</td>
+          <td>${formatValue(item.amount_includes_vat)}</td>
+          <td class="mono amount-cell">${formatIntegerAmount(item.amount_without_vat)}</td>
           <td>${formatValue(item.status_name || item.status_id)}</td>
           <td>${formatValue(item.assigned_by_name || item.assigned_by_id)}</td>
           <td>${formatValue(item.company_name || item.company_id)}</td>
@@ -16382,7 +16388,7 @@ def buildBitrixCrmSnapshotPage(entityType: str, pageTitle: str, apiBasePath: str
           <td>${formatValue(item.energy_products)}</td>
           <td>${formatValue(item.product)}</td>
 """ if isInvoicePage else ""
-    emptyColspan = "17" if isInvoicePage else "8"
+    emptyColspan = "19" if isInvoicePage else "8"
     tableClass = "crm-table crm-table-invoice" if isInvoicePage else "crm-table crm-table-standard"
     return """<!doctype html>
 <html lang="ru">
@@ -16469,12 +16475,14 @@ def buildBitrixCrmSnapshotPage(entityType: str, pageTitle: str, apiBasePath: str
     .table-wrap { width: 100%; max-width: 100%; overflow-x: auto; overflow-y: visible; position: relative; border: 1px solid var(--line); border-radius: 14px; background: #ffffff; }
     table { width: var(--crm-table-width, 170ch); min-width: var(--crm-table-width, 170ch); max-width: var(--crm-table-width, 170ch); border-collapse: collapse; font-size: 0.92rem; table-layout: fixed; }
     .crm-table-standard { --crm-table-width: 170ch; }
-    .crm-table-invoice { --crm-table-width: 418ch; }
+    .crm-table-invoice { --crm-table-width: 448ch; }
     .crm-col-id { width: 8ch; }
     .crm-col-title { width: 50ch; }
     .crm-col-status { width: 20ch; }
     .crm-col-responsible { width: 20ch; }
     .crm-col-amount { width: 12ch; }
+    .crm-col-vat-flag { width: 14ch; }
+    .crm-col-amount-without-vat { width: 16ch; }
     .crm-col-company { width: 24ch; }
     .crm-col-deal { width: 50ch; }
     .crm-col-pipeline { width: 48ch; }
@@ -16914,7 +16922,7 @@ def buildBitrixInvoiceSummaryPage() -> str:
     .filter-row { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; }
     .filter-row label { min-width: 210px; }
     .filter-card-wide label { width: min(38vw, 520px); min-width: min(70vw, 420px); }
-    .filter-actions { align-self: flex-end; display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+    .filter-actions { align-self: flex-end; display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
     label { display: grid; gap: 6px; color: var(--muted); font-weight: 600; }
     input, select {
       min-height: 42px;
@@ -17032,6 +17040,12 @@ __BITRIX_TOP_NAV__
                 <option value="close_date">Срок оплаты</option>
               </select>
             </label>
+            <label>Что отображаем
+              <select id="summaryAmountModeSelect">
+                <option value="with_vat">Сумма с НДС</option>
+                <option value="without_vat">Сумма без НДС</option>
+              </select>
+            </label>
           </div>
           <div class="filter-row">
             <label>Срез для отчета
@@ -17105,6 +17119,7 @@ __BITRIX_TOP_NAV__
   <script>
     const yearInput = document.getElementById("summaryYearInput");
     const dateFieldSelect = document.getElementById("summaryDateFieldSelect");
+    const amountModeSelect = document.getElementById("summaryAmountModeSelect");
     const reportSnapshotSelect = document.getElementById("summaryReportSnapshotSelect");
     const compareSnapshotSelect = document.getElementById("summaryCompareSnapshotSelect");
     const pipelineStageSelect = document.getElementById("summaryPipelineStageSelect");
@@ -17295,6 +17310,7 @@ __BITRIX_TOP_NAV__
       const params = new URLSearchParams();
       params.set("year", String(yearInput.value || new Date().getFullYear()));
       params.set("date_field", dateFieldSelect.value || "begin_date");
+      params.set("amount_mode", amountModeSelect.value || "with_vat");
       if (snapshotDate) {
         params.set("captured_for_date", snapshotDate);
       }
@@ -17576,6 +17592,7 @@ __BITRIX_TOP_NAV__
     });
     yearInput.addEventListener("change", clearSummaryTable);
     dateFieldSelect.addEventListener("change", clearSummaryTable);
+    amountModeSelect.addEventListener("change", clearSummaryTable);
     reportSnapshotSelect.addEventListener("change", loadSummaryOptions);
     compareSnapshotSelect.addEventListener("change", clearSummaryTable);
     pipelineStageSelect.addEventListener("change", clearSummaryTable);
@@ -21475,6 +21492,8 @@ def buildBitrixCrmSnapshotFilters(
     assigned_by_id: str | None = None,
     assigned_by_name: str | None = None,
     opportunity: str | None = None,
+    amount_includes_vat: str | None = None,
+    amount_without_vat: str | None = None,
     deal_id: str | None = None,
     company_id: str | None = None,
     company_name: str | None = None,
@@ -21500,6 +21519,8 @@ def buildBitrixCrmSnapshotFilters(
         "assigned_by_id": assigned_by_id,
         "assigned_by_name": assigned_by_name,
         "opportunity": opportunity,
+        "amount_includes_vat": amount_includes_vat,
+        "amount_without_vat": amount_without_vat,
         "deal_id": deal_id,
         "company_id": company_id,
         "company_name": company_name,
@@ -21611,6 +21632,8 @@ def getBitrixInvoiceSnapshotItemsApi(
     assigned_by_id: str | None = Query(None),
     assigned_by_name: str | None = Query(None),
     opportunity: str | None = Query(None),
+    amount_includes_vat: str | None = Query(None),
+    amount_without_vat: str | None = Query(None),
     deal_id: str | None = Query(None),
     company_id: str | None = Query(None),
     company_name: str | None = Query(None),
@@ -21643,6 +21666,8 @@ def getBitrixInvoiceSnapshotItemsApi(
             assigned_by_id=assigned_by_id,
             assigned_by_name=assigned_by_name,
             opportunity=opportunity,
+            amount_includes_vat=amount_includes_vat,
+            amount_without_vat=amount_without_vat,
             deal_id=deal_id,
             company_id=company_id,
             company_name=company_name,
@@ -21673,6 +21698,8 @@ def exportBitrixInvoiceSnapshotItemsApi(
     assigned_by_id: str | None = Query(None),
     assigned_by_name: str | None = Query(None),
     opportunity: str | None = Query(None),
+    amount_includes_vat: str | None = Query(None),
+    amount_without_vat: str | None = Query(None),
     deal_id: str | None = Query(None),
     company_id: str | None = Query(None),
     company_name: str | None = Query(None),
@@ -21701,6 +21728,8 @@ def exportBitrixInvoiceSnapshotItemsApi(
         assigned_by_id=assigned_by_id,
         assigned_by_name=assigned_by_name,
         opportunity=opportunity,
+        amount_includes_vat=amount_includes_vat,
+        amount_without_vat=amount_without_vat,
         deal_id=deal_id,
         company_id=company_id,
         company_name=company_name,
@@ -21752,6 +21781,8 @@ def exportBitrixInvoiceSnapshotItemsApi(
         "Сделка",
         "Название",
         "Сумма",
+        "Сумма с НДС?",
+        "Сумма без НДС",
         "Статус",
         "Ответственный",
         "Компания",
@@ -21772,6 +21803,8 @@ def exportBitrixInvoiceSnapshotItemsApi(
             row.get("deal_title") or row.get("deal_id") or "",
             row.get("title") or "",
             roundedAmount(row.get("opportunity")),
+            row.get("amount_includes_vat") or "",
+            roundedAmount(row.get("amount_without_vat")),
             row.get("status_name") or row.get("status_id") or "",
             row.get("assigned_by_name") or row.get("assigned_by_id") or "",
             row.get("company_name") or row.get("company_id") or "",
@@ -21800,6 +21833,7 @@ def exportBitrixInvoiceSnapshotItemsApi(
 def getBitrixInvoiceSummaryApi(
     year: int | None = Query(None, ge=2000, le=2100),
     date_field: str = Query("begin_date"),
+    amount_mode: str = Query("with_vat"),
     captured_for_date: str | None = Query(None),
     pipeline_stage_invoice: list[str] | None = Query(None),
 ) -> dict[str, object]:
@@ -21813,6 +21847,7 @@ def getBitrixInvoiceSummaryApi(
             dateField=date_field,
             capturedForDate=captured_for_date,
             pipelineStages=pipeline_stage_invoice or [],
+            amountMode=amount_mode,
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
@@ -21822,6 +21857,7 @@ def getBitrixInvoiceSummaryApi(
 def exportBitrixInvoiceSummaryApi(
     year: int | None = Query(None, ge=2000, le=2100),
     date_field: str = Query("begin_date"),
+    amount_mode: str = Query("with_vat"),
     captured_for_date: str | None = Query(None),
     pipeline_stage_invoice: list[str] | None = Query(None),
 ) -> Response:
@@ -21835,6 +21871,7 @@ def exportBitrixInvoiceSummaryApi(
             dateField=date_field,
             capturedForDate=captured_for_date,
             pipelineStages=pipeline_stage_invoice or [],
+            amountMode=amount_mode,
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
@@ -21876,7 +21913,8 @@ def exportBitrixInvoiceSummaryApi(
 
     output = io.StringIO()
     writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
-    writer.writerow(["Продукт (для отчета) / Сделка", *monthHeaders, "Сумма за год"])
+    amountHeader = "Сумма без НДС за год" if payload.get("amount_mode") == "without_vat" else "Сумма с НДС за год"
+    writer.writerow(["Продукт (для отчета) / Сделка", *monthHeaders, amountHeader])
     for group in groupedRows.values():
         groupMonths = group.get("months") if isinstance(group.get("months"), dict) else {}
         writer.writerow([

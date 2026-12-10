@@ -47,6 +47,8 @@ BITRIX_INVOICE_SELECT_FIELDS = [
     "parentId2",
 ]
 BITRIX_INVOICE_EXTRA_FIELD_LABELS = {
+    "amount_includes_vat": "Сумма с НДС?",
+    "amount_without_vat": "Цена без НДС",
     "kot_products": "КОТ ПРОДУКТЫ",
     "products": "Продукты",
     "energy_products": "Продукты (энергетика)",

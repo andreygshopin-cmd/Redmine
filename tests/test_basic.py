@@ -1409,12 +1409,16 @@ def testReadBitrixInvoicesPageReturnsInvoiceColumns() -> None:
     assert 'font-family: "Golos", "Segoe UI Variable", "Segoe UI", Tahoma, sans-serif' in body
     assert "font-weight: 400" in body
     assert "crm-table-invoice" in body
-    assert ".crm-table-invoice { --crm-table-width: 418ch" in body
+    assert ".crm-table-invoice { --crm-table-width: 448ch" in body
     assert "crm-col-id { width: 8ch" in body
     assert "crm-col-title { width: 50ch" in body
     assert "crm-col-deal { width: 50ch" in body
     assert "crm-col-responsible { width: 20ch" in body
     assert "crm-col-begin-date { width: 20ch" in body
+    assert "Сумма с НДС?" in body
+    assert 'data-filter="amount_includes_vat"' in body
+    assert "Сумма без НДС" in body
+    assert 'data-filter="amount_without_vat"' in body
     assert 'href="/Bitrix/invoices/summary"' in body
     assert "Воронка/стадия/счет" in body
     assert '<select data-filter="pipeline_stage_invoice">' in body
@@ -1458,7 +1462,7 @@ def testReadBitrixInvoicesPageReturnsInvoiceColumns() -> None:
     assert "buildPipelineStageInvoice" not in body
     assert 'placeholder="Фильтр"' not in body
     assert '<option value="">Фильтр</option>' not in body
-    assert 'colspan="17"' in body
+    assert 'colspan="19"' in body
 
 
 def testReadBitrixInvoiceSummaryPageReturnsHtmlPage() -> None:
@@ -1480,9 +1484,14 @@ def testReadBitrixInvoiceSummaryPageReturnsHtmlPage() -> None:
     assert "summaryYearInput" in body
     assert "summaryPipelineStageSelect" in body
     assert "summaryDateFieldSelect" in body
+    assert "summaryAmountModeSelect" in body
     assert "summaryReportSnapshotSelect" in body
     assert "summaryCompareSnapshotSelect" in body
     assert "Даты счетов" in body
+    assert "Что отображаем" in body
+    assert '<option value="with_vat">Сумма с НДС</option>' in body
+    assert '<option value="without_vat">Сумма без НДС</option>' in body
+    assert 'params.set("amount_mode", amountModeSelect.value || "with_vat")' in body
     assert "Срез для отчета" in body
     assert "Срез для сравнения" in body
     assert "Дата выставления" in body
@@ -1521,6 +1530,7 @@ def testReadBitrixInvoiceSummaryPageReturnsHtmlPage() -> None:
     assert "filter-row" in body
     assert "filter-actions" in body
     assert ".filter-stack { display: flex" in body
+    assert "flex-direction: column; align-items: stretch" in body
     assert "border: 0" in body
     assert "background: transparent" in body
     assert "hierarchy-col { width: 36ch" in body
@@ -1605,6 +1615,8 @@ def testResolveBitrixInvoiceSelectFieldsAddsNamedFields(monkeypatch) -> None:
                         "items": [{"id": "20", "value": "КОТ"}],
                     },
                     "ufCrmPipelineStageInvoice": {"formLabel": "ВОРОНКА/СТАДИЯ/СЧЕТ"},
+                    "ufCrmAmountIncludesVat": {"title": "Сумма с НДС?"},
+                    "ufCrmAmountWithoutVat": {"title": "Цена без НДС"},
                 }
             }
         }
@@ -1622,12 +1634,40 @@ def testResolveBitrixInvoiceSelectFieldsAddsNamedFields(monkeypatch) -> None:
     assert "parentId2" in selectFields
     assert "ufCrmStageGroup" in selectFields
     assert "ufCrmPipelineStageInvoice" in selectFields
+    assert "ufCrmAmountIncludesVat" in selectFields
+    assert "ufCrmAmountWithoutVat" in selectFields
     assert extraFieldInfo["invoice_extra_field_names"]["kot_products"] == "ufCrmKotProducts"
     assert extraFieldInfo["invoice_extra_field_names"]["products"] == "ufCrmProducts"
     assert extraFieldInfo["invoice_extra_field_names"]["stage_group"] == "ufCrmStageGroup"
     assert extraFieldInfo["invoice_extra_field_names"]["pipeline_stage_invoice"] == "ufCrmPipelineStageInvoice"
+    assert extraFieldInfo["invoice_extra_field_names"]["amount_includes_vat"] == "ufCrmAmountIncludesVat"
+    assert extraFieldInfo["invoice_extra_field_names"]["amount_without_vat"] == "ufCrmAmountWithoutVat"
     assert extraFieldInfo["invoice_extra_field_value_maps"]["products"]["10"] == "Сервис"
     assert extraFieldInfo["invoice_extra_field_value_maps"]["stage_group"]["20"] == "КОТ"
+
+
+def testNormalizeBitrixInvoiceSnapshotStoresVatFields() -> None:
+    items = db_module._normalizeBitrixCrmSnapshotItems(
+        "invoice",
+        [
+            {
+                "id": 6453,
+                "title": "Счет",
+                "ufCrmAmountIncludesVat": "1",
+                "ufCrmAmountWithoutVat": "826,30|RUB",
+            }
+        ],
+        {
+            "invoice_extra_field_names": {
+                "amount_includes_vat": "ufCrmAmountIncludesVat",
+                "amount_without_vat": "ufCrmAmountWithoutVat",
+            },
+            "invoice_extra_field_value_maps": {},
+        },
+    )
+
+    assert items[0]["amount_includes_vat"] == "Да"
+    assert items[0]["amount_without_vat"] == 826.3
 
 
 def testGetBitrixDealsEndpointReturnsItems(monkeypatch) -> None:
@@ -1880,15 +1920,17 @@ def testBitrixInvoiceSummaryEndpointPassesFilters(monkeypatch) -> None:
     monkeypatch.setattr(app_module, "_getCurrentUser", lambda request: {"login": "tester", "roles": ["Admin"], "must_change_password": False})
     captured: dict[str, object] = {}
 
-    def fakeGetBitrixInvoiceSummary(year, *, dateField, capturedForDate, pipelineStages):
+    def fakeGetBitrixInvoiceSummary(year, *, dateField, capturedForDate, pipelineStages, amountMode):
         captured["year"] = year
         captured["dateField"] = dateField
         captured["capturedForDate"] = capturedForDate
         captured["pipelineStages"] = pipelineStages
+        captured["amountMode"] = amountMode
         return {
             "snapshot_run": {"captured_for_date": "2026-05-08"},
             "year": year,
             "date_field": dateField,
+            "amount_mode": amountMode,
             "available_dates": ["2026-05-08", "2026-05-07"],
             "pipeline_stage_options": ["КОТ/Договор", "АСУРЭО/Оплата"],
             "selected_pipeline_stages": pipelineStages,
@@ -1901,6 +1943,7 @@ def testBitrixInvoiceSummaryEndpointPassesFilters(monkeypatch) -> None:
     response = client.get(
         "/api/bitrix/invoice-snapshots/summary?year=2026&date_field=close_date"
         "&captured_for_date=2026-05-08"
+        "&amount_mode=without_vat"
         "&pipeline_stage_invoice=КОТ/Договор"
         "&pipeline_stage_invoice=АСУРЭО/Оплата"
     )
@@ -1910,6 +1953,7 @@ def testBitrixInvoiceSummaryEndpointPassesFilters(monkeypatch) -> None:
     assert captured["dateField"] == "close_date"
     assert captured["capturedForDate"] == "2026-05-08"
     assert captured["pipelineStages"] == ["КОТ/Договор", "АСУРЭО/Оплата"]
+    assert captured["amountMode"] == "without_vat"
 
 
 def testBitrixInvoiceSummaryExportEndpointReturnsAnsiCsv(monkeypatch) -> None:
@@ -1920,10 +1964,11 @@ def testBitrixInvoiceSummaryExportEndpointReturnsAnsiCsv(monkeypatch) -> None:
     monkeypatch.setattr(
         app_module,
         "getBitrixInvoiceSummary",
-        lambda year, *, dateField, capturedForDate, pipelineStages: {
+        lambda year, *, dateField, capturedForDate, pipelineStages, amountMode: {
             "snapshot_run": {"captured_for_date": "2026-05-08"},
             "year": year,
             "date_field": dateField,
+            "amount_mode": amountMode,
             "available_dates": ["2026-05-08"],
             "pipeline_stage_options": ["КОТ/Договор"],
             "selected_pipeline_stages": pipelineStages,
@@ -1943,13 +1988,14 @@ def testBitrixInvoiceSummaryExportEndpointReturnsAnsiCsv(monkeypatch) -> None:
         },
     )
 
-    response = client.get("/api/bitrix/invoice-snapshots/summary/export.csv?year=2026")
+    response = client.get("/api/bitrix/invoice-snapshots/summary/export.csv?year=2026&amount_mode=without_vat")
 
     assert response.status_code == 200
     assert response.headers["content-type"] == "text/csv; charset=windows-1251"
     assert "bitrix-invoice-summary-2026.csv" in response.headers["content-disposition"]
     body = response.content.decode("cp1251")
     assert "Продукт (для отчета) / Сделка" in body
+    assert "Сумма без НДС за год" in body
     assert "Сервис;1000;2001" in body
     assert "  Договор поддержки;1000;2001" in body
 
@@ -2066,6 +2112,8 @@ def testExportBitrixInvoiceSnapshotEndpointReturnsAnsiCsv(monkeypatch) -> None:
                     "deal_title": "Магнит",
                     "title": "Счет",
                     "opportunity": 991.6,
+                    "amount_includes_vat": "Да",
+                    "amount_without_vat": 826.3,
                     "status_name": "Новый",
                     "assigned_by_name": "Иванов Иван",
                     "company_name": "Компания",
@@ -2103,6 +2151,7 @@ def testExportBitrixInvoiceSnapshotEndpointReturnsAnsiCsv(monkeypatch) -> None:
     assert "Магнит" in decoded
     assert "КОТ/Договор в работе" in decoded
     assert ";992;" in decoded
+    assert ";Да;826;" in decoded
 
 
 def testGetTimeReturnsServerTimePayload() -> None:
