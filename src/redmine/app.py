@@ -16932,7 +16932,7 @@ def buildBitrixInvoiceSummaryPage() -> str:
     .filter-row label { flex: 1 1 140px; min-width: 0; }
     .filter-row .filter-date-field { flex-basis: 174px; }
     .filter-row input, .filter-row select { width: 100%; min-width: 0; }
-    .filter-stage-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; width: min(508px, 100%); }
+    .filter-stage-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; width: min(540px, 100%); }
     .filter-pipeline { grid-template-columns: minmax(0, 1fr); }
     .filter-actions { align-self: flex-end; display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
     @media (max-width: 420px) {
