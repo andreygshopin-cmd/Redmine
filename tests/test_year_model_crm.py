@@ -65,6 +65,26 @@ def test_shared_deals_form_unique_topic_pairs_across_sources_and_directions(crm)
     assert all(row["deviation_percent"] == 0 for row in report["rows"])
 
 
+def test_invoice_breakdown_matches_total_and_preserves_exact_amounts(crm):
+    crm["invoices"][0]["net"] = "1000000.17"
+    row = check.reconcile([topic(note="Продукты: Test product")], 2027, PORTAL, "test")["rows"][0]
+    assert row["deal_ids"] == [10, 20]
+    assert row["invoices"] == [
+        {"id": 1, "deal_id": 10, "date": "2027-01-01", "amount_without_vat_rub": "1000000.17"},
+        {"id": 2, "deal_id": 20, "date": "2027-12-31", "amount_without_vat_rub": "2500000"},
+    ]
+    assert len(row["invoices"]) == row["invoice_count"]
+    assert sum(Decimal(item["amount_without_vat_rub"]) for item in row["invoices"]) == Decimal(str(row["invoice_amount"])) * 1000000
+
+
+def test_invalid_invoice_amount_remains_identifiable_in_breakdown(crm):
+    crm["invoices"][0]["net"] = None
+    row = check.reconcile([topic()], 2027, PORTAL, "test")["rows"][0]
+    assert row["invoices"] == [{"id": 1, "deal_id": 10, "date": "2027-01-01", "amount_without_vat_rub": None}]
+    assert row["invoice_amount"] is None
+    assert row["problems"]
+
+
 def test_repeated_link_within_one_topic_is_not_a_topic_pair(crm):
     topics = [topic(id="a", note=(PORTAL + "/crm/deal/details/10/\n") * 3),
               topic(id="b", url=PORTAL + "/crm/deal/details/20/")]

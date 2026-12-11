@@ -134,13 +134,19 @@ def reconcile(topics, year, portal, credential):
     totals = {deal_id: Decimal(0) for deal_id in all_ids}
     counts = dict.fromkeys(all_ids, 0)
     errors = {deal_id: [] for deal_id in all_ids}
+    invoice_details = {deal_id: [] for deal_id in all_ids}
     for invoice_id, item in invoices.items():
         deal_id = int(item["parentId2"])
         counts[deal_id] += 1
+        detail = {"id": invoice_id, "deal_id": deal_id, "date": item.get("begindate"),
+                  "amount_without_vat_rub": None}
         try:
-            totals[deal_id] += net_amount(item.get(net_field), item.get("currencyId"))
+            amount = net_amount(item.get(net_field), item.get("currencyId"))
+            totals[deal_id] += amount
+            detail["amount_without_vat_rub"] = str(amount)
         except ValueError as exc:
             errors[deal_id].append(f"Счет №{invoice_id}: {exc}")
+        invoice_details[deal_id].append(detail)
     for topic in linked:
         source, ids = sources[topic["id"]], topic_deals[topic["id"]]
         problems = list(source["problems"])
@@ -158,5 +164,8 @@ def reconcile(topics, year, portal, credential):
                                "deviation_percent": None if problems or percent is None else float(percent),
                                "zero_base": not problems and expected == 0 and actual != 0,
                                "problems": problems, "deal_count": len(ids),
-                               "invoice_count": sum(counts.get(deal_id, 0) for deal_id in ids)})
+                               "invoice_count": sum(counts.get(deal_id, 0) for deal_id in ids),
+                               "deal_ids": sorted(ids),
+                               "invoices": sorted((item for deal_id in ids for item in invoice_details.get(deal_id, [])),
+                                                  key=lambda item: item["id"])})
     return report
