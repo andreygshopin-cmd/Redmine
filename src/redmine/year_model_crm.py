@@ -16,7 +16,7 @@ class ReconciliationError(ValueError):
 def topic_sources(topic, portal):
     note = topic.get("note") or ""
     products = set()
-    for match in re.finditer(r'CRM\s*:\s*Продукты\s*=\s*(?:"([^"\r\n]+)"|«([^»\r\n]+)»|([^\r\n;]+))', note, re.I):
+    for match in re.finditer(r'(?<!\w)(?:CRM[^\S\r\n]*:[^\S\r\n]*)?Продукты[^\S\r\n]*[:=][^\S\r\n]*(?:"([^"\r\n]+)"|«([^»\r\n]+)»|([^\r\n;]+))', note, re.I):
         value = next(value for value in match.groups() if value is not None)
         value = re.split(r"https?://", value, flags=re.I)[0].strip().rstrip("., ")
         if value:

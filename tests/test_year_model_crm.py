@@ -101,9 +101,27 @@ def test_same_unavailable_deal_links_still_identify_duplicate_assignment(crm):
     assert all(row["problems"] for row in report["rows"])
 
 
-@pytest.mark.parametrize("note", ['CRM: Продукты=Test product', 'CRM: Продукты=«Test product»', 'crm: продукты=Test product; пояснение'])
+@pytest.mark.parametrize("note", ['CRM: Продукты=Test product', 'CRM: Продукты=«Test product»', 'crm: продукты=Test product; пояснение',
+                                  'Продукты: Test product', 'Продукты=Test product', 'CRM: Продукты: Test product',
+                                  '  продукты : «Test product»', 'Комментарий\nПродукты: "Test product"\nЕще комментарий'])
 def test_product_directive(note, crm):
     assert check.reconcile([topic(note=note, url="")], 2027, PORTAL, "test")["rows"][0]["invoice_amount"] == 3.5
+
+
+def test_short_product_note_overlaps_with_deal_link_list(crm):
+    topics = [topic(id="product-topic", note="Продукты: Test product", url=""),
+              topic(id="links-topic", note="\n".join([PORTAL + "/crm/deal/details/10/", PORTAL + "/crm/deal/details/20/", PORTAL + "/crm/deal/details/20/"]), url="")]
+    report = check.reconcile(topics, 2027, PORTAL, "test")
+    assert report["checked_topics"] == 2
+    assert report["skipped_topics"] == 0
+    assert len(report["duplicate_pairs"]) == 1
+    assert [deal["id"] for deal in report["duplicate_pairs"][0]["deals"]] == [10, 20]
+    assert all(row["invoice_amount"] == 3.5 and row["problems"] == [] for row in report["rows"])
+
+
+@pytest.mark.parametrize("note", ["Непродукты: Test product", "Продукты:\nКомментарий", "CRM: Продукты=\r\nКомментарий"])
+def test_product_directive_requires_label_boundary_and_same_line_value(note):
+    assert check.topic_sources(topic(note=note, url=""), PORTAL)["products"] == set()
 
 
 @pytest.mark.parametrize("source", ["note", "url"])

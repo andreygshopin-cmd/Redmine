@@ -35,7 +35,7 @@
     if (threshold === null) return;
     const rows = crmReport.rows.filter(row=>row.problems.length || row.zero_base || row.deviation_percent > threshold);
     const incomplete = rows.filter(row=>row.problems.length).length;
-    $("crmCheckStatus").textContent = `Проверено тем с привязкой к CRM: ${crmReport.checked_topics}. Без привязки: ${crmReport.skipped_topics}. Расхождений свыше ${fmt(threshold)}%: ${rows.length-incomplete}. Неполных сверок: ${incomplete}. ${timestamp(crmReport.checked_at)} (Самара).`;
+    $("crmCheckStatus").textContent = `Проверено тем с привязкой к CRM: ${crmReport.checked_topics}. Без привязки: ${crmReport.skipped_topics}. Пар тем с общими сделками: ${pairs.length}. Расхождений свыше ${fmt(threshold)}%: ${rows.length-incomplete}. Неполных сверок: ${incomplete}. ${timestamp(crmReport.checked_at)} (Самара).`;
     $("crmCheckRows").innerHTML = rows.length ? `<table><thead><tr><th>Направление</th><th>Тема</th><th class="number">Сумма темы, млн ₽</th><th class="number">Счета без НДС, млн ₽</th><th class="number">Отклонение, %</th></tr></thead><tbody>${rows.map(row=>`<tr><td>${esc(model.items.find(item=>item.id===row.direction_id)?.name || "")}</td><td><button class="topic-link" data-crm-topic="${esc(row.id)}">${esc(row.name)}</button><div>Сделок: ${row.deal_count} · счетов: ${row.invoice_count}</div>${row.problems.length ? `<p class="check-problem">${row.problems.map(esc).join("; ")}</p>` : ''}</td><td class="number">${fmt(row.topic_amount)}</td><td class="number">${row.invoice_amount === null ? '—' : fmt(row.invoice_amount)}</td><td class="number">${row.problems.length ? '—' : row.zero_base ? '∞' : fmt(row.deviation_percent)}</td></tr>`).join("")}</tbody></table>` : '';
   }
   async function loadCrmCheck() {
