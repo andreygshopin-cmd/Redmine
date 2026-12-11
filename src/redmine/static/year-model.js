@@ -27,6 +27,10 @@
   }
   function renderCrmCheck() {
     if (!crmReport || !model) return;
+    const pairs=crmReport.duplicate_pairs || [];
+    $("crmDuplicates").hidden=!pairs.length;
+    const duplicateTopic = topic => `<button class="topic-link" data-crm-topic="${esc(topic.id)}">${esc(topic.name)}</button><small>${esc(model.items.find(item=>item.id===topic.direction_id)?.name || "")}</small>`;
+    $("crmDuplicates").innerHTML = pairs.length ? `<h3>Одни и те же сделки в разных темах</h3><p>Пар тем: ${pairs.length}. Проверьте привязку сделок, чтобы избежать повторного учета.</p><table><thead><tr><th>Первая тема</th><th>Вторая тема</th><th>Общие сделки</th></tr></thead><tbody>${pairs.map(pair=>`<tr><td>${duplicateTopic(pair.topics[0])}</td><td>${duplicateTopic(pair.topics[1])}</td><td>${pair.deals.map(deal=>`<a href="${esc(deal.url)}" target="_blank" rel="noopener noreferrer">№${esc(deal.id)}</a>`).join(', ')}</td></tr>`).join('')}</tbody></table>` : '';
     const threshold = deviationThreshold();
     if (threshold === null) return;
     const rows = crmReport.rows.filter(row=>row.problems.length || row.zero_base || row.deviation_percent > threshold);
@@ -40,6 +44,7 @@
     const active = new AbortController(); crmController = active;
     const requestedModel = model;
     crmReport = null; $("crmCheckRows").innerHTML="";
+    $("crmDuplicates").hidden=true; $("crmDuplicates").innerHTML="";
     $("crmCheckStatus").textContent="Получаем сделки и счета из CRM…";
     $("refreshCrm").disabled=true;
     try {
@@ -99,6 +104,7 @@
     }
     controller?.abort();
     crmController?.abort(); crmController=null; crmReport=null;
+    $("crmDuplicates").hidden=true; $("crmDuplicates").innerHTML="";
     $("crmCheckRows").innerHTML=""; $("crmCheckStatus").textContent="Ожидаем загрузку модели…"; $("refreshCrm").disabled=true;
     const active = new AbortController(); controller = active;
     const query = queryFromControls();
@@ -332,7 +338,7 @@
   });
   $("deviationPercent").addEventListener("blur",saveDeviation);
   $("refreshCrm").addEventListener("click",loadCrmCheck);
-  $("crmCheckRows").addEventListener("click",event=>{
+  $("crmCheck").addEventListener("click",event=>{
     const button=event.target.closest("[data-crm-topic]");
     if(button){const item=model?.items.find(item=>item.id===button.dataset.crmTopic);if(item)openEditor("topic",item);}
   });

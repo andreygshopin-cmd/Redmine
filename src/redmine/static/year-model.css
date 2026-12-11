@@ -40,6 +40,13 @@ main{padding:22px 24px 36px}
 .crm-check .number{text-align:right;font-variant-numeric:tabular-nums}
 .crm-check .topic-link{background:none;border:0;color:var(--blue);text-align:left;text-decoration:underline;padding:0}
 .crm-check .check-problem{font-size:13px;color:#a72f26;margin:6px 0 0}
+.crm-duplicates{margin-top:14px;padding:14px;background:#fff4f3;border:1px solid #e7b7b2;border-radius:6px;color:#a72f26;overflow:auto}
+.crm-duplicates h3{font-size:16px;margin:0 0 6px}
+.crm-duplicates p{font-size:14px;margin:0}
+.crm-duplicates .topic-link,.crm-duplicates a{color:#a72f26}
+.crm-duplicates small{display:block;margin-top:4px}
+.crm-duplicates th{background:#fbe4e1}
+.crm-duplicates th:nth-child(1),.crm-duplicates th:nth-child(2){width:38%}
 .field input#asOf{width:165px}
 .confidence-filter{border:0;padding:0;margin:0;display:flex;gap:5px;flex-wrap:wrap;align-items:center}
 .confidence-filter legend{font-size:14px;font-weight:500;padding:0;margin-bottom:7px}

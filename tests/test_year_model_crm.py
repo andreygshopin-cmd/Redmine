@@ -52,6 +52,55 @@ def test_sources_and_product_union_deduplicate_invoices(crm):
     assert "net" in invoices_call[2]
 
 
+def test_shared_deals_form_unique_topic_pairs_across_sources_and_directions(crm):
+    topics = [topic(id="a", note="CRM: Продукты=Test product", amount="3.5"),
+              topic(id="b", direction_id="other-direction", note=PORTAL + "/crm/deal/details/10/", url=PORTAL + "/crm/deal/details/20/", amount="3.5"),
+              topic(id="c", direction_id="company", amount="1")]
+    report = check.reconcile(topics, 2027, PORTAL, "test")
+    pairs = {tuple(item["id"] for item in pair["topics"]): [deal["id"] for deal in pair["deals"]] for pair in report["duplicate_pairs"]}
+    assert pairs == {("a", "b"): [10, 20], ("a", "c"): [10], ("b", "c"): [10]}
+    assert report["duplicate_pairs"][0]["topics"][1]["direction_id"] == "other-direction"
+    assert report["duplicate_pairs"][0]["deals"][0]["url"] == PORTAL + "/crm/deal/details/10/"
+    # Even perfect invoice matches must still report the overlap.
+    assert all(row["deviation_percent"] == 0 for row in report["rows"])
+
+
+def test_repeated_link_within_one_topic_is_not_a_topic_pair(crm):
+    topics = [topic(id="a", note=(PORTAL + "/crm/deal/details/10/\n") * 3),
+              topic(id="b", url=PORTAL + "/crm/deal/details/20/")]
+    assert check.reconcile(topics, 2027, PORTAL, "test")["duplicate_pairs"] == []
+    assert check.reconcile([topic(url="")], 2027, PORTAL, "test")["duplicate_pairs"] == []
+
+
+@pytest.mark.parametrize("invoice_state", ["none", "missing_net", "unavailable"])
+def test_topic_pairs_remain_visible_without_complete_invoice_data(crm, monkeypatch, invoice_state):
+    if invoice_state == "none":
+        crm["invoices"] = []
+    elif invoice_state == "missing_net":
+        crm["invoices"][0]["net"] = None
+    else:
+        fetch = check.crm.fetchAllBitrixCrmItems
+        def broken(portal, credential, **kwargs):
+            if kwargs["entityTypeId"] == 31:
+                raise RuntimeError("secret-webhook-credential")
+            return fetch(portal, credential, **kwargs)
+        monkeypatch.setattr(check.crm, "fetchAllBitrixCrmItems", broken)
+    report = check.reconcile([topic(id="a"), topic(id="b")], 2027, PORTAL, "test")
+    assert len(report["duplicate_pairs"]) == 1
+    assert report["duplicate_pairs"][0]["deals"][0]["id"] == 10
+    if invoice_state != "none":
+        assert all(row["problems"] and row["invoice_amount"] is None for row in report["rows"])
+    assert "secret-webhook-credential" not in str(report)
+
+
+def test_same_unavailable_deal_links_still_identify_duplicate_assignment(crm):
+    report = check.reconcile([topic(id="a", url=PORTAL + "/crm/deal/details/999/"),
+                              topic(id="b", url=PORTAL + "/crm/deal/details/999/")], 2027, PORTAL, "test")
+    assert len(report["duplicate_pairs"]) == 1
+    assert report["duplicate_pairs"][0]["deals"][0]["id"] == 999
+    assert all(row["problems"] for row in report["rows"])
+
+
 @pytest.mark.parametrize("note", ['CRM: Продукты=Test product', 'CRM: Продукты=«Test product»', 'crm: продукты=Test product; пояснение'])
 def test_product_directive(note, crm):
     assert check.reconcile([topic(note=note, url="")], 2027, PORTAL, "test")["rows"][0]["invoice_amount"] == 3.5

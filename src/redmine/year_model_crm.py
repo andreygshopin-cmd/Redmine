@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+from itertools import combinations
 import re
 from urllib.parse import urlsplit
 
@@ -61,10 +62,25 @@ def net_amount(value, currency):
     return amount
 
 
+def duplicate_topic_pairs(topics, topic_deals, portal):
+    by_id = {topic["id"]: topic for topic in topics}
+    owners = {}
+    for topic_id, deal_ids in topic_deals.items():
+        for deal_id in deal_ids:
+            owners.setdefault(deal_id, set()).add(topic_id)
+    pairs = {}
+    for deal_id, topic_ids in owners.items():
+        for pair in combinations(sorted(topic_ids), 2):
+            pairs.setdefault(pair, set()).add(deal_id)
+    return [{"topics": [{key: by_id[topic_id][key] for key in ("id", "name", "direction_id")} for topic_id in pair],
+             "deals": [{"id": deal_id, "url": f"{portal.rstrip('/')}/crm/deal/details/{deal_id}/"} for deal_id in sorted(deal_ids)]}
+            for pair, deal_ids in sorted(pairs.items())]
+
+
 def reconcile(topics, year, portal, credential):
     sources = {topic["id"]: topic_sources(topic, portal) for topic in topics}
     linked = [topic for topic in topics if any(sources[topic["id"]].values())]
-    report = {"rows": [], "checked_topics": len(linked), "skipped_topics": len(topics) - len(linked),
+    report = {"rows": [], "duplicate_pairs": [], "checked_topics": len(linked), "skipped_topics": len(topics) - len(linked),
               "checked_at": datetime.now(UTC).isoformat(), "year": year}
     if not linked:
         return report
@@ -98,16 +114,23 @@ def reconcile(topics, year, portal, credential):
     for topic in linked:
         source = sources[topic["id"]]
         topic_deals[topic["id"]] = source["deal_ids"] | set().union(*(by_product.get(name, set()) for name in source["products"]))
+    report["duplicate_pairs"] = duplicate_topic_pairs(linked, topic_deals, portal)
     all_ids = sorted(set().union(*topic_deals.values()) & deals.keys())
     invoices = {}
+    invoice_error = None
     if all_ids:
-        net_field, _ = find_field(crm.fetchBitrixCrmItemFields(portal, credential, 31), "Цена без НДС")
-        for start in range(0, len(all_ids), 50):
-            found = fetch(31, ["id", "parentId2", "begindate", "currencyId", net_field], {
-                "@parentId2": all_ids[start:start + 50], ">=begindate": f"{year}-01-01", "<begindate": f"{year + 1}-01-01"})
-            for item in found:
-                if str(item.get("begindate", ""))[:4] == str(year) and int(item.get("parentId2") or 0) in all_ids:
-                    invoices[int(item["id"])] = item
+        try:
+            net_field, _ = find_field(crm.fetchBitrixCrmItemFields(portal, credential, 31), "Цена без НДС")
+            for start in range(0, len(all_ids), 50):
+                found = fetch(31, ["id", "parentId2", "begindate", "currencyId", net_field], {
+                    "@parentId2": all_ids[start:start + 50], ">=begindate": f"{year}-01-01", "<begindate": f"{year + 1}-01-01"})
+                for item in found:
+                    if str(item.get("begindate", ""))[:4] == str(year) and int(item.get("parentId2") or 0) in all_ids:
+                        invoices[int(item["id"])] = item
+        except Exception:
+            # Deal overlaps are already known; invoice errors must not hide them.
+            invoice_error = "Не удалось получить полные данные счетов без НДС. Повторите сверку."
+            invoices = {}
     totals = {deal_id: Decimal(0) for deal_id in all_ids}
     counts = dict.fromkeys(all_ids, 0)
     errors = {deal_id: [] for deal_id in all_ids}
@@ -121,6 +144,8 @@ def reconcile(topics, year, portal, credential):
     for topic in linked:
         source, ids = sources[topic["id"]], topic_deals[topic["id"]]
         problems = list(source["problems"])
+        if invoice_error and ids & deals.keys():
+            problems.append(invoice_error)
         problems.extend(product_errors[name] for name in source["products"] if name in product_errors)
         problems.extend(f"Сделка №{deal_id} не найдена или недоступна" for deal_id in sorted(ids - deals.keys()))
         problems.extend(error for deal_id in ids for error in errors.get(deal_id, []))
