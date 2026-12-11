@@ -19,13 +19,16 @@ def topic(**changes):
 @pytest.fixture
 def crm(monkeypatch):
     state = {"invoices": [
-        {"id": 1, "parentId2": 10, "begindate": "2027-01-01", "currencyId": "RUB", "net": "1000000"},
-        {"id": 2, "parentId2": 20, "begindate": "2027-12-31", "currencyId": "RUB", "net": "2500000"},
+        {"id": 1, "parentId2": 10, "begindate": "2027-01-01", "currencyId": "RUB", "net": "1000000", "product": [5]},
+        {"id": 2, "parentId2": 20, "begindate": "2027-12-31", "currencyId": "RUB", "net": "2500000", "product": [5]},
         {"id": 3, "parentId2": 10, "begindate": "2026-12-31", "currencyId": "RUB", "net": "9999999"},
         {"id": 4, "parentId2": 10, "begindate": "2028-01-01", "currencyId": "RUB", "net": "9999999"},
     ], "calls": []}
     def fields(portal, credential, entity):
-        return {"product": {"title": "Продукты", "items": [{"ID": 5, "VALUE": "Test product"}]}} if entity == 2 else {"net": {"title": "Цена без НДС"}}
+        return {"product": {"title": "Продукты", "items": [{"ID": 5, "VALUE": "Test product"}]}} if entity == 2 else {
+            "net": {"title": "Цена без НДС"},
+            "product": {"title": "Продукты", "items": [{"ID": 5, "VALUE": "Test product"}, {"ID": 9, "VALUE": "Other product"}]},
+            "kot": {"title": "КОТ ПРОДУКТЫ"}, "energy": {"title": "Продукты (энергетика)"}}
     def fetch(portal, credential, *, entityTypeId, selectFields, filters):
         state["calls"].append((entityTypeId, filters, selectFields))
         if entityTypeId == 2:
@@ -48,8 +51,84 @@ def test_sources_and_product_union_deduplicate_invoices(crm):
     assert row["deviation_percent"] == pytest.approx(100 / 6)
     assert row["problems"] == []
     invoices_call = next(call for call in crm["calls"] if call[0] == 31)
-    assert invoices_call[1] == {"@parentId2": [10, 20], ">=begindate": "2027-01-01", "<begindate": "2028-01-01"}
+    assert invoices_call[1] == {">=begindate": "2027-01-01", "<begindate": "2028-01-01"}
     assert "net" in invoices_call[2]
+
+
+def test_product_selects_invoices_even_when_deal_product_differs(crm):
+    crm["invoices"].extend([
+        {"id": 5, "parentId2": 30, "begindate": "2027-03-31", "currencyId": "RUB", "net": "750000.25", "product": [5]},
+        {"id": 6, "parentId2": 10, "begindate": "2027-06-30", "currencyId": "RUB", "net": None, "product": [9]},
+    ])
+    row = check.reconcile([topic(note="Продукты: Test product", url="")], 2027, PORTAL, "test")["rows"][0]
+    assert row["invoice_amount"] == 4.25000025
+    assert row["deal_ids"] == [10, 20, 30]
+    assert [item["id"] for item in row["invoices"]] == [1, 2, 5]
+    assert row["problems"] == []
+    assert all(call[0] == 31 for call in crm["calls"])
+
+
+def test_product_and_deal_link_union_does_not_expand_other_product_deals(crm):
+    crm["invoices"].extend([
+        {"id": 5, "parentId2": 10, "begindate": "2027-03-31", "currencyId": "RUB", "net": "100000", "product": [9]},
+        {"id": 6, "parentId2": 20, "begindate": "2027-06-30", "currencyId": "RUB", "net": "900000", "product": [9]},
+    ])
+    row = check.reconcile([topic(note="Продукты: Test product")], 2027, PORTAL, "test")["rows"][0]
+    assert row["invoice_amount"] == 3.6  # Explicit link adds the other product of deal 10 only.
+    assert [item["id"] for item in row["invoices"]] == [1, 2, 5]
+
+
+def test_distinct_invoice_products_of_same_deal_still_show_shared_deal(crm):
+    crm["invoices"][1].update(parentId2=10, product=[9])
+    report = check.reconcile([topic(id="a", note="Продукты: Test product", url=""),
+                              topic(id="b", note="Продукты: Other product", url="")], 2027, PORTAL, "test")
+    assert [row["invoice_amount"] for row in report["rows"]] == [1, 2.5]
+    assert [deal["id"] for deal in report["duplicate_pairs"][0]["deals"]] == [10]
+
+
+def test_combined_invoice_product_matches_summary_group_as_a_whole(crm):
+    crm["invoices"][0]["product"] = [5, 9]
+    rows = check.reconcile([topic(id="simple", note="Продукты: Test product", url=""),
+                            topic(id="combined", note="Продукты: Test product, Other product", url="")], 2027, PORTAL, "test")["rows"]
+    assert [row["invoice_amount"] for row in rows] == [2.5, 1]
+
+
+def test_longer_invoice_product_field_and_tie_priority_match_summary(crm):
+    crm["invoices"][0].update(kot="Test product", product=[9], energy="Longest energy product")
+    crm["invoices"][1].update(kot="Same length!", product=[5])
+    rows = check.reconcile([topic(id="energy", note="Продукты: Longest energy product", url=""),
+                            topic(id="kot", note="Продукты: Same length!", url=""),
+                            topic(id="simple", note="Продукты: Test product", url="")], 2027, PORTAL, "test")["rows"]
+    assert [row["invoice_amount"] for row in rows] == [1, 2.5, 0]
+
+
+def test_invoice_without_deal_is_included_in_product_total(crm):
+    crm["invoices"][0]["parentId2"] = None
+    row = check.reconcile([topic(note="Продукты: Test product", url="")], 2027, PORTAL, "test")["rows"][0]
+    assert row["invoice_amount"] == 3.5
+    assert row["invoice_count"] == 2
+    assert row["deal_ids"] == [20]
+    assert row["invoices"][0]["deal_id"] is None
+
+
+@pytest.mark.parametrize("product_values", [(None, None, None), ("", "", ""), ("A", "B", "C"),
+                                          ("A", "Long", "Long"), ("A", "B", "Longer"),
+                                          ("Первый", "Другой", ""), (" ", "", None)])
+def test_invoice_product_python_rule_matches_summary_sql(product_values):
+    params = dict(zip(("kot_products", "products", "energy_products"), product_values))
+    engine = create_engine("sqlite://")
+    with engine.connect() as connection:
+        expected = connection.execute(text(f"SELECT {db.BITRIX_INVOICE_PRODUCT_SQL} FROM "
+            "(SELECT :kot_products AS kot_products, :products AS products, :energy_products AS energy_products)"), params).scalar_one()
+    engine.dispose()
+    assert db.bitrixInvoiceReportProduct(params) == expected
+
+
+def test_missing_invoice_product_metadata_is_not_a_zero_total(crm, monkeypatch):
+    monkeypatch.setattr(check.crm, "fetchBitrixCrmItemFields", lambda *args: {"net": {"title": "Цена без НДС"}})
+    row = check.reconcile([topic(note="Продукты: Test product", url="")], 2027, PORTAL, "test")["rows"][0]
+    assert row["invoice_amount"] is None
+    assert row["problems"]
 
 
 def test_shared_deals_form_unique_topic_pairs_across_sources_and_directions(crm):
@@ -170,13 +249,14 @@ def test_missing_net_or_wrong_currency_are_not_zero(value, currency, crm):
     assert row["problems"]
 
 
-def test_missing_deal_unknown_product_and_foreign_host(crm):
+def test_missing_deal_and_foreign_host_are_incomplete_but_empty_product_group_is_zero(crm):
     items = [topic(id="missing", url=PORTAL + "/crm/deal/details/999/"),
-             topic(id="unknown", note="CRM: Продукты=Unknown"),
+             topic(id="unknown", note="CRM: Продукты=Unknown", url=""),
              topic(id="foreign", url="https://other.example.org/crm/deal/details/10/")]
     rows = check.reconcile(items, 2027, PORTAL, "test")["rows"]
-    assert all(row["problems"] and row["invoice_amount"] is None for row in rows)
-    assert not any(call[0] == 2 and call[1].get("@product") == [] for call in crm["calls"])
+    assert all(row["problems"] and row["invoice_amount"] is None for row in (rows[0], rows[2]))
+    assert rows[1]["invoice_amount"] == 0
+    assert rows[1]["problems"] == []
 
 
 def test_no_invoices_is_zero_and_no_links_needs_no_crm(crm):

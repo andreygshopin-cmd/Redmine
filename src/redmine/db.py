@@ -21,6 +21,14 @@ CASE
     ELSE NULLIF(energy_products, '')
 END
 """
+
+
+def bitrixInvoiceReportProduct(item: Mapping[str, object]) -> str | None:
+    """Same product grouping as BITRIX_INVOICE_PRODUCT_SQL, including tie order."""
+    values = [str(item.get(key) or "") for key in ("kot_products", "products", "energy_products")]
+    return max(values, key=len) or None
+
+
 BITRIX_INVOICE_STAGE_SQL = """
 COALESCE(
     NULLIF(TRIM(SPLIT_PART(COALESCE(pipeline_stage_invoice, ''), '/', 2)), ''),
