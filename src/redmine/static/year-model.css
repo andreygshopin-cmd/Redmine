@@ -26,6 +26,20 @@ main{padding:22px 24px 36px}
 .field{display:flex;flex-direction:column;gap:6px;font-size:14px;font-weight:500}
 .field input,.edit-fields input,.edit-fields select,.edit-fields textarea{border:1px solid #c9d8e1;background:#fff;border-radius:5px;padding:9px 10px;min-height:40px;width:100%}
 .field input#year{width:94px}
+.field input#deviationPercent{width:120px}
+#deviationError:empty{display:none}
+.crm-check{background:#fff;border:1px solid var(--line);border-radius:8px;padding:16px 18px;margin:18px 0}
+.crm-check-heading{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.crm-check h2{font-size:18px;color:#17436a;margin:0}
+#crmCheckStatus{font-size:14px;color:var(--muted);margin:10px 0 0}
+#crmCheckRows{overflow:auto}
+.crm-check table{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:14px;min-width:720px;font-size:14px}
+.crm-check th,.crm-check td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;overflow-wrap:anywhere}
+.crm-check th{background:#edf3f7;font-weight:500}
+.crm-check th:nth-child(2){width:26%}
+.crm-check .number{text-align:right;font-variant-numeric:tabular-nums}
+.crm-check .topic-link{background:none;border:0;color:var(--blue);text-align:left;text-decoration:underline;padding:0}
+.crm-check .check-problem{font-size:13px;color:#a72f26;margin:6px 0 0}
 .field input#asOf{width:165px}
 .confidence-filter{border:0;padding:0;margin:0;display:flex;gap:5px;flex-wrap:wrap;align-items:center}
 .confidence-filter legend{font-size:14px;font-weight:500;padding:0;margin-bottom:7px}

@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from sqlalchemy import (
     Column, DateTime, ForeignKey, Index, Integer, JSON, MetaData, String, Table,
-    UniqueConstraint, func, insert, select, text, update,
+    UniqueConstraint, func, insert, inspect, select, text, update,
 )
 
 from src.redmine import db
@@ -43,6 +43,7 @@ view_settings = Table(
     Column("user_login", String(320), primary_key=True),
     Column("selected_year", Integer, nullable=True),
     Column("collapsed_directions", JSON, nullable=False),
+    Column("deviation_percent", String(40), nullable=False, server_default="1"),
 )
 _schema_lock = Lock()
 _ready_engine = None
@@ -66,6 +67,8 @@ def ensure_storage():
             if engine.dialect.name == "postgresql":
                 conn.execute(text("SELECT pg_advisory_xact_lock(7252027)"))
             metadata.create_all(conn)
+            if "deviation_percent" not in {column["name"] for column in inspect(conn).get_columns("year_model_view_settings")}:
+                conn.execute(text("ALTER TABLE year_model_view_settings ADD COLUMN deviation_percent VARCHAR(40) NOT NULL DEFAULT '1'"))
         _ready_engine = engine
 
 
@@ -80,10 +83,11 @@ def read_view_settings(login):
     with get_engine().connect() as conn:
         row = conn.execute(select(view_settings).where(view_settings.c.user_login == login)).mappings().first()
     return {"selected_year": row["selected_year"] if row else None,
-            "collapsed_directions": row["collapsed_directions"] if row else []}
+            "collapsed_directions": row["collapsed_directions"] if row else [],
+            "deviation_percent": float(row["deviation_percent"]) if row else 1}
 
 
-def save_view_settings(login, selected_year=None, direction_id=None, collapsed=None):
+def save_view_settings(login, selected_year=None, direction_id=None, collapsed=None, deviation_percent=None):
     ensure_storage()
     with get_engine().begin() as conn:
         if conn.dialect.name == "postgresql":
@@ -92,7 +96,10 @@ def save_view_settings(login, selected_year=None, direction_id=None, collapsed=N
             conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
         row = conn.execute(select(view_settings).where(view_settings.c.user_login == login).with_for_update()).mappings().first()
         saved = {"selected_year": row["selected_year"] if row else None,
-                 "collapsed_directions": list(row["collapsed_directions"]) if row else []}
+                 "collapsed_directions": list(row["collapsed_directions"]) if row else [],
+                 "deviation_percent": row["deviation_percent"] if row else "1"}
+        if deviation_percent is not None:
+            saved["deviation_percent"] = str(deviation_percent)
         if selected_year is not None:
             saved["selected_year"] = selected_year
         if direction_id is not None:
@@ -105,7 +112,7 @@ def save_view_settings(login, selected_year=None, direction_id=None, collapsed=N
             conn.execute(update(view_settings).where(view_settings.c.user_login == login).values(**saved))
         else:
             conn.execute(insert(view_settings).values(user_login=login, **saved))
-        return saved
+        return {**saved, "deviation_percent": float(saved["deviation_percent"])}
 
 
 def _create(conn, year, kind, data, actor, now, seed_key=None):

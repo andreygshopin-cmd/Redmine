@@ -12,6 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.redmine.dates import getSnapshotBusinessDate
 from src.redmine import year_model_store as store
+from src.redmine import year_model_crm
+from src.redmine.config import loadConfig
 
 CONFIDENCE = {"none": "Нет", "low": "Низкая", "medium": "Средняя", "high": "Высокая", "fact": "Факт"}
 DEFAULT_CONFIDENCE = ["low", "medium", "high", "fact"]
@@ -237,6 +239,7 @@ class ViewSettingsPayload(BaseModel):
     selected_year: int | None = Field(default=None, ge=2000, le=2100)
     direction_id: str | None = Field(default=None, min_length=1, max_length=36)
     collapsed: bool | None = None
+    deviation_percent: Decimal | None = Field(default=None, ge=0, le=1000000, max_digits=13, decimal_places=6)
 
 
 def register_year_model(app, require_user, has_roles, render_html):
@@ -261,6 +264,19 @@ def register_year_model(app, require_user, has_roles, render_html):
     def model(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None):
         return query_model(year, as_of, confidence)
 
+    @app.get("/api/year-model/crm-check", dependencies=[Depends(access)])
+    def crm_check(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None):
+        data = query_model(year, as_of, confidence)
+        topics = [item for direction in data["directions"] for item in direction["events"] if item["kind"] == "topic"]
+        config = loadConfig()
+        try:
+            return year_model_crm.reconcile(topics, data["year"], config.bitrixPortalUrl, config.bitrixCredential)
+        except year_model_crm.ReconciliationError as exc:
+            raise HTTPException(502, str(exc), headers={"Cache-Control": "private, no-store"}) from None
+        except Exception:
+            # REST exceptions can contain webhook credentials; never send them to the browser.
+            raise HTTPException(502, "Не удалось получить полные данные CRM. Проверьте подключение и права на сделки и счета, затем повторите сверку.", headers={"Cache-Control": "private, no-store"}) from None
+
     @app.get("/api/year-model/view-settings")
     def get_view(user=Depends(access)):
         return store.read_view_settings(str(user["login"]))
@@ -269,7 +285,7 @@ def register_year_model(app, require_user, has_roles, render_html):
     def save_view(payload: ViewSettingsPayload, user=Depends(access)):
         if (payload.direction_id is None) != (payload.collapsed is None):
             raise HTTPException(422, "Передайте направление и его состояние вместе")
-        if payload.selected_year is None and payload.direction_id is None:
+        if payload.selected_year is None and payload.direction_id is None and payload.deviation_percent is None:
             raise HTTPException(422, "Нет настроек для сохранения")
         try:
             return store.save_view_settings(str(user["login"]), **payload.model_dump())

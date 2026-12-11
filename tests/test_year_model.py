@@ -219,7 +219,7 @@ def test_access_on_page_api_history_export_and_writes(environment, roles, allowe
         assert client.get(f"/api/year-model/items/{item_id}/history").status_code == 200
         assert client.get("/api/year-model/export?year=2027").status_code == 200
     else:
-        for path in ["/api/year-model/items/unknown/history", "/api/year-model/export", "/api/year-model/view-settings"]:
+        for path in ["/api/year-model/items/unknown/history", "/api/year-model/export", "/api/year-model/view-settings", "/api/year-model/crm-check"]:
             assert client.get(path).status_code == 403
         assert client.put("/api/year-model/view-settings", json={"selected_year": 2027}).status_code == 403
         payload = {"year": 2027, "kind": "direction", "data": {"name": "Forbidden"}}
@@ -348,7 +348,7 @@ def test_initial_import_rolls_back_invalid_batch(environment):
 def test_view_settings_survive_reopening_and_are_private_per_user(environment):
     client, user, _ = environment
     ids = [direction["id"] for direction in snapshot(client)["directions"]]
-    assert client.get("/api/year-model/view-settings").json() == {"selected_year": None, "collapsed_directions": []}
+    assert client.get("/api/year-model/view-settings").json() == {"selected_year": None, "collapsed_directions": [], "deviation_percent": 1}
     user["roles"] = ["Finance"]
     assert client.put("/api/year-model/view-settings", json={"selected_year": 2027}).status_code == 200
     for direction_id in ids[:2]:
@@ -357,10 +357,11 @@ def test_view_settings_survive_reopening_and_are_private_per_user(environment):
     client.put("/api/year-model/view-settings", json={"direction_id": ids[0], "collapsed": False})
     store._ready_engine = None
     reopened = TestClient(app_module.app)
-    expected = {"selected_year": 2028, "collapsed_directions": [ids[1]]}
+    assert client.put("/api/year-model/view-settings", json={"deviation_percent": "2.75"}).status_code == 200
+    expected = {"selected_year": 2028, "collapsed_directions": [ids[1]], "deviation_percent": 2.75}
     assert reopened.get("/api/year-model/view-settings").json() == expected
     user["login"] = "another-user"
-    assert reopened.get("/api/year-model/view-settings").json() == {"selected_year": None, "collapsed_directions": []}
+    assert reopened.get("/api/year-model/view-settings").json() == {"selected_year": None, "collapsed_directions": [], "deviation_percent": 1}
     reopened.put("/api/year-model/view-settings", json={"selected_year": 2030})
     user["login"] = "planner"
     assert reopened.get("/api/year-model/view-settings").json() == expected
@@ -369,7 +370,7 @@ def test_view_settings_survive_reopening_and_are_private_per_user(environment):
 def test_view_settings_validation_does_not_overwrite_saved_state(environment):
     client, _, _ = environment
     client.put("/api/year-model/view-settings", json={"selected_year": 2027})
-    for patch in [{}, {"selected_year": 1999}, {"collapsed": True}, {"direction_id": "missing"}, {"user_login": "someone", "selected_year": 2028}]:
+    for patch in [{}, {"deviation_percent": -1}, {"deviation_percent": "NaN"}, {"deviation_percent": "1.1234567"}, {"deviation_percent": 1000001}, {"selected_year": 1999}, {"collapsed": True}, {"direction_id": "missing"}, {"user_login": "someone", "selected_year": 2028}]:
         assert client.put("/api/year-model/view-settings", json=patch).status_code == 422
     team = next(item for item in snapshot(client)["items"] if item["kind"] == "team")
     assert client.put("/api/year-model/view-settings", json={"direction_id": team["id"], "collapsed": True}).status_code == 404

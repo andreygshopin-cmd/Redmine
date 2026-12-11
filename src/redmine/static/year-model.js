@@ -12,6 +12,46 @@
   let model = null, editing = null, controller = null, currentQuery = "", busy = false;
   let collapsedDirections = new Set(), preferencesReady = false, savedYear = null;
   let preferenceQueue = Promise.resolve(), preferenceRequest = 0;
+  let crmController = null, crmReport = null, deviationSaveTimer = null;
+  function saveDeviation() {
+    clearTimeout(deviationSaveTimer);
+    const value=deviationThreshold();
+    if(value !== null)saveView({deviation_percent:String(value)});
+  }
+  function deviationThreshold() {
+    const input = $("deviationPercent"), value = input.value.trim().replace(",", ".");
+    const valid = /^\d+(?:\.\d{1,6})?$/.test(value) && Number(value) <= 1000000;
+    const message = valid ? "" : "Введите процент от 0 до 1 000 000 (до 6 знаков после запятой).";
+    input.setCustomValidity(message); $("deviationError").textContent = message;
+    return valid ? Number(value) : null;
+  }
+  function renderCrmCheck() {
+    if (!crmReport || !model) return;
+    const threshold = deviationThreshold();
+    if (threshold === null) return;
+    const rows = crmReport.rows.filter(row=>row.problems.length || row.zero_base || row.deviation_percent > threshold);
+    const incomplete = rows.filter(row=>row.problems.length).length;
+    $("crmCheckStatus").textContent = `Проверено тем с привязкой к CRM: ${crmReport.checked_topics}. Без привязки: ${crmReport.skipped_topics}. Расхождений свыше ${fmt(threshold)}%: ${rows.length-incomplete}. Неполных сверок: ${incomplete}. ${timestamp(crmReport.checked_at)} (Самара).`;
+    $("crmCheckRows").innerHTML = rows.length ? `<table><thead><tr><th>Направление</th><th>Тема</th><th class="number">Сумма темы, млн ₽</th><th class="number">Счета без НДС, млн ₽</th><th class="number">Отклонение, %</th></tr></thead><tbody>${rows.map(row=>`<tr><td>${esc(model.items.find(item=>item.id===row.direction_id)?.name || "")}</td><td><button class="topic-link" data-crm-topic="${esc(row.id)}">${esc(row.name)}</button><div>Сделок: ${row.deal_count} · счетов: ${row.invoice_count}</div>${row.problems.length ? `<p class="check-problem">${row.problems.map(esc).join("; ")}</p>` : ''}</td><td class="number">${fmt(row.topic_amount)}</td><td class="number">${row.invoice_amount === null ? '—' : fmt(row.invoice_amount)}</td><td class="number">${row.problems.length ? '—' : row.zero_base ? '∞' : fmt(row.deviation_percent)}</td></tr>`).join("")}</tbody></table>` : '';
+  }
+  async function loadCrmCheck() {
+    if (!model) return;
+    crmController?.abort();
+    const active = new AbortController(); crmController = active;
+    const requestedModel = model;
+    crmReport = null; $("crmCheckRows").innerHTML="";
+    $("crmCheckStatus").textContent="Получаем сделки и счета из CRM…";
+    $("refreshCrm").disabled=true;
+    try {
+      const result = await (await api(`/api/year-model/crm-check?${currentQuery}`,{signal:active.signal})).json();
+      if (crmController !== active || model !== requestedModel) return;
+      crmReport=result; renderCrmCheck();
+    } catch(error) {
+      if (error.name !== "AbortError" && crmController === active) $("crmCheckStatus").textContent=`Сверка не выполнена. ${error.message}`;
+    } finally {
+      if (crmController === active) $("refreshCrm").disabled=false;
+    }
+  }
   function saveView(patch) {
     if (!preferencesReady) return;
     const request = ++preferenceRequest;
@@ -53,24 +93,29 @@
     return params.toString();
   }
   async function load() {
+    if (deviationThreshold() === null) { $("deviationPercent").reportValidity(); return; }
     if (!$('year').checkValidity() || !$('asOf').checkValidity()) {
       $('year').reportValidity(); $('asOf').reportValidity(); return;
     }
     controller?.abort();
+    crmController?.abort(); crmController=null; crmReport=null;
+    $("crmCheckRows").innerHTML=""; $("crmCheckStatus").textContent="Ожидаем загрузку модели…"; $("refreshCrm").disabled=true;
     const active = new AbortController(); controller = active;
     const query = queryFromControls();
     $("status").className = ""; $("status").textContent = "Загружаем модель…";
     $("board").classList.add("loading"); $("apply").disabled = true;
     try {
       const result = await (await api(`/api/year-model?${query}`, {signal:active.signal})).json();
+      if (controller !== active) return;
       model = result; currentQuery = query;
       $("year").value = model.year; $("asOf").value = model.as_of;
       $("years").innerHTML = model.years.map(year => `<option value="${year}"></option>`).join("");
       const url = new URL(location.href); url.search = queryFromControls(); history.replaceState(null,"",url);
       render(); $("status").textContent = "";
+      loadCrmCheck();
       if (model.year !== savedYear) saveView({selected_year:model.year});
     } catch (error) {
-      if (error.name !== "AbortError") { $("status").className = "error"; $("status").textContent = `Не удалось загрузить модель. ${error.message}`; }
+      if (error.name !== "AbortError") { $("status").className = "error"; $("status").textContent = `Не удалось загрузить модель. ${error.message}`; $("crmCheckStatus").textContent="Сверка не выполнена: модель не загружена."; }
     } finally {
       if (controller === active) { $("board").classList.remove("loading"); $("apply").disabled = false; }
     }
@@ -281,6 +326,16 @@
     }
   });
   $("apply").addEventListener("click",load);
+  $("deviationPercent").addEventListener("input",()=>{
+    clearTimeout(deviationSaveTimer);
+    if(deviationThreshold() !== null){renderCrmCheck();deviationSaveTimer=setTimeout(saveDeviation,300);}
+  });
+  $("deviationPercent").addEventListener("blur",saveDeviation);
+  $("refreshCrm").addEventListener("click",loadCrmCheck);
+  $("crmCheckRows").addEventListener("click",event=>{
+    const button=event.target.closest("[data-crm-topic]");
+    if(button){const item=model?.items.find(item=>item.id===button.dataset.crmTopic);if(item)openEditor("topic",item);}
+  });
   $("importFile").addEventListener("change",async event=>{
     const file=event.target.files[0]; if(!file)return;
     $("status").textContent="Загружаем начальный план…";
@@ -330,6 +385,7 @@
       const preferences=await (await api("/api/year-model/view-settings")).json();
       collapsedDirections=new Set(preferences.collapsed_directions);
       savedYear=preferences.selected_year;
+      $("deviationPercent").value=editAmount(preferences.deviation_percent ?? 1);
       preferencesReady=true;
       if(savedYear)$("year").value=savedYear;
     } catch(error) {$("viewStatus").textContent=`Не удалось восстановить сохраненный вид: ${error.message}`;}

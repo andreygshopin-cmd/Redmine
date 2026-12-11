@@ -6,8 +6,8 @@
   <title>Модель года · СМС</title>
   <link rel="icon" href="https://sms-it.ru/favicon.ico" sizes="any">
   <style></style>
-  <link rel="stylesheet" href="/static/year-model.css?v=9">
-  <script src="/static/year-model.js?v=9" defer></script>
+  <link rel="stylesheet" href="/static/year-model.css?v=10">
+  <script src="/static/year-model.js?v=10" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -26,6 +26,7 @@
         <label class="chip high"><input type="checkbox" value="high" checked>Высокая</label>
         <label class="chip fact"><input type="checkbox" value="fact" checked>Факт</label>
       </fieldset>
+      <label class="field">% отклонения<input id="deviationPercent" type="text" inputmode="decimal" value="1" aria-label="% отклонения" aria-describedby="deviationError"><span id="deviationError" class="error" role="alert"></span></label>
       <button id="apply" class="button primary">Показать</button>
       <div class="toolbar-actions"><button id="addDirection" class="button">+ Направление</button><button id="export" class="button">В Excel</button></div>
     </section>
@@ -37,9 +38,17 @@
         <p><b>Баланс</b> = затраты + выручка + баланс слева. Цель по выручке показана отдельно и не входит в баланс. «Компания» суммирует все направления и собственные темы и решения, без повторного учета.</p>
         <p><b>Состояние на дату</b> — последние сохраненные версии до конца указанного дня (Самара, UTC+4). Ожидаемые события будущих месяцев остаются на шкале выбранного года. Изменения записываются текущим временем; исходные версии сохраняются.</p>
         <p><b>Точность</b> — на экране один знак после запятой, целые без дробной части. Расчеты используют исходные значения без округления. Начальные данные внесены за 2027 год; даты, заданные месяцем, обозначают месяц целиком.</p>
+        <p><b>Контроль изменений CRM.</b> Для тем с выбранной уверенностью сделки определяются по записи <code>CRM: Продукты=Название продукта</code> в примечании (каждый продукт с новой строки), ссылкам на сделки в примечании и полю «Ссылка на источник (CRM)». Поиск продукта — точное совпадение поля сделки «Продукты», без учета регистра. Все источники объединяются; повторные сделки и счета внутри темы считаются один раз. Темы без привязки к CRM не проверяются, решения не участвуют.</p>
+        <p><b>Сумма счетов.</b> Берется поле «Цена без НДС» всех счетов связанных сделок с датой начала счета в выбранном году, независимо от стадии. Суммы в рублях переводятся в млн ₽. Сверка использует текущие данные CRM и версию темы на выбранную дату; исторический срез CRM не восстанавливается. Отсутствие счетов означает нулевую сумму. Недоступные сделки, незаполненная цена без НДС и иная валюта показываются как неполная сверка.</p>
+        <p><b>% отклонения</b> = |сумма счетов − сумма темы| / |сумма темы| × 100. Показываются темы со значением строго больше порога; сравнение выполняется без округления. При нулевой сумме темы ненулевая сумма счетов всегда требует внимания, два нуля — совпадение. Порог по умолчанию 1%, сохраняется для пользователя. Сверка обновляется при открытии, применении фильтров, изменении темы и по кнопке «Обновить сверку».</p>
       </div>
     </details>
     <section id="overview" class="overview" aria-label="Итоги компании"></section>
+    <section id="crmCheck" class="crm-check" aria-labelledby="crmCheckTitle">
+      <div class="crm-check-heading"><h2 id="crmCheckTitle">Контроль изменений CRM</h2><button id="refreshCrm" class="button" type="button">Обновить сверку</button></div>
+      <p id="crmCheckStatus" role="status" aria-live="polite">Сверка еще не выполнена.</p>
+      <div id="crmCheckRows"></div>
+    </section>
     <div class="model-caption"><span><strong id="modelTitle">Годовой план</strong><span id="snapshotLabel"></span></span><span>Все суммы в млн ₽</span></div>
     <div id="viewStatus" role="status" aria-live="polite"></div>
     <div id="notice" class="notice" hidden></div>
