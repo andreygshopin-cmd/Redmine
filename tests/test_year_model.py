@@ -178,6 +178,43 @@ def test_confidence_filters_events_and_totals(environment, confidence, revenue, 
     assert all(event["confidence"] in confidence.split(",") for direction in data["directions"] for event in direction["events"])
 
 
+def test_without_crm_filter_applies_to_events_totals_confidence_and_export(environment):
+    from openpyxl import load_workbook
+
+    client, _, _ = environment
+    data = snapshot(client)
+    topics = sorted((item for item in data["items"] if item["kind"] == "topic"), key=lambda item: item["name"])
+    bindings = [{"url": "https://example.test/crm/deal/details/10/"},
+                {"note": "CRM: Продукты = Test product"},
+                {"note": "https://example.test/crm/deal/details/20/"}]
+    linked_decision = next(item for item in data["items"] if item["kind"] == "decision")
+    for item, binding in [*zip(topics, bindings),
+                          (linked_decision, {"note": "CRM: Воронка = Test; Стадия = Signed"})]:
+        response = client.put(f'/api/year-model/items/{item["id"]}', json={
+            "year": 2027, "kind": item["kind"], "revision": item["revision"], "data": {**item, **binding}})
+        assert response.status_code == 200, response.text
+    response = client.post("/api/year-model/items", json={"year": 2027, "kind": "decision", "data": {
+        "name": "Unlinked decision", "direction_id": linked_decision["direction_id"], "confidence": "high",
+        "amount": "-3.5", "expected_date": "2027-06-01"}})
+    assert response.status_code == 200
+    filtered = snapshot(client, without_crm="true")
+    events = [event for direction in filtered["directions"] for event in direction["events"]]
+    assert {event["name"] for event in events} == {"Topic 3", "Unlinked decision"}
+    assert all(not event["has_crm"] for event in events)
+    company = filtered["directions"][-1]
+    assert company["team_annual_cost"] == -72
+    assert company["summary"]["costs"] == [-75.5, 0, 0]
+    assert company["summary"]["revenue"] == [0, 0, 7]
+    assert company["summary"]["balance"] == [-75.5, -75.5, -68.5]
+    assert [event["name"] for direction in snapshot(client, without_crm=True, confidence="low")["directions"]
+            for event in direction["events"]] == ["Topic 3"]
+    assert sum(len(direction["events"]) for direction in snapshot(client, without_crm=False)["directions"]) == 6
+    book = load_workbook(BytesIO(client.get("/api/year-model/export?year=2027&without_crm=true").content))
+    rows = list(book["Темы и решения"].values)[1:]
+    assert {row[2] for row in rows} == {"Topic 3", "Unlinked decision"}
+    assert next(row[4] for row in rows if row[2] == "Unlinked decision") == -3.5
+
+
 def test_timestamp_snapshot_history_updates_and_deletion(environment):
     client, _, engine = environment
     data = snapshot(client)

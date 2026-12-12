@@ -3,6 +3,10 @@
   const $ = id => document.getElementById(id);
   const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
   const fmt = value => new Intl.NumberFormat("ru-RU", {maximumFractionDigits:1}).format(Number(value) || 0);
+  const eventAmount = value => {
+    const amount = Number(value) || 0;
+    return new Intl.NumberFormat("ru-RU", {maximumFractionDigits:0}).format(Math.abs(amount) < .5 ? 0 : amount);
+  };
   const editAmount = value => String(value ?? "0").replace(".", ",");
   const teamCosts = team => team.monthly_costs || Array(12).fill(team.monthly_cost ?? "0");
   const confidences = {none:"Нет",low:"Низкая",medium:"Средняя",high:"Высокая",fact:"Факт"};
@@ -98,6 +102,7 @@
     if ($("year").value) params.set("year", $("year").value);
     if ($("asOf").value) params.set("as_of", $("asOf").value);
     params.set("confidence", selectedConfidence().join(","));
+    if ($("withoutCrm").checked) params.set("without_crm", "true");
     return params.toString();
   }
   async function load() {
@@ -161,7 +166,7 @@
     const monthActions = isHistorical() ? '' : `<div class="month-create-grid">${months.map((month,index) => `<button type="button" data-create-topic="${direction.id}" data-month="${index+1}" aria-label="Создать тему: ${esc(direction.name)}, ${month} ${model.year}" title="Двойной щелчок — создать тему · ${month} ${model.year}"></button>`).join('')}</div>`;
     const cards = layout.placements.map(({event,start,anchor,row,span}) => {
       const style = `--left:${start*100}%;--anchor:${anchor*100}%;--top:${20+row*92}px;--width:${span*100}%`;
-      return `<span class="event-marker ${event.confidence}" style="${style}" aria-hidden="true"></span><span class="event-stem ${event.confidence}" style="${style}" aria-hidden="true"></span><button class="event ${event.confidence} ${event.kind} ${event.attention ? 'needs-attention' : ''}" style="${style}" data-edit="${esc(event.id)}" title="${esc(event.name)} · ${confidences[event.confidence]} · ${dayLabel(event)} · ${fmt(event.amount)} млн ₽${event.attention ? ' · Обратить внимание' : ''}"><span class="event-title">${event.kind === 'decision' ? '◆ ' : ''}${esc(event.name)}</span><span class="event-foot"><span class="event-meta"><span>${confidences[event.confidence]}</span> <span class="event-crm ${event.has_crm ? '' : 'missing-crm'}">${event.has_crm ? 'CRM' : 'Нет CRM'}</span></span><span class="event-amount">${fmt(event.amount)}</span></span></button>`;
+      return `<span class="event-marker ${event.confidence}" style="${style}" aria-hidden="true"></span><span class="event-stem ${event.confidence}" style="${style}" aria-hidden="true"></span><button class="event ${event.confidence} ${event.kind} ${event.attention ? 'needs-attention' : ''}" style="${style}" data-edit="${esc(event.id)}" title="${esc(event.name)} · ${confidences[event.confidence]} · ${dayLabel(event)} · ${eventAmount(event.amount)} млн ₽${event.attention ? ' · Обратить внимание' : ''}"><span class="event-title">${event.kind === 'decision' ? '◆ ' : ''}${esc(event.name)}</span><span class="event-foot"><span class="event-meta"><span>${confidences[event.confidence]}</span> <span class="event-crm ${event.has_crm ? '' : 'missing-crm'}">${event.has_crm ? 'CRM' : 'Нет CRM'}</span></span><span class="event-amount">${eventAmount(event.amount)}</span></span></button>`;
     }).join("");
     const collapsed = collapsedDirections.has(direction.id);
     const miniMonths = months.map((month,index) => {
@@ -344,6 +349,7 @@
     }
   });
   $("apply").addEventListener("click",load);
+  $("withoutCrm").addEventListener("change",load);
   $("deviationPercent").addEventListener("input",()=>{
     clearTimeout(deviationSaveTimer);
     if(deviationThreshold() !== null){renderCrmCheck();deviationSaveTimer=setTimeout(saveDeviation,300);}
@@ -420,6 +426,7 @@
     if(initial.has("year"))$("year").value=initial.get("year");
     if(initial.has("as_of"))$("asOf").value=initial.get("as_of");
     if(initial.has("confidence"))document.querySelectorAll(".confidence-filter input").forEach(input=>input.checked=initial.get("confidence").split(",").includes(input.value));
+    $("withoutCrm").checked = ["true", "1"].includes(initial.get("without_crm"));
     await load();
   }
   initialize();

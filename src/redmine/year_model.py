@@ -139,7 +139,7 @@ def validate_item(kind, year, data, items, old, delete):
     return clean
 
 
-def summarize(items, confidence):
+def summarize(items, confidence, without_crm=False):
     """Keep full precision; round only at the presentation boundary."""
     directions = sorted([dict(item) for item in items if item["kind"] == "direction"],
                         key=lambda item: (bool(item.get("company")), item.get("order", 0), item["name"]))
@@ -155,6 +155,8 @@ def summarize(items, confidence):
         events = sorted([{**item, "has_crm": year_model_crm.has_crm_reference(item)}
                          for item in children if item["kind"] in {"topic", "decision"}
                          and item["confidence"] in confidence], key=lambda item: (item["expected_date"], item["name"]))
+        if without_crm:
+            events = [event for event in events if not event["has_crm"]]
         costs = [sum(monthly, zero), zero, zero]
         revenue = [zero, zero, zero]
         decisions = [zero, zero, zero]
@@ -197,7 +199,7 @@ def summarize(items, confidence):
     return directions
 
 
-def query_model(year, as_of, confidence):
+def query_model(year, as_of, confidence, without_crm=False):
     today = getSnapshotBusinessDate()
     year = year or today.year
     as_of = as_of or today
@@ -209,7 +211,7 @@ def query_model(year, as_of, confidence):
     items, years = store.read_snapshot(year, as_of)
     return {"year": year, "as_of": as_of.isoformat(), "today": today.isoformat(), "confidence": selected,
             "years": sorted(set(years + [year, today.year, today.year + 1])),
-            "directions": summarize(items, selected), "items": items,
+            "directions": summarize(items, selected, without_crm), "items": items, "without_crm": without_crm,
             "unit": "млн ₽"}
 
 
@@ -262,12 +264,12 @@ def register_year_model(app, require_user, has_roles, render_html):
         return response
 
     @app.get("/api/year-model", dependencies=[Depends(access)])
-    def model(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None):
-        return query_model(year, as_of, confidence)
+    def model(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None, without_crm: bool = False):
+        return query_model(year, as_of, confidence, without_crm)
 
     @app.get("/api/year-model/crm-check", dependencies=[Depends(access)])
-    def crm_check(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None):
-        data = query_model(year, as_of, confidence)
+    def crm_check(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None, without_crm: bool = False):
+        data = query_model(year, as_of, confidence, without_crm)
         topics = [item for direction in data["directions"] for item in direction["events"] if item["kind"] == "topic"]
         config = loadConfig()
         try:
@@ -338,10 +340,10 @@ def register_year_model(app, require_user, has_roles, render_html):
         return write(payload, user, entity_id, True)
 
     @app.get("/api/year-model/export", dependencies=[Depends(access)])
-    def export(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None):
+    def export(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None, without_crm: bool = False):
         from openpyxl import Workbook
         from openpyxl.styles import Font, PatternFill
-        payload = query_model(year, as_of, confidence)
+        payload = query_model(year, as_of, confidence, without_crm)
         book = Workbook()
         summary = book.active
         summary.title = "Резюме"

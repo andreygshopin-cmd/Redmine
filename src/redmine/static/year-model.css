@@ -56,6 +56,7 @@ main{padding:22px 24px 36px}
 .confidence-filter legend{font-size:14px;font-weight:500;padding:0;margin-bottom:7px}
 .chip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);padding:8px 9px;border-radius:6px;font-size:14px;cursor:pointer;background:#fff}
 .chip input{accent-color:var(--blue);margin:0}
+.crm-filter{--event-bg:#fff1ef;--event-color:#c02d24}
 .chip:has(input:checked){background:var(--event-bg);border-color:var(--event-color)}
 .none{--event-color:#8b98a3;--event-bg:#f2f4f6}
 .low{--event-color:#ac6b31;--event-bg:#fff7e9}
