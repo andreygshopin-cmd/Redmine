@@ -40,6 +40,10 @@ main{padding:22px 24px 36px}
 .crm-check .number{text-align:right;font-variant-numeric:tabular-nums}
 .crm-check .topic-link{background:none;border:0;color:var(--blue);text-align:left;text-decoration:underline;padding:0}
 .crm-check .check-problem{font-size:13px;color:#a72f26;margin:6px 0 0}
+.fallback-deals{font-size:13px;margin-top:6px;line-height:1.4}
+.fallback-deals summary{cursor:pointer;color:var(--blue)}
+.fallback-deals ul{margin:6px 0;padding-left:18px}
+.fallback-deals li{margin:4px 0}
 .crm-duplicates{margin-top:14px;padding:14px;background:#fff4f3;border:1px solid #e7b7b2;border-radius:6px;color:#a72f26;overflow:auto}
 .crm-duplicates h3{font-size:16px;margin:0 0 6px}
 .crm-duplicates p{font-size:14px;margin:0}
@@ -161,6 +165,13 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 .cost-team-title{font-weight:500;margin:0 0 4px}
 .edit-fields .full{grid-column:1/-1}
 .edit-fields textarea{min-height:90px;resize:vertical}
+.crm-note-help{border:1px solid var(--line);border-radius:6px;background:#f5f8fa;padding:12px;font-size:13px;line-height:1.45}
+.crm-note-help p{margin:4px 0 8px;color:var(--muted)}
+.crm-note-help p:last-child{margin:8px 0 0}
+.crm-note-help>div{margin-top:8px}
+.crm-note-help small{display:block;color:var(--muted);margin-top:2px}
+.crm-note-template{display:block;border:0;background:none;padding:3px 0;color:var(--blue);text-align:left;text-decoration:underline;overflow-wrap:anywhere;max-width:100%}
+.crm-note-template:disabled{color:var(--muted);cursor:default;text-decoration:none}
 .edit-fields small{font-size:13px;font-weight:400;color:var(--muted)}
 .dialog-actions{display:flex;gap:8px;margin-top:auto;padding:16px 22px;flex-shrink:0;flex-wrap:wrap;border-top:1px solid var(--line);background:#fff}
 .spacer{flex:1}

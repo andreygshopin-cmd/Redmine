@@ -36,7 +36,10 @@
     const rows = crmReport.rows.filter(row=>row.problems.length || row.zero_base || row.deviation_percent > threshold);
     const incomplete = rows.filter(row=>row.problems.length).length;
     $("crmCheckStatus").textContent = `Проверено тем с привязкой к CRM: ${crmReport.checked_topics}. Без привязки: ${crmReport.skipped_topics}. Пар тем с общими сделками: ${pairs.length}. Расхождений свыше ${fmt(threshold)}%: ${rows.length-incomplete}. Неполных сверок: ${incomplete}. ${timestamp(crmReport.checked_at)} (Самара).`;
-    $("crmCheckRows").innerHTML = rows.length ? `<table><thead><tr><th>Направление</th><th>Тема</th><th class="number">Сумма темы, млн ₽</th><th class="number">Счета без НДС, млн ₽</th><th class="number">Отклонение, %</th></tr></thead><tbody>${rows.map(row=>`<tr><td>${esc(model.items.find(item=>item.id===row.direction_id)?.name || "")}</td><td><button class="topic-link" data-crm-topic="${esc(row.id)}">${esc(row.name)}</button><div>Сделок: ${row.deal_count} · счетов: ${row.invoice_count}</div>${row.problems.length ? `<p class="check-problem">${row.problems.map(esc).join("; ")}</p>` : ''}</td><td class="number">${fmt(row.topic_amount)}</td><td class="number">${row.invoice_amount === null ? '—' : fmt(row.invoice_amount)}</td><td class="number">${row.problems.length ? '—' : row.zero_base ? '∞' : fmt(row.deviation_percent)}</td></tr>`).join("")}</tbody></table>` : '';
+    $("crmCheckRows").innerHTML = rows.length ? `<table><thead><tr><th>Направление</th><th>Тема</th><th class="number">Сумма темы, млн ₽</th><th class="number">Сумма CRM, млн ₽</th><th class="number">Отклонение, %</th></tr></thead><tbody>${rows.map(row=>{
+      const total=row.crm_amount === undefined ? row.invoice_amount : row.crm_amount, fallback=row.fallback_deals || [];
+      return `<tr><td>${esc(model.items.find(item=>item.id===row.direction_id)?.name || "")}</td><td><button class="topic-link" data-crm-topic="${esc(row.id)}">${esc(row.name)}</button><div>Сделок: ${row.deal_count} · счетов: ${row.invoice_count}</div>${fallback.length ? `<details class="fallback-deals"><summary>Без счетов: ${fallback.length} · ${fmt(row.fallback_deal_amount)} млн ₽ из сумм сделок</summary><ul>${fallback.map(deal=>`<li><a href="${esc(deal.url)}" target="_blank" rel="noopener noreferrer">№${esc(deal.id)} · ${esc(deal.title)}</a> — ${fmt(Number(deal.amount_rub)/1000000)} млн ₽</li>`).join("")}</ul></details>` : ''}${row.problems.length ? `<p class="check-problem">${row.problems.map(esc).join("; ")}</p>` : ''}</td><td class="number">${fmt(row.topic_amount)}</td><td class="number">${total === null ? '—' : fmt(total)}</td><td class="number">${row.problems.length ? '—' : row.zero_base ? '∞' : fmt(row.deviation_percent)}</td></tr>`;
+    }).join("")}</tbody></table>` : '';
   }
   async function loadCrmCheck() {
     if (!model) return;
@@ -207,6 +210,14 @@
     return `<label class="${options.full ? 'full' : ''}">${label}${input}${options.note ? `<small>${options.note}</small>` : ''}</label>`;
   }
   const checkbox = (name,label,checked=false) => `<label class="checkbox-field full"><input type="checkbox" name="${name}" ${checked ? 'checked' : ''}>${label}</label>`;
+  const crmNoteTemplates = [
+    ["CRM: Продукты = АСУРЭО-ТП", "Счета по продукту, как в сводном отчете."],
+    ["CRM: Воронка = КОТ; Стадия = В бюджете на след. год", "Сделки с указанными воронкой и стадией."],
+    ["https://sms-it.bitrix24.ru/crm/deal/details/ID/", "Отдельная сделка. Замените ID ее номером."],
+  ];
+  function crmNoteLegend() {
+    return `<section class="crm-note-help full" aria-label="Форматы примечания CRM"><strong>Привязка темы к CRM</strong><p>Нажмите на формат, чтобы вставить его первой строкой. Затем укажите нужные значения.</p>${crmNoteTemplates.map(([template,description],index)=>`<div><button type="button" class="crm-note-template" data-crm-template="${index}" title="Вставить первой строкой">${esc(template)}</button><small>${esc(description)}</small></div>`).join("")}<p>Строк каждого формата может быть несколько. Все источники объединяются, повторы считаются один раз.</p></section>`;
+  }
   function openEditor(kind, item=null, directionId="", defaults={}, costMonth=null) {
     if (!model) return;
     editing = {kind,item,costMonth}; $("editError").textContent=""; $("history").hidden=true; $("history").innerHTML="";
@@ -240,6 +251,7 @@
     }
     fields += checkbox("attention","Обратить внимание",d.attention === true);
     fields += field("note",kind === "direction" || kind === "team" ? "Комментарий" : "Примечание",d.note,{textarea:true,full:true});
+    if (kind === "topic") fields += crmNoteLegend();
     if (costMonth !== null) {
       $("editorTitle").textContent = `Затраты команды · ${months[costMonth-1]}${historical ? ' · просмотр' : ''}`;
       fields = `<p class="full cost-team-title">${esc(d.name)} · ${model.year}</p>`;
@@ -252,7 +264,7 @@
     $("deleteItem").hidden=!item || d.company || historical || costMonth !== null;
     $("historyButton").hidden=!item;
     $("saveItem").hidden=historical;
-    $("editFields").querySelectorAll("input,select,textarea").forEach(el=>el.disabled=historical);
+    $("editFields").querySelectorAll("input,select,textarea,[data-crm-template]").forEach(el=>el.disabled=historical);
     $("editor").classList.toggle("event-editor",kind === "topic" || kind === "decision");
     $("editor").showModal();
     $("editorBody").scrollTop=0;
@@ -338,6 +350,16 @@
   });
   $("deviationPercent").addEventListener("blur",saveDeviation);
   $("refreshCrm").addEventListener("click",loadCrmCheck);
+  $("editFields").addEventListener("click",event=>{
+    const button=event.target.closest("[data-crm-template]");
+    if (!button || editing?.kind !== "topic" || isHistorical()) return;
+    const template=crmNoteTemplates[Number(button.dataset.crmTemplate)]?.[0], note=$("editForm").elements.note;
+    if (!template || !note || note.disabled) return;
+    const value=template+(note.value ? "\n"+note.value : "");
+    if (value.length>note.maxLength) {$("editError").textContent="В примечании допустимо не более 10 000 символов. Освободите место для новой строки.";return;}
+    note.value=value;note.focus();note.setSelectionRange(template.length,template.length);note.scrollTop=0;
+    $("editError").textContent="";
+  });
   $("crmCheck").addEventListener("click",event=>{
     const button=event.target.closest("[data-crm-topic]");
     if(button){const item=model?.items.find(item=>item.id===button.dataset.crmTopic);if(item)openEditor("topic",item);}

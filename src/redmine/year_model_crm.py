@@ -23,6 +23,22 @@ def topic_sources(topic, portal):
             products.add(value)
     deal_ids = set()
     problems = []
+    pipelines = set()
+    for number, line in enumerate(note.splitlines(), 1):
+        if not re.match(r"\s*CRM\s*:\s*(Воронка|Стадия)\b", line, re.I):
+            continue
+        parts = re.split(r"\s*;\s*", re.sub(r"^\s*CRM\s*:\s*", "", line, flags=re.I).strip().rstrip(";"))
+        values = {}
+        for part in parts:
+            match = re.fullmatch(r"\s*(Воронка|Стадия)\s*=\s*(.+?)\s*", part, re.I)
+            if not match or match[1].casefold() in values:
+                break
+            values[match[1].casefold()] = match[2].strip().strip('"«»').strip()
+        else:
+            if set(values) == {"воронка", "стадия"} and all(values.values()):
+                pipelines.add((values["воронка"], values["стадия"]))
+                continue
+        problems.append(f"Строка CRM №{number}: используйте «CRM: Воронка = Название; Стадия = Название»")
     for url in re.findall(r'https?://[^\s<>"\[\],;]+', note + "\n" + (topic.get("url") or ""), re.I):
         parts = urlsplit(url.rstrip(".,;!)»"))
         match = re.fullmatch(r"/crm/deal/(?:details/|show/)?(\d+)/?", parts.path, re.I)
@@ -31,7 +47,7 @@ def topic_sources(topic, portal):
                 problems.append("Ссылка на сделку ведет на другой CRM-портал")
             else:
                 deal_ids.add(int(match[1]))
-    return {"products": products, "deal_ids": deal_ids, "problems": problems}
+    return {"products": products, "deal_ids": deal_ids, "pipelines": pipelines, "problems": problems}
 
 
 def invoice_fields(fields, include_products):
@@ -53,19 +69,75 @@ def invoice_product(item, names, maps):
     return db.bitrixInvoiceReportProduct(formatted)
 
 
-def net_amount(value, currency):
+def crm_amount(value, currency, field, entity):
     if value is None or str(value).strip() == "":
-        raise ValueError("не заполнена «Цена без НДС»")
+        raise ValueError(f"не заполнена «{field}»")
     parts = str(value).split("|")
     if str(currency or "").upper() not in {"RUB", "RUR"} or (len(parts) > 1 and parts[1].upper() not in {"RUB", "RUR"}):
-        raise ValueError("валюта счета отличается от ₽ или не указана")
+        raise ValueError(f"валюта {entity} отличается от ₽ или не указана")
     try:
         amount = Decimal(re.sub(r"[\s\u00a0\u202f]", "", parts[0]).replace(",", "."))
     except InvalidOperation:
-        raise ValueError("некорректная «Цена без НДС»") from None
+        raise ValueError(f"некорректная «{field}»") from None
     if not amount.is_finite():
-        raise ValueError("некорректная «Цена без НДС»")
+        raise ValueError(f"некорректная «{field}»")
     return amount
+
+
+def net_amount(value, currency):
+    return crm_amount(value, currency, "Цена без НДС", "счета")
+
+
+DEAL_FIELDS = ["id", "title", "opportunity", "currencyId", "categoryId", "stageId"]
+
+
+def pipeline_deals(selectors, portal, credential, fetch):
+    matched, errors, deals = {}, {}, {}
+    if not selectors:
+        return matched, errors, deals
+    try:
+        categories = {0: "Общая воронка"}
+        start = 0
+        while True:
+            payload = crm.callBitrixRestMethod(portal, credential, "crm.category.list", {"entityTypeId": 2, "start": start})
+            result = payload.get("result") or {}
+            items = result.get("categories", []) if isinstance(result, dict) else result
+            categories.update({int(item["id"]): str(item.get("name") or item.get("title") or "") for item in items})
+            next_start = payload.get("next", result.get("next") if isinstance(result, dict) else None)
+            if next_start is None:
+                break
+            if int(next_start) <= start:
+                raise ValueError("Invalid category pagination")
+            start = int(next_start)
+    except Exception:
+        return {}, {selector: "Не удалось получить воронки CRM. Повторите сверку." for selector in selectors}, {}
+    stages_by_category = {}
+    for selector in sorted(selectors):
+        pipeline, stage = selector
+        category_ids = [key for key, name in categories.items() if name.strip().casefold() == pipeline.casefold()]
+        if len(category_ids) != 1:
+            errors[selector] = f'Воронка «{pipeline}» не найдена или ее название неоднозначно'
+            continue
+        category_id = category_ids[0]
+        try:
+            if category_id not in stages_by_category:
+                entity = "DEAL_STAGE" if category_id == 0 else f"DEAL_STAGE_{category_id}"
+                payload = crm.callBitrixRestMethod(portal, credential, "crm.status.list", {"filter": {"ENTITY_ID": entity}})
+                stages_by_category[category_id] = payload.get("result") or []
+            stage_ids = {str(item["STATUS_ID"]) for item in stages_by_category[category_id]
+                         if str(item.get("NAME") or item.get("NAME_INIT") or "").strip().casefold() == stage.casefold()}
+            if len(stage_ids) != 1:
+                errors[selector] = f'Стадия «{stage}» не найдена или неоднозначна в воронке «{pipeline}»'
+                continue
+            stage_id = next(iter(stage_ids))
+            found = fetch(2, DEAL_FIELDS, {"categoryId": category_id, "stageId": stage_id})
+            selected = {int(item["id"]): item for item in found
+                        if int(item.get("categoryId") or 0) == category_id and str(item.get("stageId")) == stage_id}
+            matched[selector] = set(selected)
+            deals.update(selected)
+        except Exception:
+            errors[selector] = f'Не удалось получить сделки: воронка «{pipeline}», стадия «{stage}». Повторите сверку.'
+    return matched, errors, deals
 
 
 def duplicate_topic_pairs(topics, topic_deals, portal):
@@ -91,17 +163,20 @@ def reconcile(topics, year, portal, credential):
     if not linked:
         return report
     product_names = sorted({name for source in sources.values() for name in source["products"]})
-    deals = {}
 
     def fetch(entity, select, filters):
         return crm.fetchAllBitrixCrmItems(portal, credential, entityTypeId=entity,
                                           selectFields=select, filters=filters)["items"]
 
-    explicit_ids = sorted({item for source in sources.values() for item in source["deal_ids"]})
+    selectors = {selector for source in sources.values() for selector in source["pipelines"]}
+    by_pipeline, pipeline_errors, deals = pipeline_deals(selectors, portal, credential, fetch)
+    explicit_ids = sorted({item for source in sources.values() for item in source["deal_ids"]} - deals.keys())
     for start in range(0, len(explicit_ids), 50):
-        found = fetch(2, ["id"], {"@id": explicit_ids[start:start + 50]})
+        found = fetch(2, DEAL_FIELDS, {"@id": explicit_ids[start:start + 50]})
         deals.update({int(item["id"]): item for item in found})
-    available_ids = sorted(set(explicit_ids) & deals.keys())
+    requested_deals = {topic["id"]: sources[topic["id"]]["deal_ids"] | set().union(*(
+        by_pipeline.get(selector, set()) for selector in sources[topic["id"]]["pipelines"])) for topic in linked}
+    available_ids = sorted(set().union(*requested_deals.values()) & deals.keys())
     invoices = {}
     invoice_error = None
     product_field_names, product_maps = {}, {}
@@ -140,11 +215,32 @@ def reconcile(topics, year, portal, credential):
     for topic in linked:
         source = sources[topic["id"]]
         selected = set().union(*(by_product.get(name.casefold(), set()) for name in source["products"]))
-        selected.update(set().union(*(by_deal.get(deal_id, set()) for deal_id in source["deal_ids"] & deals.keys())))
+        selected.update(set().union(*(by_deal.get(deal_id, set()) for deal_id in requested_deals[topic["id"]] & deals.keys())))
         topic_invoices[topic["id"]] = selected
-        topic_deals[topic["id"]] = source["deal_ids"] | {
+        topic_deals[topic["id"]] = requested_deals[topic["id"]] | {
             int(invoices[invoice_id]["parentId2"]) for invoice_id in selected if int(invoices[invoice_id].get("parentId2") or 0) > 0}
     report["duplicate_pairs"] = duplicate_topic_pairs(linked, topic_deals, portal)
+
+    # Only a successful all-time search can prove that a deal has no invoices.
+    fallback_amounts, fallback_errors, fallback_details = {}, {}, {}
+    candidates = sorted(set(available_ids) - by_deal.keys()) if not invoice_error else []
+    for start in range(0, len(candidates), 50):
+        chunk = candidates[start:start + 50]
+        try:
+            existing = fetch(31, ["id", "parentId2"], {"@parentId2": chunk})
+            with_invoices = {int(item.get("parentId2") or 0) for item in existing}
+        except Exception:
+            fallback_errors.update({deal_id: "Не удалось проверить наличие счетов за все годы. Повторите сверку." for deal_id in chunk})
+            continue
+        for deal_id in set(chunk) - with_invoices:
+            item = deals[deal_id]
+            try:
+                amount = crm_amount(item.get("opportunity"), item.get("currencyId"), "Сумма", "сделки")
+                fallback_amounts[deal_id] = amount
+                fallback_details[deal_id] = {"id": deal_id, "title": str(item.get("title") or f"Сделка №{deal_id}"),
+                    "amount_rub": str(amount), "url": f"{portal.rstrip('/')}/crm/deal/details/{deal_id}/"}
+            except ValueError as exc:
+                fallback_errors[deal_id] = str(exc)
 
     amounts, errors, invoice_details = {}, {}, {}
     selected_ids = set().union(*topic_invoices.values())
@@ -164,16 +260,23 @@ def reconcile(topics, year, portal, credential):
         source, ids = sources[topic["id"]], topic_deals[topic["id"]]
         selected = topic_invoices[topic["id"]]
         problems = list(source["problems"])
-        if invoice_error and (source["products"] or source["deal_ids"] & deals.keys()):
+        if invoice_error and (source["products"] or requested_deals[topic["id"]] & deals.keys()):
             problems.append(invoice_error)
+        problems.extend(pipeline_errors[selector] for selector in sorted(source["pipelines"]) if selector in pipeline_errors)
         problems.extend(f"Сделка №{deal_id} не найдена или недоступна" for deal_id in sorted(source["deal_ids"] - deals.keys()))
         problems.extend(errors[invoice_id] for invoice_id in sorted(selected) if invoice_id in errors)
+        problems.extend(f"Сделка №{deal_id}: {fallback_errors[deal_id]}" for deal_id in sorted(ids) if deal_id in fallback_errors)
         expected = Decimal(str(topic["amount"]))
-        actual = sum((amounts.get(invoice_id, Decimal(0)) for invoice_id in selected), Decimal(0)) / Decimal(1000000)
+        invoice_total = sum((amounts.get(invoice_id, Decimal(0)) for invoice_id in selected), Decimal(0)) / Decimal(1000000)
+        deal_total = sum((fallback_amounts.get(deal_id, Decimal(0)) for deal_id in ids), Decimal(0)) / Decimal(1000000)
+        actual = invoice_total + deal_total
         difference = actual - expected
         percent = abs(difference) / abs(expected) * 100 if expected else (Decimal(0) if actual == 0 else None)
         report["rows"].append({"id": topic["id"], "name": topic["name"], "direction_id": topic["direction_id"],
-                               "topic_amount": float(expected), "invoice_amount": None if problems else float(actual),
+                               "topic_amount": float(expected), "invoice_amount": None if problems else float(invoice_total),
+                               "crm_amount": None if problems else float(actual),
+                               "fallback_deal_amount": float(deal_total),
+                               "fallback_deals": [fallback_details[deal_id] for deal_id in sorted(ids) if deal_id in fallback_details],
                                "deviation_percent": None if problems or percent is None else float(percent),
                                "zero_base": not problems and expected == 0 and actual != 0,
                                "problems": problems, "deal_count": len(ids),

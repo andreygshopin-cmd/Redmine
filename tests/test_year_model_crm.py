@@ -23,7 +23,11 @@ def crm(monkeypatch):
         {"id": 2, "parentId2": 20, "begindate": "2027-12-31", "currencyId": "RUB", "net": "2500000", "product": [5]},
         {"id": 3, "parentId2": 10, "begindate": "2026-12-31", "currencyId": "RUB", "net": "9999999"},
         {"id": 4, "parentId2": 10, "begindate": "2028-01-01", "currencyId": "RUB", "net": "9999999"},
-    ], "calls": []}
+    ], "deals": [
+        {"id": 10, "title": "First contract", "product": [5], "categoryId": 2, "stageId": "C2:BUDGET", "opportunity": "3000000", "currencyId": "RUB"},
+        {"id": 20, "title": "Second contract", "product": [5], "categoryId": 2, "stageId": "C2:SIGNED", "opportunity": "4000000", "currencyId": "RUB"},
+        {"id": 30, "title": "Third contract", "product": [9], "categoryId": 3, "stageId": "C3:BUDGET", "opportunity": "5000000", "currencyId": "RUB"},
+    ], "calls": [], "rest_calls": []}
     def fields(portal, credential, entity):
         return {"product": {"title": "Продукты", "items": [{"ID": 5, "VALUE": "Test product"}]}} if entity == 2 else {
             "net": {"title": "Цена без НДС"},
@@ -32,14 +36,22 @@ def crm(monkeypatch):
     def fetch(portal, credential, *, entityTypeId, selectFields, filters):
         state["calls"].append((entityTypeId, filters, selectFields))
         if entityTypeId == 2:
-            items = [{"id": 10, "product": [5]}, {"id": 20, "product": [5]}, {"id": 30, "product": [9]}]
+            items = state["deals"]
             if "@id" in filters:
                 items = [item for item in items if item["id"] in filters["@id"]]
         else:
             items = state["invoices"] + state["invoices"][:1]  # Repeated ID must not double the amount.
         return {"items": items}
+    def rest(portal, credential, method, payload):
+        state["rest_calls"].append((method, payload))
+        if method == "crm.category.list":
+            return {"result": {"categories": [{"id": 2, "name": "Pipeline A"}, {"id": 3, "name": "Pipeline B"}]}}
+        category = payload["filter"]["ENTITY_ID"].rsplit("_", 1)[-1]
+        return {"result": [{"STATUS_ID": f"C{category}:BUDGET", "NAME": "Next year budget"},
+                           {"STATUS_ID": f"C{category}:SIGNED", "NAME": "Signed"}]}
     monkeypatch.setattr(check.crm, "fetchBitrixCrmItemFields", fields)
     monkeypatch.setattr(check.crm, "fetchAllBitrixCrmItems", fetch)
+    monkeypatch.setattr(check.crm, "callBitrixRestMethod", rest)
     return state
 
 
@@ -291,11 +303,12 @@ def test_missing_deal_and_foreign_host_are_incomplete_but_empty_product_group_is
     assert rows[1]["problems"] == []
 
 
-def test_no_invoices_is_zero_and_no_links_needs_no_crm(crm):
+def test_no_invoices_uses_deal_amount_and_no_links_needs_no_crm(crm):
     crm["invoices"] = []
     row = check.reconcile([topic()], 2027, PORTAL, "test")["rows"][0]
     assert row["invoice_amount"] == 0
-    assert row["deviation_percent"] == 100
+    assert row["crm_amount"] == 3
+    assert row["deviation_percent"] == 0
     crm["calls"].clear()
     assert check.reconcile([topic(url="")], 2027, PORTAL, "")["rows"] == []
     assert crm["calls"] == []
