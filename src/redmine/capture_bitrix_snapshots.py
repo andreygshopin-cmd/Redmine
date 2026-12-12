@@ -1,4 +1,5 @@
 import argparse
+import os
 
 from src.redmine.app import (
     BitrixCapturePagePayload,
@@ -18,6 +19,7 @@ def _buildArgumentParser() -> argparse.ArgumentParser:
 
 
 def runBitrixSnapshotCaptureJob(entities: str | None = None) -> dict[str, object]:
+    print(f"Bitrix capture version: {os.getenv('RENDER_GIT_COMMIT', 'local')}", flush=True)
     startPayload = startBitrixSnapshotCapture(entities=entities)
     sessionId = str(startPayload["session_id"])
     selectedEntities = [
@@ -46,6 +48,8 @@ def runBitrixSnapshotCaptureJob(entities: str | None = None) -> dict[str, object
             )
             if result.get("done"):
                 snapshots[entityKey] = result.get("snapshot")
+                if entityKey == "invoice":
+                    print(f"Invoices with amounts without VAT: {(result.get('snapshot') or {}).get('amount_without_vat_items')}", flush=True)
                 break
             nextValue = result.get("next")
             nextStart = int(nextValue) if nextValue is not None else None

@@ -29,6 +29,7 @@ services:
   - type: cron
     name: redmine-bitrix-snapshot-cron
     runtime: python
+    autoDeployTrigger: commit
     plan: starter
     schedule: "0 22 * * FRI"
     buildCommand: pip install -r requirements.txt

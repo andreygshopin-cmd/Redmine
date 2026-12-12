@@ -20923,13 +20923,7 @@ def startBitrixSnapshotCapture(entities: str | None = Query(None)) -> dict[str, 
     except RuntimeError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
 
-    if "deal" in selectedEntityKeys:
-        deleteBitrixDealSnapshotForDate(capturedForDate)
-    if "lead" in selectedEntityKeys:
-        deleteBitrixCrmSnapshotForDate("lead", capturedForDate)
-    if "invoice" in selectedEntityKeys:
-        deleteBitrixCrmSnapshotForDate("invoice", capturedForDate)
-
+    # Keep existing snapshots readable until each complete replacement commits.
     sessionId = uuid.uuid4().hex
     _bitrixCaptureSessions[sessionId] = {
         "captured_for_date": capturedForDate,
@@ -21004,6 +20998,8 @@ def captureBitrixSnapshotPage(payload: BitrixCapturePagePayload) -> dict[str, ob
     done = nextStart is None or not pageItems
     snapshot = None
     if done:
+        if len(entityItems) < total:
+            raise HTTPException(status_code=502, detail=f"CRM вернула неполный срез: {len(entityItems)} из {total}. Прежний срез сохранен.")
         try:
             snapshot = finalizeBitrixCaptureEntity(session, entity)
         except RuntimeError as error:
@@ -21118,9 +21114,6 @@ def captureBitrixDealSnapshot() -> dict[str, object]:
         )
         invoiceDictionaries["assigned_by_names"] = crmAssignedByNames
         invoiceDictionaries["company_names"] = crmCompanyNames
-        deleteBitrixDealSnapshotForDate(capturedForDate)
-        deleteBitrixCrmSnapshotForDate("lead", capturedForDate)
-        deleteBitrixCrmSnapshotForDate("invoice", capturedForDate)
         snapshot = createBitrixDealSnapshot(dealItems, capturedForDate, dictionaries)
         leadSnapshot = createBitrixCrmSnapshot("lead", leadItems, capturedForDate, leadDictionaries)
         invoiceSnapshot = createBitrixCrmSnapshot("invoice", invoiceItems, capturedForDate, invoiceDictionaries)

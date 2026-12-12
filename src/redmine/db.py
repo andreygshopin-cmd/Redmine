@@ -6058,6 +6058,9 @@ def createBitrixCrmSnapshot(
 
     ensureBitrixDealSnapshotTables()
     normalizedItems = _normalizeBitrixCrmSnapshotItems(entityType, items, dictionaries)
+    netAmountCount = sum(item["amount_without_vat"] is not None for item in normalizedItems)
+    if entityType == "invoice" and normalizedItems and not netAmountCount:
+        raise RuntimeError("Во всех полученных счетах отсутствует «Цена без НДС». Новый срез не сохранен; прежний срез остается доступен.")
     with engine.begin() as connection:
         existingRunId = connection.execute(
             text(
@@ -6130,6 +6133,7 @@ def createBitrixCrmSnapshot(
         "captured_for_date": capturedForDate,
         "entity_type": entityType,
         "total_items": len(normalizedItems),
+        **({"amount_without_vat_items": netAmountCount} if entityType == "invoice" else {}),
     }
 
 

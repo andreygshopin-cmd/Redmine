@@ -205,6 +205,8 @@ def fetchBitrixCrmItemFields(portalUrl: str, credential: str, entityTypeId: int)
     if isinstance(resultPayload, dict):
         fieldsPayload = resultPayload.get("fields") if "fields" in resultPayload else resultPayload
     fields = fieldsPayload if isinstance(fieldsPayload, dict) else {}
+    if not fields:
+        raise RuntimeError("CRM не вернула описание полей. Повторите загрузку среза.")
     _BITRIX_CRM_FIELD_CACHE[cacheKey] = fields
     return fields
 
@@ -277,11 +279,11 @@ def resolveBitrixInvoiceExtraFields(portalUrl: str, credential: str) -> dict[str
     try:
         fields = fetchBitrixCrmItemFields(portalUrl, credential, BITRIX_INVOICE_ENTITY_TYPE_ID)
     except Exception:
-        return {
-            "invoice_extra_field_names": {},
-            "invoice_extra_field_value_maps": {},
-        }
-    return resolveBitrixInvoiceExtraFieldsFromMetadata(fields)
+        raise RuntimeError("Не удалось получить поля счетов CRM. Срез не сохранен; повторите загрузку.") from None
+    resolved = resolveBitrixInvoiceExtraFieldsFromMetadata(fields)
+    if not resolved["invoice_extra_field_names"].get("amount_without_vat"):
+        raise RuntimeError("В CRM не найдено поле «Цена без НДС». Срез счетов не сохранен.")
+    return resolved
 
 
 def buildBitrixInvoiceSelectFields(portalUrl: str, credential: str) -> tuple[list[str], dict[str, object]]:
