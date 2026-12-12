@@ -249,14 +249,8 @@ def buildBitrixFieldValueMap(fieldInfo: object) -> dict[object, str]:
     return valueMap
 
 
-def resolveBitrixInvoiceExtraFields(portalUrl: str, credential: str) -> dict[str, object]:
-    try:
-        fields = fetchBitrixCrmItemFields(portalUrl, credential, BITRIX_INVOICE_ENTITY_TYPE_ID)
-    except Exception:
-        return {
-            "invoice_extra_field_names": {},
-            "invoice_extra_field_value_maps": {},
-        }
+def resolveBitrixInvoiceExtraFieldsFromMetadata(fields: dict[str, object]) -> dict[str, object]:
+    """Keep the established snapshot field selection and enumeration mapping in one place."""
     targetLabelsByKey = {
         key: normalizeBitrixFieldLabel(label)
         for key, label in BITRIX_INVOICE_EXTRA_FIELD_LABELS.items()
@@ -277,6 +271,17 @@ def resolveBitrixInvoiceExtraFields(portalUrl: str, credential: str) -> dict[str
         "invoice_extra_field_names": fieldNames,
         "invoice_extra_field_value_maps": valueMaps,
     }
+
+
+def resolveBitrixInvoiceExtraFields(portalUrl: str, credential: str) -> dict[str, object]:
+    try:
+        fields = fetchBitrixCrmItemFields(portalUrl, credential, BITRIX_INVOICE_ENTITY_TYPE_ID)
+    except Exception:
+        return {
+            "invoice_extra_field_names": {},
+            "invoice_extra_field_value_maps": {},
+        }
+    return resolveBitrixInvoiceExtraFieldsFromMetadata(fields)
 
 
 def buildBitrixInvoiceSelectFields(portalUrl: str, credential: str) -> tuple[list[str], dict[str, object]]:

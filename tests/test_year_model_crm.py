@@ -131,6 +131,38 @@ def test_missing_invoice_product_metadata_is_not_a_zero_total(crm, monkeypatch):
     assert row["problems"]
 
 
+@pytest.mark.parametrize("field_key,title", [("kot", "КОТ ПРОДУКТЫ"), ("product", "Продукты"),
+                                             ("energy", "Продукты (энергетика)"), ("net", "Цена без НДС")])
+@pytest.mark.parametrize("duplicate_label", ["title", "settings"])
+def test_duplicate_invoice_fields_use_same_field_and_value_map_as_summary(crm, monkeypatch, field_key, title, duplicate_label):
+    fields = check.crm.fetchBitrixCrmItemFields(PORTAL, "test", 31)
+    duplicate_key = "duplicate_" + field_key
+    group = "Selected invoice product" if field_key != "net" else "Test product"
+    if field_key != "net":
+        fields[field_key] = {"title": title, "items": [{"ID": 42, "VALUE": group}]}
+    fields[duplicate_key] = ({"title": title} if duplicate_label == "title" else {"settings": {"filterLabel": title}})
+    fields[duplicate_key]["items"] = [{"ID": 42, "VALUE": "Incorrect duplicate product"}]
+    for item in crm["invoices"]:
+        if field_key != "net":
+            item[field_key] = [42]
+            item[duplicate_key] = [42]
+        else:
+            item[duplicate_key] = "99999999"
+    monkeypatch.setattr(check.crm, "fetchBitrixCrmItemFields", lambda *args: fields)
+    summary_select, summary_info = check.crm.buildBitrixInvoiceSelectFields(PORTAL, "test")
+    normalized = db._normalizeBitrixCrmSnapshotItems("invoice", crm["invoices"], summary_info)
+    summary_items = [item for item in normalized if str(item["begin_date"]).startswith("2027")
+                     and db.bitrixInvoiceReportProduct(item) == group]
+    assert len(summary_items) == 2
+    row = check.reconcile([topic(note="Продукты: " + group, url="")], 2027, PORTAL, "test")["rows"][0]
+    assert row["problems"] == []
+    assert row["invoice_amount"] == sum(item["amount_without_vat"] for item in summary_items) / 1000000 == 3.5
+    assert row["invoice_count"] == len(summary_items)
+    invoice_select = next(call[2] for call in crm["calls"] if call[0] == 31)
+    assert field_key in invoice_select and field_key in summary_select
+    assert duplicate_key not in invoice_select and duplicate_key not in summary_select
+
+
 def test_shared_deals_form_unique_topic_pairs_across_sources_and_directions(crm):
     topics = [topic(id="a", note="CRM: Продукты=Test product", amount="3.5"),
               topic(id="b", direction_id="other-direction", note=PORTAL + "/crm/deal/details/10/", url=PORTAL + "/crm/deal/details/20/", amount="3.5"),
@@ -272,7 +304,7 @@ def test_no_invoices_is_zero_and_no_links_needs_no_crm(crm):
 def test_money_parser_and_missing_field():
     assert check.net_amount("1\u202f234,50|RUB", "RUB") == Decimal("1234.50")
     with pytest.raises(check.ReconciliationError):
-        check.find_field({"opportunity": {"title": "Сумма"}}, "Цена без НДС")
+        check.invoice_fields({"opportunity": {"title": "Сумма"}}, include_products=False)
 
 
 def test_comma_separated_links():

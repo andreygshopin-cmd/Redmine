@@ -34,27 +34,18 @@ def topic_sources(topic, portal):
     return {"products": products, "deal_ids": deal_ids, "problems": problems}
 
 
-def find_field(fields, title):
-    matches = [(key, info) for key, info in fields.items()
-               if crm.normalizeBitrixFieldLabel(title) in {
-                   crm.normalizeBitrixFieldLabel(label) for label in crm.extractBitrixFieldLabels(info)}]
-    if len(matches) != 1:
-        raise ReconciliationError(f'В CRM не найдено однозначное поле «{title}». Сверка не выполнена.')
-    return matches[0]
-
-
-def invoice_product_fields(fields):
-    names, maps = {}, {}
-    for key in ("kot_products", "products", "energy_products"):
-        title = crm.BITRIX_INVOICE_EXTRA_FIELD_LABELS[key]
-        if any(crm.normalizeBitrixFieldLabel(title) in {
-                crm.normalizeBitrixFieldLabel(label) for label in crm.extractBitrixFieldLabels(info)}
-               for info in fields.values()):
-            field, info = find_field(fields, title)
-            names[key], maps[key] = field, crm.buildBitrixFieldValueMap(info)
-    if not names:
+def invoice_fields(fields, include_products):
+    resolved = crm.resolveBitrixInvoiceExtraFieldsFromMetadata(fields)
+    all_names = resolved["invoice_extra_field_names"]
+    net_field = all_names.get("amount_without_vat")
+    if not net_field:
+        raise ReconciliationError("В CRM не найдено поле «Цена без НДС». Сверка не выполнена.")
+    names = {key: all_names[key] for key in ("kot_products", "products", "energy_products")
+             if include_products and key in all_names}
+    if include_products and not names:
         raise ReconciliationError("В CRM не найдены поля продукта счета. Сверка не выполнена.")
-    return names, maps
+    maps = {key: resolved["invoice_extra_field_value_maps"][key] for key in names}
+    return net_field, names, maps
 
 
 def invoice_product(item, names, maps):
@@ -117,9 +108,7 @@ def reconcile(topics, year, portal, credential):
     if product_names or available_ids:
         try:
             fields = crm.fetchBitrixCrmItemFields(portal, credential, 31)
-            net_field, _ = find_field(fields, "Цена без НДС")
-            if product_names:
-                product_field_names, product_maps = invoice_product_fields(fields)
+            net_field, product_field_names, product_maps = invoice_fields(fields, bool(product_names))
             select = ["id", "parentId2", "begindate", "currencyId", net_field, *product_field_names.values()]
             year_filter = {">=begindate": f"{year}-01-01", "<begindate": f"{year + 1}-01-01"}
             # Product topics select invoices directly. Never expand them to every invoice of their deals.
