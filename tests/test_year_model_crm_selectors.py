@@ -10,6 +10,22 @@ def report(topics):
     return check.reconcile(topics, 2027, PORTAL, "test")
 
 
+@pytest.mark.parametrize("url,note,expected", [
+    ("", "", False), (" ", "Обычный комментарий", False),
+    ("", "https://example.org/document", False),
+    ("", "https://example.org：oops", False),
+    (PORTAL + "/crm/deal/details/10/", "", True),
+    ("https://example.org/source", "", True),
+    ("", PORTAL + "/crm/deal/details/10/", True),
+    ("", "CRM: Продукты = Test product", True),
+    ("", "Продукты: Test product", True),
+    ("", "CRM: Воронка = Pipeline A; Стадия = Signed", True),
+    ("", "CRM: Воронка = Pipeline A", True),
+])
+def test_crm_reference_badge_uses_reconciliation_sources(url, note, expected):
+    assert bool(check.has_crm_reference({"url": url, "note": note})) is expected
+
+
 def test_multiple_canonical_product_and_pipeline_lines():
     source = check.topic_sources(topic(url="", note="\n".join([
         "CRM: Продукты = Test product", "CRM: Продукты = Other product",

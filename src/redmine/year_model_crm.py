@@ -13,6 +13,11 @@ class ReconciliationError(ValueError):
     pass
 
 
+def has_crm_reference(item):
+    """Indicate configured CRM sources, not the result of a live reconciliation."""
+    return bool(str(item.get("url") or "").strip()) or any(topic_sources(item, "").values())
+
+
 def topic_sources(topic, portal):
     note = topic.get("note") or ""
     products = set()
@@ -40,7 +45,12 @@ def topic_sources(topic, portal):
                 continue
         problems.append(f"Строка CRM №{number}: используйте «CRM: Воронка = Название; Стадия = Название»")
     for url in re.findall(r'https?://[^\s<>"\[\],;]+', note + "\n" + (topic.get("url") or ""), re.I):
-        parts = urlsplit(url.rstrip(".,;!)»"))
+        try:
+            parts = urlsplit(url.rstrip(".,;!)»"))
+        except ValueError:
+            if re.search(r"/crm/deal/", url, re.I):
+                problems.append("Некорректная ссылка на сделку CRM")
+            continue
         match = re.fullmatch(r"/crm/deal/(?:details/|show/)?(\d+)/?", parts.path, re.I)
         if match:
             if parts.hostname != urlsplit(portal).hostname or parts.username or parts.password:

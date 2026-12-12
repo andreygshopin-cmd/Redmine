@@ -11,11 +11,18 @@ on:
         required: false
         default: ""
 
+permissions:
+  contents: read
+
+concurrency:
+  group: render-production
+  cancel-in-progress: false
+
 jobs:
   deploy:
-    name: Trigger Render deploy and verify live SHA
+    name: Deploy Bitrix cron and website, verify both revisions
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Ensure deploy hook secret is configured
         env:
@@ -30,16 +37,41 @@ jobs:
       - name: Resolve target commit
         id: target
         shell: bash
+        env:
+          REQUESTED_COMMIT_SHA: ${{ inputs.commit_sha }}
         run: |
           TARGET_SHA="${GITHUB_SHA}"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.commit_sha }}" ]; then
-            TARGET_SHA="${{ inputs.commit_sha }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${REQUESTED_COMMIT_SHA}" ]; then
+            TARGET_SHA="${REQUESTED_COMMIT_SHA}"
           fi
+          [[ "$TARGET_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "Invalid commit SHA"; exit 1; }
           echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy Bitrix cron and verify its revision
+        env:
+          RENDER_CRON_DEPLOY_API_KEY: ${{ secrets.RENDER_CRON_DEPLOY_API_KEY }}
+          RENDER_BITRIX_CRON_SERVICE_ID: crn-d8dbrr8js32c73fdoebg
+          EXPECTED_COMMIT_SHA: ${{ steps.target.outputs.target_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          from urllib.request import Request, urlopen
+
+          # Load the deploy script from the exact trusted workflow revision.
+          url = f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/contents/scripts/deploy_render_cron.py?ref={os.environ['GITHUB_SHA']}"
+          request = Request(url, headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json"})
+          with urlopen(request, timeout=30) as response:
+              source = base64.b64decode(json.load(response)["content"])
+          exec(compile(source, "scripts/deploy_render_cron.py", "exec"), {"__name__": "__main__"})
+          PY
 
       - name: Trigger Render deploy hook
         env:
           RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+          EXPECTED_COMMIT_SHA: ${{ steps.target.outputs.target_sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -48,7 +80,7 @@ jobs:
             --retry-delay 10 \
             --retry-max-time 120 \
             --retry-all-errors \
-            -X POST "${RENDER_DEPLOY_HOOK_URL}"
+            -X POST "${RENDER_DEPLOY_HOOK_URL}&ref=${EXPECTED_COMMIT_SHA}"
 
       - name: Wait for expected SHA on health endpoint
         env:

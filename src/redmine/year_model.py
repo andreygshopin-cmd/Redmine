@@ -152,7 +152,8 @@ def summarize(items, confidence):
             values = team_costs(item)
             monthly = [a + b for a, b in zip(monthly, values)]
             teams.append({**item, "monthly_costs": [float(value) for value in values], "annual_cost": float(sum(values, zero))})
-        events = sorted([item for item in children if item["kind"] in {"topic", "decision"}
+        events = sorted([{**item, "has_crm": year_model_crm.has_crm_reference(item)}
+                         for item in children if item["kind"] in {"topic", "decision"}
                          and item["confidence"] in confidence], key=lambda item: (item["expected_date"], item["name"]))
         costs = [sum(monthly, zero), zero, zero]
         revenue = [zero, zero, zero]

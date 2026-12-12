@@ -17135,6 +17135,13 @@ __BITRIX_TOP_NAV__
     const yearInput = document.getElementById("summaryYearInput");
     const dateFieldSelect = document.getElementById("summaryDateFieldSelect");
     const amountModeSelect = document.getElementById("summaryAmountModeSelect");
+    const amountModeStorageKey = "bitrixInvoiceSummary.amountMode";
+    try {
+      const savedAmountMode = window.localStorage.getItem(amountModeStorageKey);
+      if (["with_vat", "without_vat"].includes(savedAmountMode)) {
+        amountModeSelect.value = savedAmountMode;
+      }
+    } catch (_) { /* The report remains available when browser storage is blocked. */ }
     const reportSnapshotSelect = document.getElementById("summaryReportSnapshotSelect");
     const compareSnapshotSelect = document.getElementById("summaryCompareSnapshotSelect");
     const pipelineStageSelect = document.getElementById("summaryPipelineStageSelect");
@@ -17607,7 +17614,10 @@ __BITRIX_TOP_NAV__
     });
     yearInput.addEventListener("change", clearSummaryTable);
     dateFieldSelect.addEventListener("change", clearSummaryTable);
-    amountModeSelect.addEventListener("change", clearSummaryTable);
+    amountModeSelect.addEventListener("change", () => {
+      try { window.localStorage.setItem(amountModeStorageKey, amountModeSelect.value); } catch (_) {}
+      clearSummaryTable();
+    });
     reportSnapshotSelect.addEventListener("change", loadSummaryOptions);
     compareSnapshotSelect.addEventListener("change", clearSummaryTable);
     pipelineStageSelect.addEventListener("change", clearSummaryTable);
