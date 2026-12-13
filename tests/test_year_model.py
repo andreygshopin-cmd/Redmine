@@ -53,11 +53,11 @@ def test_seed_and_company_consolidation(environment):
     client, _, engine = environment
     data = snapshot(client)
     assert len(data["directions"]) == 3
-    assert len([item for item in data["items"] if item["kind"] == "team"]) == 3
+    assert len([item for item in data["items"] if item["kind"] == "team"]) == 12
     assert len([item for item in data["items"] if item["kind"] == "topic"]) == 4
     company = data["directions"][-1]
     assert company["name"] == "Компания"
-    assert company["teams"] == []
+    assert len(company["teams"]) == 5
     assert company["monthly_costs"] == [-6] * 12
     assert company["summary"]["target"] == [200, 0, 0]
     assert company["summary"]["costs"] == [-80, 0, 0]
@@ -69,12 +69,12 @@ def test_seed_and_company_consolidation(environment):
     assert alpha["summary"]["costs"] == [-60, 0, 0]
     assert alpha["summary"]["revenue"] == [32.34, 15, 0]
     assert alpha["summary"]["revenue_total"] == [32.34, 47.34, 47.34]
-    assert [team["annual_cost"] for team in alpha["teams"]] == [-24, -36]
+    assert [team["annual_cost"] for team in alpha["teams"]] == [-24, -36, 0, 0]
     # Restart and repeated reads never duplicate seeds, including edited/deleted seeds.
     store._ready_engine = None
-    assert len(snapshot(client)["items"]) == len(data["items"]) == 11
+    assert len(snapshot(client)["items"]) == len(data["items"]) == 20
     assert client.post("/api/year-model/import", json=sample_import()).json()["already_imported"] is True
-    assert len(snapshot(client)["items"]) == 11
+    assert len(snapshot(client)["items"]) == 20
 
 
 def test_reference_balance_and_decisions():
@@ -279,8 +279,8 @@ def test_company_constraints_and_parent_integrity(environment):
     data = snapshot(client)
     company = data["directions"][-1]
     first = data["directions"][0]
-    payload = {"year": 2027, "kind": "team", "data": {"name": "Invalid", "direction_id": company["id"], "monthly_cost": "-1"}}
-    assert client.post("/api/year-model/items", json=payload).status_code == 422
+    payload = {"year": 2027, "kind": "team", "data": {"name": "Company team", "direction_id": company["id"], "monthly_cost": "-1"}}
+    assert client.post("/api/year-model/items", json=payload).status_code == 200
     payload = {"year": 2027, "kind": "direction", "revision": company["revision"], "data": {"name": "Renamed", "target": 0}}
     assert client.put(f'/api/year-model/items/{company["id"]}', json=payload).status_code == 422
     assert client.request("DELETE", f'/api/year-model/items/{company["id"]}', json=payload).status_code == 422
@@ -332,7 +332,7 @@ def test_defaults_empty_filters_and_export(environment):
     assert book.sheetnames == ["Резюме","Темы и решения","Команды","Направления"]
     assert book["Темы и решения"].max_row == 2
     assert book["Темы и решения"]["E2"].value == 12.34
-    assert book["Команды"].max_row == 4
+    assert book["Команды"].max_row == 13
     assert book["Резюме"].freeze_panes == "C3"
     assert list(book["Резюме"].values)[-1][2:] == (-59.66, -59.66, -59.66)
     summary_rows = list(book["Резюме"].values)[2:]
@@ -340,7 +340,7 @@ def test_defaults_empty_filters_and_export(environment):
         if row[1] in {"Цель по выручке", "Затраты"}:
             assert row[3:] == (None, None)
     assert next(row[2:] for row in summary_rows if row[:2] == ("Компания", "Выручка (нар. итог)")) == (12.34, 12.34, 12.34)
-    assert [row[14] for row in list(book["Команды"].values)[1:]] == [-24, -36, -12]
+    assert [row[14] for row in list(book["Команды"].values)[1:] if str(row[1]).startswith("Team ")] == [-24, -36, -12]
 
 
 @pytest.mark.parametrize("kind,amount", [("topic", "12,3456"), ("decision", "-2,75")])
@@ -409,7 +409,7 @@ def test_view_settings_validation_does_not_overwrite_saved_state(environment):
     client.put("/api/year-model/view-settings", json={"selected_year": 2027})
     for patch in [{}, {"deviation_percent": -1}, {"deviation_percent": "NaN"}, {"deviation_percent": "1.1234567"}, {"deviation_percent": 1000001}, {"selected_year": 1999}, {"collapsed": True}, {"direction_id": "missing"}, {"user_login": "someone", "selected_year": 2028}]:
         assert client.put("/api/year-model/view-settings", json=patch).status_code == 422
-    team = next(item for item in snapshot(client)["items"] if item["kind"] == "team")
+    team = next(item for item in snapshot(client)["items"] if item["kind"] == "team" and not item.get("team_role"))
     assert client.put("/api/year-model/view-settings", json={"direction_id": team["id"], "collapsed": True}).status_code == 404
     assert client.get("/api/year-model/view-settings").json()["selected_year"] == 2027
 
@@ -485,7 +485,7 @@ def test_new_team_starts_in_selected_month(environment, month, copy_forward, exp
 ])
 def test_invalid_monthly_cost_edits_do_not_create_versions(environment, change):
     client, _, _ = environment
-    team = next(item for item in snapshot(client)["items"] if item["kind"] == "team")
+    team = next(item for item in snapshot(client)["items"] if item["kind"] == "team" and not item.get("team_role"))
     response = client.put(f'/api/year-model/items/{team["id"]}', json={
         "year": 2027, "kind": "team", "revision": team["revision"],
         "data": {**team, "cost_month": 7, "copy_forward": True, "monthly_cost": "-1", **change},
@@ -555,7 +555,7 @@ def test_direction_and_team_comment_attention_history_and_export(environment, en
     client, _, engine = environment
     data = snapshot(client)
     item = next(item for item in data["items"] if (
-        item.get("company") if entity == "company" else item["kind"] == entity and not item.get("company")
+        item.get("company") if entity == "company" else item["kind"] == entity and not item.get("company") and not item.get("team_role")
     ))
     assert item["attention"] is False
     assert item["note"] == ""

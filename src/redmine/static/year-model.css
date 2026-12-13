@@ -124,6 +124,8 @@ main{padding:22px 24px 36px}
 .team-cost{display:flex;align-items:center;justify-content:center;border-right:1px solid #e7edf2;color:#91a0ac;font-size:14px;font-variant-numeric:tabular-nums}
 button.team-cost{padding:0;border:0;border-right:1px solid #e7edf2;border-radius:0;background:transparent;min-width:0}
 button.team-cost:hover{background:#eaf3f8;color:var(--blue)}
+.company .calculated-costs{background:#e5eff5}
+.calculated-costs .team-cost{color:var(--blue);font-weight:500;cursor:default}
 .lane-summary{position:sticky;right:0;z-index:4;background:#fff;border-left:1px solid var(--line);box-shadow:-5px 0 12px #16324a03}
 .direction-summary{height:var(--event-height);padding:10px 8px}
 .team-total-row{height:40px;border-top:1px solid #edf1f4;background:#f9fbfc;display:grid;grid-template-columns:40% repeat(3,20%);align-items:center;padding:0 8px;font-size:14px;font-variant-numeric:tabular-nums;color:var(--muted)}

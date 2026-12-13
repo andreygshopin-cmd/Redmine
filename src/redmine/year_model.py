@@ -14,6 +14,7 @@ from src.redmine.dates import getSnapshotBusinessDate
 from src.redmine import year_model_store as store
 from src.redmine import year_model_crm
 from src.redmine.config import loadConfig
+from src.redmine.year_model_teams import CALCULATED_ROLE, SIGNED_ROLES, TEAM_NAMES, team_sort_key
 
 CONFIDENCE = {"none": "Нет", "low": "Низкая", "medium": "Средняя", "high": "Высокая", "fact": "Факт"}
 DEFAULT_CONFIDENCE = ["low", "medium", "high", "fact"]
@@ -39,7 +40,7 @@ def team_costs(item):
     if not isinstance(values, list) or len(values) != 12:
         raise ValueError("Укажите затраты для всех 12 месяцев")
     costs = [money(value) for value in values]
-    if any(value > 0 for value in costs):
+    if item.get("team_role") not in SIGNED_ROLES and any(value > 0 for value in costs):
         raise ValueError("Затраты команды указываются отрицательным числом или нулем")
     return costs
 
@@ -56,7 +57,10 @@ def validate_item(kind, year, data, items, old, delete):
     if delete:
         if old.get("company"):
             raise ValueError("Направление «Компания» нельзя удалить")
-        if kind == "direction" and any(item.get("direction_id") == old["id"] for item in items):
+        if old.get("team_role"):
+            raise ValueError("Обязательную строку направления нельзя удалить")
+        if kind == "direction" and any(item.get("direction_id") == old["id"]
+                and (not item.get("team_role") or any(team_costs(item))) for item in items):
             raise ValueError("Сначала перенесите или удалите команды, темы и решения направления")
         return {key: value for key, value in {**old, "deleted": True}.items()
                 if key not in {"id", "kind", "year", "revision", "recorded_at", "actor"}}
@@ -89,8 +93,20 @@ def validate_item(kind, year, data, items, old, delete):
         raise ValueError("Выберите существующее направление этого года")
     clean.update(direction_id=direction["id"])
     if kind == "team":
-        if direction.get("company"):
-            raise ValueError("В направлении «Компания» нельзя размещать команды")
+        role = (old or {}).get("team_role")
+        if data.get("team_role") is not None and data["team_role"] != role:
+            raise ValueError("Тип обязательной строки нельзя изменить")
+        if role:
+            if name != TEAM_NAMES[role] or direction["id"] != old["direction_id"]:
+                raise ValueError("Название и направление обязательной строки нельзя изменить")
+            clean["team_role"] = role
+        if any(item["kind"] == "team" and item.get("team_role") and item["id"] != (old or {}).get("id")
+               and item["direction_id"] == direction["id"] and item["name"].casefold() == name.casefold() for item in items):
+            raise ValueError("Такая обязательная строка уже есть в направлении")
+        if role == CALCULATED_ROLE:
+            if any(key in data for key in ("cost_month", "copy_forward", "monthly_cost", "monthly_costs")):
+                raise ValueError("Сумма рассчитывается автоматически из строк «Накладные» и «АЧХ»")
+            return clean
         if "cost_month" in data:
             if str(data["cost_month"]) not in {str(month) for month in range(1, 13)}:
                 raise ValueError("Выберите месяц от января до декабря")
@@ -100,9 +116,9 @@ def validate_item(kind, year, data, items, old, delete):
             cost = money(data.get("monthly_cost", 0))
             for index in range(month, 12 if copy_forward else month + 1):
                 costs[index] = cost
-            costs = team_costs({"monthly_costs": costs})
+            costs = team_costs({"monthly_costs": costs, "team_role": role})
         elif "monthly_costs" in data or "monthly_cost" in data:
-            costs = team_costs(data)
+            costs = team_costs({**data, "team_role": role})
         else:
             costs = team_costs(old or {})
         clean.update(monthly_cost=str(costs[0]), monthly_costs=[str(value) for value in costs])
@@ -148,10 +164,18 @@ def summarize(items, confidence, without_crm=False):
         children = [item for item in items if item.get("direction_id") == direction["id"]]
         teams = []
         monthly = [zero] * 12
-        for item in sorted([item for item in children if item["kind"] == "team"], key=lambda item: item["name"]):
-            values = team_costs(item)
+        direction_teams = [item for item in children if item["kind"] == "team"]
+        for item in sorted(direction_teams, key=team_sort_key):
+            calculated = item.get("team_role") == CALCULATED_ROLE
+            if calculated:
+                sources = [team_costs(team) for team in direction_teams
+                           if team.get("team_role") in {"company_overhead", "company_achh"}]
+                values = [-sum((costs[month] for costs in sources), zero) for month in range(12)]
+            else:
+                values = team_costs(item)
             monthly = [a + b for a, b in zip(monthly, values)]
-            teams.append({**item, "monthly_costs": [float(value) for value in values], "annual_cost": float(sum(values, zero))})
+            teams.append({**item, "calculated": calculated, "monthly_costs": [float(value) for value in values],
+                          "annual_cost": float(sum(values, zero))})
         events = sorted([{**item, "has_crm": year_model_crm.has_crm_reference(item)}
                          for item in children if item["kind"] in {"topic", "decision"}
                          and item["confidence"] in confidence], key=lambda item: (item["expected_date"], item["name"]))

@@ -12,6 +12,7 @@ from sqlalchemy import (
 
 from src.redmine import db
 from src.redmine.dates import getSnapshotTimezone
+from src.redmine.year_model_teams import CALCULATED_ROLE, TEAM_NAMES, default_roles
 
 metadata = MetaData()
 entities = Table(
@@ -69,6 +70,11 @@ def ensure_storage():
             metadata.create_all(conn)
             if "deviation_percent" not in {column["name"] for column in inspect(conn).get_columns("year_model_view_settings")}:
                 conn.execute(text("ALTER TABLE year_model_view_settings ADD COLUMN deviation_percent VARCHAR(40) NOT NULL DEFAULT '1'"))
+            # Backfill all existing years once per process. Year locks and role identities
+            # make the operation safe to repeat, including across simultaneous workers.
+            for year in conn.execute(select(entities.c.year).distinct().order_by(entities.c.year)).scalars().all():
+                lock_year(conn, year)
+                _ensure_default_teams(conn, year, "system:year-model-teams", datetime.now(UTC))
         _ready_engine = engine
 
 
@@ -124,6 +130,37 @@ def _create(conn, year, kind, data, actor, now, seed_key=None):
     return entity_id
 
 
+def _ensure_default_teams(conn, year, actor, now):
+    current = snapshot(conn, year)
+    added = 0
+    for direction in (item for item in current if item["kind"] == "direction"):
+        children = [item for item in current if item["kind"] == "team" and item["direction_id"] == direction["id"]]
+        for role in default_roles(direction):
+            if any(item.get("team_role") == role for item in children):
+                continue
+            # If a row with this exact name already exists, preserve its amounts and history.
+            existing = next((item for item in children if not item.get("team_role") and item["name"] == TEAM_NAMES[role]), None)
+            if existing:
+                data = {key: value for key, value in existing.items()
+                        if key not in {"id", "kind", "year", "revision", "recorded_at", "actor"}}
+                data["team_role"] = role
+                if role == CALCULATED_ROLE:
+                    data.pop("monthly_cost", None)
+                    data.pop("monthly_costs", None)
+                conn.execute(insert(versions).values(entity_id=existing["id"], revision=existing["revision"] + 1,
+                                                     recorded_at=now, actor=actor, data=data))
+                existing["team_role"] = role
+            else:
+                data = {"name": TEAM_NAMES[role], "direction_id": direction["id"], "team_role": role,
+                        "monthly_cost": "0", "monthly_costs": ["0"] * 12, "note": "", "attention": False}
+                if role == CALCULATED_ROLE:
+                    data.pop("monthly_cost")
+                    data.pop("monthly_costs")
+                _create(conn, year, "team", data, actor, now)
+                added += 1
+    return added
+
+
 def import_initial(year, records, actor, validate):
     """Import private initialization data atomically, once per year, without source-code seeds."""
     ensure_storage()
@@ -152,7 +189,8 @@ def import_initial(year, records, actor, validate):
             ids[key] = entity_id
             current.append({**clean, "id": entity_id, "kind": kind})
         conn.execute(insert(imports).values(year=year, recorded_at=now, actor=actor))
-        return {"already_imported": False, "created": len(current)}
+        added = _ensure_default_teams(conn, year, actor, now)
+        return {"already_imported": False, "created": len(current) + added}
 
 
 def cutoff_for(as_of: date):
@@ -216,6 +254,14 @@ def save(year, kind, data, actor, validate, entity_id=None, revision=None, delet
             conn.execute(insert(versions).values(
                 entity_id=entity_id, revision=revision + 1, recorded_at=now, actor=actor, data=clean,
             ))
+            if delete and kind == "direction":
+                # Validation allows removing only empty built-in rows with their direction.
+                for child in current:
+                    if child.get("direction_id") == entity_id and child.get("team_role"):
+                        child_data = {key: value for key, value in child.items()
+                                      if key not in {"id", "kind", "year", "revision", "recorded_at", "actor"}}
+                        conn.execute(insert(versions).values(entity_id=child["id"], revision=child["revision"] + 1,
+                                                             recorded_at=now, actor=actor, data={**child_data, "deleted": True}))
         else:
             entity_id = _create(conn, year, kind, clean, actor, now)
         # Each populated year always has exactly one Company lane.
@@ -223,4 +269,5 @@ def save(year, kind, data, actor, validate, entity_id=None, revision=None, delet
             _create(conn, year, "direction", {
                 "name": "Компания", "company": True, "order": 9999, "target": "0", "note": "", "attention": False,
             }, actor, now, f"company-{year}")
+        _ensure_default_teams(conn, year, actor, now)
         return entity_id
