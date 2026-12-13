@@ -44,6 +44,7 @@ from src.redmine.bitrix_analysis import (
     buildBitrixSalesAnalysisReport,
 )
 from src.redmine.year_model import register_year_model
+from src.redmine.sync_notifications import SyncReport, notify_sync, safe_error
 from src.redmine.config import loadConfig
 from src.redmine.dates import getSnapshotBusinessDateIso
 from src.redmine.db import (
@@ -538,6 +539,11 @@ class BitrixCapturePagePayload(BaseModel):
     session_id: str
     entity: str
     start: int = 0
+    final_attempt: bool = True
+
+
+class BitrixCaptureFinishPayload(BaseModel):
+    session_id: str
 
 
 class LoginPayload(BaseModel):
@@ -563,6 +569,7 @@ class UserPayload(BaseModel):
     password: str | None = None
     roles: list[str] = []
     must_change_password: bool = False
+    receive_sync_status: bool = False
 
 
 class DashboardSettingsPayload(BaseModel):
@@ -1042,6 +1049,7 @@ def serializeAdminUser(user: dict[str, object]) -> dict[str, object]:
         "login": loginValue,
         "roles": _parseRoles(user.get("roles")),
         "must_change_password": bool(user.get("must_change_password")),
+        "receive_sync_status": bool(user.get("receive_sync_status")),
         "has_dashboard": hasDashboard,
         "dashboard_url": _buildDashboardUrl(loginValue) if hasDashboard else "",
     }
@@ -1237,6 +1245,7 @@ def buildAdminUsersPage(users: list[dict[str, object]]) -> str:
               <th>Логин</th>
               <th>Права</th>
               <th>Сменить пароль</th>
+              <th>Получать статус синхронизации</th>
               <th>Действия</th>
             </tr>
           </thead>
@@ -1272,6 +1281,12 @@ def buildAdminUsersPage(users: list[dict[str, object]]) -> str:
               <span>Сменить пароль</span>
             </label>
           </div>
+          <div class="field">
+            <label class="checkbox-field" for="userReceiveSyncStatus">
+              <input id="userReceiveSyncStatus" type="checkbox">
+              <span>Получать статус синхронизации</span>
+            </label>
+          </div>
         </div>
         <div class="form-actions">
           <button class="save-button" type="submit">Сохранить</button>
@@ -1290,6 +1305,7 @@ def buildAdminUsersPage(users: list[dict[str, object]]) -> str:
     const userId = document.getElementById("userId");
     const userLogin = document.getElementById("userLogin");
     const userPassword = document.getElementById("userPassword");
+    const userReceiveSyncStatus = document.getElementById("userReceiveSyncStatus");
     const userMustChangePassword = document.getElementById("userMustChangePassword");
     const userStatus = document.getElementById("userStatus");
     const resetUserFormButton = document.getElementById("resetUserFormButton");
@@ -1317,6 +1333,7 @@ def buildAdminUsersPage(users: list[dict[str, object]]) -> str:
       userLogin.value = user.login ?? "";
       userPassword.value = "";
       userMustChangePassword.checked = Boolean(user.must_change_password);
+      userReceiveSyncStatus.checked = Boolean(user.receive_sync_status);
       const roles = Array.isArray(user.roles) ? user.roles : [];
       document.querySelectorAll(".role-checkbox").forEach((checkbox) => {{
         checkbox.checked = roles.includes(checkbox.value);
@@ -1328,7 +1345,7 @@ def buildAdminUsersPage(users: list[dict[str, object]]) -> str:
 
     function renderUsers(users) {{
       if (!users.length) {{
-        usersTableBody.innerHTML = '<tr><td colspan="4">Пока нет пользователей.</td></tr>';
+        usersTableBody.innerHTML = '<tr><td colspan="5">Пока нет пользователей.</td></tr>';
         return;
       }}
 
@@ -1337,6 +1354,7 @@ def buildAdminUsersPage(users: list[dict[str, object]]) -> str:
           <td>${{user.login || ""}}${{user.has_dashboard ? `<a class="dashboard-button" href="${{user.dashboard_url}}" target="_blank" rel="noreferrer">Dashboard</a>` : ""}}</td>
           <td>${{Array.isArray(user.roles) ? user.roles.join(", ") : ""}}</td>
           <td>${{user.must_change_password ? "Да" : "Нет"}}</td>
+          <td>${{user.receive_sync_status ? "Да" : "Нет"}}</td>
           <td>
             <div class="row-actions">
               <button type="button" class="edit-button" data-action="edit" data-id="${{user.id}}">Изм.</button>
@@ -1372,6 +1390,7 @@ def buildAdminUsersPage(users: list[dict[str, object]]) -> str:
             password: userPassword.value || null,
             roles: selectedRoles(),
             must_change_password: userMustChangePassword.checked,
+            receive_sync_status: userReceiveSyncStatus.checked,
           }}),
         }});
         const payload = await response.json();
@@ -13362,6 +13381,7 @@ BITRIX_PAGE_HTML = """<!doctype html>
       setBitrixCaptureButtonsDisabled(true);
       deleteBitrixDealSnapshotButton.disabled = true;
       setSnapshotStatus(initialMessage);
+      let captureSessionId = null;
       try {
         const startParams = new URLSearchParams();
         if (Array.isArray(entityKeys) && entityKeys.length) {
@@ -13370,6 +13390,7 @@ BITRIX_PAGE_HTML = """<!doctype html>
         const startQuery = startParams.toString();
         const startResponse = await fetch(`/api/bitrix/snapshots/capture/start${startQuery ? `?${startQuery}` : ""}`, { method: "POST" });
         const startPayload = await startResponse.json();
+        captureSessionId = startPayload.session_id || null;
         if (!startResponse.ok) {
           throw new Error(startPayload.detail || "Не удалось начать получение среза.");
         }
@@ -13391,6 +13412,7 @@ BITRIX_PAGE_HTML = """<!doctype html>
                     session_id: startPayload.session_id,
                     entity: entity.key,
                     start: nextStart,
+                    final_attempt: attempt >= 3,
                   }),
                 }, 180000);
                 pagePayload = await pageResponse.json();
@@ -13430,6 +13452,12 @@ BITRIX_PAGE_HTML = """<!doctype html>
         setSnapshotStatus(`Срез сохранен. ${summaryText}.`);
         await loadBitrixDealSnapshotItems();
       } catch (error) {
+        if (captureSessionId) {
+          await fetch("/api/bitrix/snapshots/capture/abort", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ session_id: captureSessionId }),
+          }).catch(() => {});
+        }
         const message = error?.name === "AbortError"
           ? "Пакет Bitrix не ответил за 3 минуты. Последняя позиция на экране показывает сущность и место зависания."
           : String(error.message || error);
@@ -16748,9 +16776,11 @@ __EXTRA_ROW_CELLS__
     async function captureCurrentEntitySnapshot() {
       captureButton.disabled = true;
       setStatus(`Готовлю новый срез: ${entityLabel}...`);
+      let captureSessionId = null;
       try {
         const startResponse = await fetch(`/api/bitrix/snapshots/capture/start?entities=${encodeURIComponent(entityKey)}`, { method: "POST" });
         const startPayload = await startResponse.json();
+        captureSessionId = startPayload.session_id || null;
         if (!startResponse.ok) {
           throw new Error(startPayload.detail || "Не удалось начать получение среза.");
         }
@@ -16769,6 +16799,7 @@ __EXTRA_ROW_CELLS__
                   session_id: startPayload.session_id,
                   entity: entity.key,
                   start: nextStart,
+                  final_attempt: attempt >= 3,
                 }),
               });
               pagePayload = await pageResponse.json();
@@ -16799,6 +16830,12 @@ __EXTRA_ROW_CELLS__
         setStatus(`Срез сохранен: ${entity.label}, строк ${pagePayload?.fetched || 0}.`);
         await loadItems();
       } catch (error) {
+        if (captureSessionId) {
+          await fetch("/api/bitrix/snapshots/capture/abort", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ session_id: captureSessionId }),
+          }).catch(() => {});
+        }
         const message = error?.name === "AbortError"
           ? "Пакет Bitrix не ответил за 3 минуты. Последняя позиция на экране показывает сущность и место зависания."
           : String(error.message || error);
@@ -17824,6 +17861,7 @@ def createAdminUserApi(request: Request, payload: UserPayload) -> dict[str, obje
             "password_hash": _hashPassword(payload.password),
             "roles": _serializeRoles(payload.roles),
             "must_change_password": bool(payload.must_change_password),
+            **({"receive_sync_status": payload.receive_sync_status} if "receive_sync_status" in payload.model_fields_set else {}),
         }
     )
     created["roles"] = _parseRoles(created.get("roles"))
@@ -17849,6 +17887,7 @@ def updateAdminUserApi(request: Request, user_id: int, payload: UserPayload) -> 
             "login": loginValue,
             "roles": _serializeRoles(payload.roles),
             "must_change_password": bool(payload.must_change_password),
+            **({"receive_sync_status": payload.receive_sync_status} if "receive_sync_status" in payload.model_fields_set else {}),
             "password_hash": _hashPassword(payload.password) if payload.password else None,
         },
     )
@@ -20915,6 +20954,17 @@ def finalizeBitrixCaptureEntity(session: dict[str, object], entity: str) -> dict
 
 @app.post("/api/bitrix/snapshots/capture/start")
 def startBitrixSnapshotCapture(entities: str | None = Query(None)) -> dict[str, object]:
+    report = SyncReport("Bitrix24", "Срез сделок, лидов и счетов")
+    try:
+        result = _startBitrixSnapshotCapture(entities)
+    except Exception as error:
+        report.finish(error=error)
+        raise
+    _bitrixCaptureSessions[result["session_id"]]["report"] = report
+    return result
+
+
+def _startBitrixSnapshotCapture(entities: str | None) -> dict[str, object]:
     if not config.databaseUrl:
         raise HTTPException(status_code=400, detail="DATABASE_URL is not set")
     requireBitrixConfig()
@@ -20951,6 +21001,37 @@ def startBitrixSnapshotCapture(entities: str | None = Query(None)) -> dict[str, 
 
 @app.post("/api/bitrix/snapshots/capture/page")
 def captureBitrixSnapshotPage(payload: BitrixCapturePagePayload) -> dict[str, object]:
+    session = _bitrixCaptureSessions.get(payload.session_id)
+    report = session.get("report") if session else None
+    try:
+        result = _captureBitrixSnapshotPage(payload)
+    except Exception as error:
+        if session is not None:
+            session["last_error"] = safe_error(error)
+        if report and payload.final_attempt:
+            report.finish(result=_bitrixCaptureSummary(session), error=error)
+        raise
+    if report and set(session["snapshots"]) == set(session["items"]):
+        report.finish(result=_bitrixCaptureSummary(session))
+    return result
+
+
+def _bitrixCaptureSummary(session: dict) -> dict:
+    return {"captured_for_date": session["captured_for_date"],
+            "snapshots": session.get("snapshots", {}),
+            "requested_entities": list(session["items"])}
+
+
+@app.post("/api/bitrix/snapshots/capture/abort")
+def abortBitrixSnapshotCapture(payload: BitrixCaptureFinishPayload) -> dict[str, object]:
+    session = _bitrixCaptureSessions.get(payload.session_id)
+    if session and session.get("report"):
+        session["report"].finish(result=_bitrixCaptureSummary(session), error=RuntimeError(
+            session.get("last_error") or "Загрузка прервана: браузер не получил ответ сервера после повторных попыток."))
+    return {"finished": True}
+
+
+def _captureBitrixSnapshotPage(payload: BitrixCapturePagePayload) -> dict[str, object]:
     if not config.databaseUrl:
         raise HTTPException(status_code=400, detail="DATABASE_URL is not set")
     requireBitrixConfig()
@@ -21037,6 +21118,7 @@ def captureBitrixSnapshotPage(payload: BitrixCapturePagePayload) -> dict[str, ob
 
 
 @app.post("/api/bitrix/deal-snapshots/capture")
+@notify_sync("Bitrix24", "Срез сделок, лидов и счетов")
 def captureBitrixDealSnapshot() -> dict[str, object]:
     if not config.databaseUrl:
         raise HTTPException(status_code=400, detail="DATABASE_URL is not set")
@@ -22902,6 +22984,7 @@ def getProjectBurndownPage(
 
 
 @app.post("/api/projects/refresh")
+@notify_sync("Redmine", "Список проектов")
 def refreshProjects() -> dict[str, object]:
     if not config.databaseUrl:
         raise HTTPException(status_code=400, detail="DATABASE_URL is not set")
@@ -22909,8 +22992,11 @@ def refreshProjects() -> dict[str, object]:
     requireProjectSyncConfig()
     ensureProjectsTable()
 
-    projects = fetchAllProjectsFromRedmine(config.redmineUrl, config.apiKey)
-    syncStats = syncProjects(projects)
+    try:
+        projects = fetchAllProjectsFromRedmine(config.redmineUrl, config.apiKey)
+        syncStats = syncProjects(projects)
+    except requests.RequestException as error:
+        raise HTTPException(status_code=502, detail="Синхронизация Redmine не выполнена. " + safe_error(error)) from error
 
     return {
         "added_count": syncStats["added_count"],

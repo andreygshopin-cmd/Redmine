@@ -10,6 +10,7 @@ from threading import Lock
 import requests
 from requests import HTTPError, RequestException
 
+from src.redmine.sync_notifications import SyncReport, notify_sync
 from src.redmine.config import loadConfig
 from src.redmine.dates import getSnapshotBusinessDateIso
 from src.redmine.db import (
@@ -385,6 +386,7 @@ def _setCaptureStartBlocked(message: str, mode: str, projectRedmineId: int | Non
     )
     _recordCaptureError(message, status=status, dedupeWithinStatus=False)
     _writeCaptureStatusToDisk(status)
+    SyncReport("Redmine", "Запуск среза задач и трудозатрат").finish(error=RuntimeError(message))
     return False
 
 
@@ -649,6 +651,7 @@ def startProjectIssueSnapshotCaptureInBackground(projectRedmineId: int) -> bool:
     return _startCaptureWorkerProcess(mode="project", projectRedmineId=projectRedmineId, totalProjects=1)
 
 
+@notify_sync("Redmine", "Срез задач и трудозатрат")
 def runIssueSnapshotCaptureJob(
     mode: str = "all",
     projectRedmineId: int | None = None,

@@ -1418,6 +1418,11 @@ def ensureUsersTable() -> None:
                 )
             )
 
+            connection.execute(text("""
+                ALTER TABLE app_users
+                ADD COLUMN IF NOT EXISTS receive_sync_status BOOLEAN NOT NULL DEFAULT FALSE
+            """))
+
             connection.execute(
                 text(
                     """
@@ -2478,6 +2483,7 @@ def listUsers() -> list[dict[str, object]]:
                     login,
                     roles,
                     must_change_password,
+                    receive_sync_status,
                     dashboard_settings,
                     created_at,
                     updated_at
@@ -2504,6 +2510,7 @@ def getUserByLogin(login: str) -> dict[str, object] | None:
                     password_hash,
                     roles,
                     must_change_password,
+                    receive_sync_status,
                     reset_password_token_hash,
                     reset_password_expires_at,
                     dashboard_settings,
@@ -4858,25 +4865,28 @@ def createUser(user: dict[str, object]) -> dict[str, object]:
                     login,
                     password_hash,
                     roles,
-                    must_change_password
+                    must_change_password,
+                    receive_sync_status
                 )
                 VALUES (
                     :login,
                     :password_hash,
                     :roles,
-                    :must_change_password
+                    :must_change_password,
+                    :receive_sync_status
                 )
                 RETURNING
                     id,
                     login,
                     roles,
                     must_change_password,
+                    receive_sync_status,
                     dashboard_settings,
                     created_at,
                     updated_at
                 """
             ),
-            user,
+            {"receive_sync_status": False, **user},
         ).mappings().one()
 
     return dict(row)
@@ -4899,6 +4909,10 @@ def updateUser(userId: int, user: dict[str, object]) -> dict[str, object] | None
         "must_change_password": user.get("must_change_password"),
     }
 
+    if "receive_sync_status" in user:
+        updateFields.append("receive_sync_status = :receive_sync_status")
+        parameters["receive_sync_status"] = bool(user["receive_sync_status"])
+
     if user.get("password_hash"):
         updateFields.insert(1, "password_hash = :password_hash")
         parameters["password_hash"] = user.get("password_hash")
@@ -4916,6 +4930,7 @@ def updateUser(userId: int, user: dict[str, object]) -> dict[str, object] | None
                     login,
                     roles,
                     must_change_password,
+                    receive_sync_status,
                     dashboard_settings,
                     created_at,
                     updated_at
@@ -4948,6 +4963,7 @@ def updateUserPassword(userId: int, passwordHash: str, mustChangePassword: bool)
                     login,
                     roles,
                     must_change_password,
+                    receive_sync_status,
                     dashboard_settings,
                     created_at,
                     updated_at
@@ -4982,6 +4998,7 @@ def storeUserPasswordResetToken(userId: int, tokenHash: str, expiresAt) -> dict[
                     login,
                     roles,
                     must_change_password,
+                    receive_sync_status,
                     reset_password_token_hash,
                     reset_password_expires_at,
                     created_at,
@@ -5012,6 +5029,7 @@ def getUserByPasswordResetToken(tokenHash: str, nowAt) -> dict[str, object] | No
                     password_hash,
                     roles,
                     must_change_password,
+                    receive_sync_status,
                     reset_password_token_hash,
                     reset_password_expires_at,
                     created_at,
@@ -5050,6 +5068,7 @@ def clearUserPasswordResetToken(userId: int) -> dict[str, object] | None:
                     login,
                     roles,
                     must_change_password,
+                    receive_sync_status,
                     reset_password_token_hash,
                     reset_password_expires_at,
                     created_at,
@@ -5080,6 +5099,7 @@ def updateUserDashboardSettings(login: str, dashboardSettings: Mapping[str, obje
                     login,
                     roles,
                     must_change_password,
+                    receive_sync_status,
                     dashboard_settings,
                     created_at,
                     updated_at
@@ -6757,3 +6777,14 @@ def compareBitrixDealSnapshots(leftDate: str | None = None, rightDate: str | Non
         "changes": [dict(row._mapping) for row in rows],
         "available_dates": [str(run["captured_for_date"]) for run in runs],
     }
+
+
+def listSyncStatusRecipients() -> list[str]:
+    ensureUsersTable()
+    with engine.connect() as connection:
+        rows = connection.execute(text("""
+            SELECT DISTINCT lower(trim(login)) AS email
+            FROM app_users WHERE receive_sync_status = TRUE
+            ORDER BY email
+        """)).scalars().all()
+    return [str(email) for email in rows if "@" in str(email) and not any(c in str(email) for c in "\r\n")]

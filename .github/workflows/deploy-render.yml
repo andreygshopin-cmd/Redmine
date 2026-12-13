@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   deploy:
-    name: Deploy Bitrix cron and website, verify both revisions
+    name: Deploy synchronization jobs and website, verify all revisions
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -47,10 +47,12 @@ jobs:
           [[ "$TARGET_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo "Invalid commit SHA"; exit 1; }
           echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
 
-      - name: Deploy Bitrix cron and verify its revision
+      - name: Configure mail, deploy both cron jobs and verify their revisions
         env:
           RENDER_CRON_DEPLOY_API_KEY: ${{ secrets.RENDER_CRON_DEPLOY_API_KEY }}
           RENDER_BITRIX_CRON_SERVICE_ID: crn-d8dbrr8js32c73fdoebg
+          RENDER_REDMINE_CRON_SERVICE_ID: crn-d8dbrruk1jcs738rbikg
+          RENDER_WEB_SERVICE_ID: srv-d7bu1t95pdvs73e044ug
           EXPECTED_COMMIT_SHA: ${{ steps.target.outputs.target_sha }}
           GH_TOKEN: ${{ github.token }}
         run: |

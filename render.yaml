@@ -30,7 +30,7 @@ services:
   - type: cron
     name: redmine-bitrix-snapshot-cron
     runtime: python
-    # GitHub Actions deploys this cron first, verifies its SHA, then deploys the website.
+    # GitHub Actions configures mail and deploys both cron jobs before the website.
     autoDeployTrigger: "off"
     plan: starter
     schedule: "0 22 * * FRI"
@@ -55,10 +55,57 @@ services:
           name: redmine-tdfp
           envVarKey: Btrx
 
+      - key: APP_BASE_URL
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: APP_BASE_URL
+      - key: SMTP_HOST
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: SMTP_HOST
+      - key: SMTP_PORT
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: SMTP_PORT
+      - key: SMTP_USERNAME
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: SMTP_USERNAME
+      - key: SMTP_PASSWORD
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: SMTP_PASSWORD
+      - key: SMTP_FROM_EMAIL
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: SMTP_FROM_EMAIL
+      - key: SMTP_FROM_NAME
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: SMTP_FROM_NAME
+      - key: SMTP_USE_TLS
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: SMTP_USE_TLS
+      - key: SMTP_USE_SSL
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: SMTP_USE_SSL
+
   # 02:00 Tuesday Europe/Samara == 22:00 Monday UTC. Render cron schedules use UTC.
   - type: cron
     name: redmine-snapshot-cron
     runtime: python
+    autoDeployTrigger: "off"
     plan: starter
     schedule: "0 22 * * MON"
     buildCommand: pip install -r requirements.txt
@@ -84,6 +131,51 @@ services:
           type: web
           name: redmine-tdfp
           envVarKey: REDMINE_API_KEY
+      - key: APP_BASE_URL
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: APP_BASE_URL
+      - key: SMTP_HOST
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: SMTP_HOST
+      - key: SMTP_PORT
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: SMTP_PORT
+      - key: SMTP_USERNAME
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: SMTP_USERNAME
+      - key: SMTP_PASSWORD
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: SMTP_PASSWORD
+      - key: SMTP_FROM_EMAIL
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: SMTP_FROM_EMAIL
+      - key: SMTP_FROM_NAME
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: SMTP_FROM_NAME
+      - key: SMTP_USE_TLS
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: SMTP_USE_TLS
+      - key: SMTP_USE_SSL
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: SMTP_USE_SSL
 
 databases:
   - name: redmine-db
