@@ -1,15 +1,13 @@
 """Exercise the actual session middleware and user routes, including role transitions."""
 
-from io import BytesIO
+from base64 import b64encode
 
 import pytest
 from fastapi.testclient import TestClient
-from openpyxl import Workbook
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import StaticPool
 
 from src.redmine import app as web, db
-from src.redmine.salaries import XLSX
 from src.redmine.user_access import INITIAL_CFO_LOGIN, provision_cfo
 
 LOGIN = {1: INITIAL_CFO_LOGIN, 2: "admin@example.test", 3: "finance@example.test",
@@ -51,7 +49,7 @@ def change(client, uid, roles, **extra):
 
 
 def post_file(client, data=b"invalid", **headers):
-    return client.post("/api/salaries/preview", content=data, headers={"Content-Type": XLSX, **headers})
+    return client.put("/api/salaries/years/2027", content=data, headers={"Content-Type": "application/octet-stream", **headers})
 
 
 def test_initial_cfo_exact_match_and_no_regrant(accounts):
@@ -68,11 +66,13 @@ def test_authentication_and_role_matrix(accounts):
     response = anonymous.get("/salaries?year=2027")
     assert response.status_code == 303 and response.headers["location"].startswith("/login")
     assert anonymous.get("/api/salaries/access").status_code == 401
+    assert anonymous.get("/api/salaries/years/2027").status_code == 401
     assert post_file(anonymous).status_code == 401
     for uid in (2, 3, 4, 5):
         client = browser(uid)
         assert client.get("/salaries").status_code == 403
         assert client.get("/api/salaries/access").status_code == 403
+        assert client.get("/api/salaries/years/2027").status_code == 403
         assert post_file(client).status_code == 403
         model = client.get("/year-model")
         assert model.status_code == (403 if uid == 4 else 200)
@@ -165,22 +165,57 @@ def test_cfo_can_transfer_responsibility_without_regrant_on_restart(accounts):
     assert browser(2).get("/salaries").status_code == 200
 
 
-def test_workbook_preview_has_no_fixed_columns_or_persisted_data(accounts):
+def payload(owner=1, revision=0):
+    def binary(length):
+        return b64encode(b"a" * length).decode("ascii")
+
+    return {"owner": owner, "revision": revision, "keyId": binary(32), "action": "save",
+            "months": {"2": {"iv": binary(12), "wrappedKey": binary(40), "ciphertext": binary(80)}}}
+
+
+def test_server_accepts_only_envelopes(accounts):
     owner = browser(1)
-    book = Workbook()
-    book.active.sheet_state = "hidden"
-    sheet = book.create_sheet("Example")
-    sheet.append(["Name", "Month", "Custom", "Other"])
-    sheet.append(["<example>", 1, 1200.15, "=1+1"])
-    content = BytesIO()
-    book.save(content)
-    response = post_file(owner, content.getvalue())
-    assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
-    assert response.json() == {"sheet": "Example", "columns": ["A", "B", "C", "D"],
-                               "rows": [["Name", "Month", "Custom", "Other"], ["<example>", "1", "1200,15"]]}
-    assert "<example>" not in owner.get("/salaries").text
-    assert "1200,15" not in owner.get("/api/year-model?year=2027").text
-    broken = post_file(owner, b"private-example")
-    assert broken.status_code == 422 and "private-example" not in broken.text
-    assert post_file(owner, b"x" * (5 * 1024 * 1024 + 1)).status_code == 413
-    assert owner.post("/api/salaries/preview", json={"file": "example"}).status_code == 415
+    page = owner.get("/salaries")
+    assert "connect-src 'self'" in page.headers["content-security-policy"]
+    assert owner.post("/api/salaries/preview", content=b"test").status_code == 404
+    assert post_file(owner).status_code == 415
+    url = "/api/salaries/years/2027"
+    assert owner.get("/api/salaries/years/2222").status_code == 422
+    assert owner.get(url).json() == {"owner": 1, "year": 2027, "revision": 0, "keyId": None, "months": {}}
+    naive = payload()
+    naive["months"]["2"]["name"] = "private-example"
+    for body in (naive, {"employees": ["private-example"]}, dict(payload(), action="delete_year"),
+                 dict(payload(), months={}), dict(payload(), months={"13": payload()["months"]["2"]}),
+                 dict(payload(), keyId="invalid"), dict(payload(), revision=False)):
+        response = owner.put(url, json=body)
+        assert response.status_code == 422 and "private-example" not in response.text
+    assert owner.put(url, json=payload(4)).status_code == 403
+    assert owner.get(url).json()["revision"] == 0
+
+
+def test_private_storage_conflicts_and_year_deletion(accounts):
+    owner = browser(1)
+    url = "/api/salaries/years/2027"
+    other = "/api/salaries/years/2028"
+    assert owner.put(url, json=payload()).json() == {"revision": 1}
+    response = owner.get(url)
+    assert response.json()["months"] == payload()["months"]
+    assert "no-store" in response.headers["cache-control"]
+    assert owner.put(url, json=payload()).status_code == 409
+    wrong_key = b64encode(b"b" * 32).decode()
+    assert owner.put(other, json=dict(payload(), keyId=wrong_key)).status_code == 409
+    assert owner.put(other, json=payload()).status_code == 200
+    assert owner.put(url, json=dict(payload(revision=1), months={"3": payload()["months"]["2"]})).status_code == 409
+    assert change(owner, 4, ["CFO"]).status_code == 200
+    colleague = browser(4)
+    assert colleague.get(url).json()["months"] == {}
+    assert colleague.put(url, json=payload()).status_code == 403
+    assert colleague.put(url, json=payload(4)).status_code == 200
+    assert owner.put(url, json=dict(payload(revision=1), action="delete_year", months={})).json() == {"revision": 2}
+    assert owner.get(url).json()["months"] == {}
+    assert owner.get(other).json()["months"] == payload()["months"]
+    assert colleague.get(url).json()["months"] == payload()["months"]
+    assert owner.put(url, json=payload(revision=1)).status_code == 409
+    with accounts.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM salary_audit WHERE action = 'delete_year'")).scalar() == 1
+        assert conn.execute(text("SELECT key_id FROM salary_encrypted_years WHERE owner = 1 AND year = 2027")).scalar() is None

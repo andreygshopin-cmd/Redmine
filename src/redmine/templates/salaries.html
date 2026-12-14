@@ -5,43 +5,82 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Зарплаты сотрудников · СМС</title>
   <link rel="stylesheet" href="/static/year-model.css?v=16">
-  <link rel="stylesheet" href="/static/salaries.css?v=1">
-  <script src="/static/salaries.js?v=1" defer></script>
+  <link rel="stylesheet" href="/static/salaries.css?v=2">
+  <script type="module" src="/static/salaries.js?v=2"></script>
 </head>
 <body>
   <header class="topbar">
-    <a class="button" id="back" href="/year-model?year={{year}}">← Модель года</a>
+    <a class="button" href="/year-model?year={{year}}">← Модель года</a>
     <div class="page-heading"><h1>Зарплаты сотрудников</h1></div>
     <span class="private">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
         <rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/>
       </svg>Только CFO
     </span>
+    <button class="button" id="lock" hidden>Заблокировать</button>
   </header>
   <main>
-    <section class="panel">
-      <h2>Загрузка за период</h2>
-      <p>Пока доступен предварительный просмотр. Сервер обрабатывает файл в памяти. Файл и суммы не сохраняются в базе и не меняют план.</p>
-      <form id="upload" autocomplete="off">
-        <label class="field">Год<input id="year" type="number" value="{{year}}" min="2000" max="2100" required></label>
-        <label class="field">Месяц<select id="month">
-          <option value="">Весь год</option>
-          <option>Январь</option><option>Февраль</option><option>Март</option><option>Апрель</option>
-          <option>Май</option><option>Июнь</option><option>Июль</option><option>Август</option>
-          <option>Сентябрь</option><option>Октябрь</option><option>Ноябрь</option><option>Декабрь</option>
-        </select></label>
-        <label class="field file">Файл Excel · .xlsx до 5 МБ<input type="file" id="file" accept=".xlsx" required></label>
-        <button class="button primary" id="show" type="submit" disabled>Предпросмотр</button>
-        <button class="button" id="clear" type="button" disabled>Очистить</button>
-      </form>
-      <div role="status" id="message"></div>
+    <div class="line top-controls">
+      <label class="inline">Год <input type="number" id="year" min="2000" max="2100" value="{{year}}" autocomplete="off"></label>
+      <span role="status" id="message">Проверяем доступ…</span>
+      <span id="state" hidden></span>
+    </div>
+    <section class="panel" id="gate">
+      <h2>Доступ к зарплатам за {{year}} год</h2>
+      <p>Выберите персональный файл-ключ. Excel и ключ обрабатываются в браузере. На сервер передаются только зашифрованные данные и сведения о периоде.</p>
+      <div class="line">
+        <button class="button primary" id="openKey" disabled>Выбрать файл-ключ</button>
+        <input hidden type="file" id="key" accept=".key" autocomplete="off">
+        <button class="button" id="create" hidden>Создать ключ</button>
+      </div>
+      <p id="keyHint" hidden>При первом входе создайте ключ, сохраните его и выберите скачанный файл. Сделайте отдельную резервную копию. При потере ключа восстановить зарплаты невозможно.</p>
+      <small>Через 15 минут бездействия доступ блокируется. Несохранённые изменения пропадут.</small>
     </section>
-    <section class="panel" id="preview">
-      <div class="title"><h2 id="caption">Данные файла</h2><span id="sheet"></span></div>
-      <p>Показываем первые 200 строк и 60 столбцов первого видимого листа. Период служит подписью к файлу. Формулы не пересчитываются.</p>
-      <div id="empty">Выберите файл и нажмите «Предпросмотр».</div>
-      <div class="grid" tabindex="0" role="region" aria-label="Данные Excel" hidden><table></table></div>
-    </section>
+    <div id="workspace" hidden>
+      <section class="panel" id="settings">
+        <div class="line controls">
+          <label class="field">Месяц<select id="month" data-month="{{month}}" autocomplete="off"></select></label>
+          <label class="field">Накладные, ₽<input id="overhead" inputmode="decimal" placeholder="Не заданы" autocomplete="off"></label>
+          <label class="field">Рабочие часы<input id="hours" inputmode="decimal" autocomplete="off"></label>
+          <button class="button" id="upload">Загрузить Excel</button>
+          <input type="file" id="file" accept=".xlsx" hidden autocomplete="off">
+          <button class="button primary" id="save" disabled>Сохранить</button>
+          <button class="button" id="cancel" disabled>Отменить изменения</button>
+          <button class="button danger" id="remove" disabled>Удалить данные</button>
+        </div>
+        <div class="scroll overview" tabindex="0" role="region" aria-label="Итоги по месяцам">
+          <table id="overview"></table>
+        </div>
+        <details>
+          <summary>Как заполняются месяцы и рассчитываются затраты</summary>
+          <ul>
+            <li>Выберите месяц и загрузите .xlsx до 5 МБ. На первом видимом листе должны быть заголовки образца. Сотрудники сопоставляются по ФИО. Пустые выплаты и фактические затраты остаются пустыми.</li>
+            <li>Если модуль факта меньше модуля выплат, предложим отнести разницу на предыдущий год. Сумма равна факту минус выплаты.</li>
+            <li>Если модуль факта за вычетом предыдущего года больше модуля выплат, предложим перенести на следующий год факт за вычетом предыдущего года и выплат. Каждый перенос действует только для подходящих строк.</li>
+            <li>В выбранном месяце из факта вычитаются затраты предыдущего года, все предшествующие месяцы и затраты следующего года.</li>
+            <li>До следующей загрузки прогноз равен месячной зарплате. При изменении раннего месяца последующие фактические месяцы пересчитываются по своим данным и принятым решениям о переносах.</li>
+            <li>Стоимость часа равна месячным затратам из файла, делённым на рабочие часы. Стандартно по 8 часов с понедельника по пятницу. Праздники, переносы и сокращённые дни можно учесть вручную.</li>
+            <li>Накладные вводятся отдельно за каждый месяц и в зарплаты не включаются. Все суммы в рублях. Изменения попадут в хранилище после нажатия «Сохранить».</li>
+          </ul>
+        </details>
+      </section>
+      <section class="panel">
+        <div class="line title">
+          <h2>Сотрудники <span id="count"></span></h2>
+          <input type="search" id="search" placeholder="ФИО, центр затрат или роль" aria-label="Поиск сотрудников" autocomplete="off">
+          <div class="line jumps">
+            <button class="button" id="first">К ФИО</button>
+            <button class="button" id="jump"></button>
+            <button class="button" id="last"></button>
+          </div>
+          <label class="inline"><input type="checkbox" id="expand" autocomplete="off">Все показатели за год</label>
+        </div>
+        <div id="empty">Выберите месяц и нажмите «Загрузить Excel».</div>
+        <div class="scroll grid" id="grid" tabindex="0" role="region" aria-label="Зарплаты сотрудников по месяцам" hidden>
+          <table id="employees"></table>
+        </div>
+      </section>
+    </div>
   </main>
 </body>
 </html>

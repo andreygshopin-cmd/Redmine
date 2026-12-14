@@ -1,23 +1,23 @@
-"""Private, transient workbook preview. No payroll data enters the planning tables."""
+"""CFO-only payroll storage. The server handles opaque monthly envelopes, never Excel."""
 
-from datetime import date, datetime
-from io import BytesIO
+import base64
+import binascii
+from datetime import UTC, datetime
+import json
 from pathlib import Path
-from zipfile import BadZipFile, ZipFile
+from threading import Lock
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+from sqlalchemy import Column, DateTime, Integer, JSON, MetaData, String, Table, insert, select, text, update
 from starlette.concurrency import run_in_threadpool
 
+from src.redmine import db
 from src.redmine.dates import getSnapshotBusinessDate
 from src.redmine.user_access import CFO_ROLE
 
 
 TEMPLATE = Path(__file__).with_name("templates") / "salaries.html"
-MAX_FILE = 5 * 1024 * 1024
-MAX_ROWS = 200
-MAX_COLUMNS = 60
-XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 PRIVATE = {
     "Cache-Control": "private, no-store",
     "Referrer-Policy": "no-referrer",
@@ -28,63 +28,120 @@ PRIVATE = {
         "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     ),
 }
+MAX_BODY = 24 * 1024 * 1024
+metadata = MetaData()
+years = Table(
+    "salary_encrypted_years", metadata,
+    Column("owner", Integer, primary_key=True),
+    Column("year", Integer, primary_key=True),
+    Column("revision", Integer, nullable=False),
+    Column("key_id", String(44), nullable=True),
+    Column("months", JSON, nullable=False),
+    Column("saved_at", DateTime(timezone=True), nullable=False),
+)
+audit = Table(
+    "salary_audit", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("actor", Integer, nullable=False),
+    Column("year", Integer, nullable=False),
+    Column("action", String(24), nullable=False),
+    Column("revision", Integer, nullable=False),
+    Column("recorded_at", DateTime(timezone=True), nullable=False),
+)
+_schema_lock = Lock()
+_ready_engine = None
 
 
-def cell_text(value):
-    if value is None:
-        return ""
-    if isinstance(value, datetime):
-        return value.strftime("%d.%m.%Y %H:%M:%S" if value.time() != datetime.min.time() else "%d.%m.%Y")
-    if isinstance(value, date):
-        return value.strftime("%d.%m.%Y")
-    if isinstance(value, float):
-        return str(value).replace(".", ",")
-    return str(value)
+def storage():
+    global _ready_engine
+    engine = db.engine
+    if engine is None:
+        raise HTTPException(503, "Хранилище недоступно.", headers=PRIVATE)
+    with _schema_lock:
+        if _ready_engine is not engine:
+            with engine.begin() as conn:
+                if engine.dialect.name == "postgresql":
+                    conn.execute(text("SELECT pg_advisory_xact_lock(7352000)"))
+                metadata.create_all(conn)
+            _ready_engine = engine
+    return engine
 
 
-def workbook_preview(content):
-    from openpyxl import load_workbook
-    from openpyxl.utils import get_column_letter
+def binary_field(value, minimum, maximum):
+    if not isinstance(value, str) or len(value) > 4 * ((maximum + 2) // 3):
+        raise ValueError
+    data = base64.b64decode(value, validate=True)
+    if not minimum <= len(data) <= maximum or base64.b64encode(data).decode() != value:
+        raise ValueError
 
+
+def validate_payload(body):
     try:
-        with ZipFile(BytesIO(content)) as archive:
-            parts = archive.infolist()
-            if len(parts) > 512 or sum(p.file_size for p in parts) > 25 * 1024 * 1024:
-                raise HTTPException(413, "Книга слишком велика для просмотра. Выберите меньший файл.")
-            if ("xl/workbook.xml" not in archive.namelist()
-                    or any(p.filename.lower().endswith("vbaproject.bin") or p.flag_bits & 1 for p in parts)):
-                raise BadZipFile
-        workbook = load_workbook(BytesIO(content), read_only=True, data_only=True, keep_links=False)
-        try:
-            sheet = next((s for s in workbook.worksheets if s.sheet_state == "visible"), None)
-            if sheet is None:
-                raise HTTPException(422, "В книге нет видимых листов.")
-            width = min(sheet.max_column or MAX_COLUMNS, MAX_COLUMNS)
-            rows = []
-            text_length = 0
-            used = 0
-            for values in sheet.iter_rows(max_row=MAX_ROWS, max_col=width, values_only=True):
-                row = [cell_text(value) for value in values]
-                while row and not row[-1]:
-                    row.pop()
-                text_length += sum(map(len, row))
-                if text_length > 1_000_000:
-                    raise HTTPException(413, "В таблице слишком много текста для просмотра.")
-                used = max(used, len(row))
-                rows.append(row)
-            while rows and not rows[-1]:
-                rows.pop()
-            if not used:
-                raise HTTPException(422, "В области просмотра нет заполненных ячеек.")
-            return {"sheet": sheet.title, "rows": rows,
-                    "columns": [get_column_letter(i) for i in range(1, used + 1)]}
-        finally:
-            workbook.close()
-    except HTTPException:
-        raise
-    except Exception:
-        # A parser exception can contain confidential cell values.
-        raise HTTPException(422, "Не удалось открыть книгу. Выберите файл .xlsx без пароля и макросов.") from None
+        payload = json.loads(body)
+        if not isinstance(payload, dict) or set(payload) != {"owner", "revision", "keyId", "months", "action"}:
+            raise ValueError
+        if type(payload["owner"]) is not int:
+            raise ValueError
+        if type(payload["revision"]) is not int or not 0 <= payload["revision"] < 2**31 - 1:
+            raise ValueError
+        if payload["action"] not in ("save", "delete_year"):
+            raise ValueError
+        binary_field(payload["keyId"], 32, 32)
+        months = payload["months"]
+        if not isinstance(months, dict) or len(months) > 12:
+            raise ValueError
+        if bool(months) != (payload["action"] == "save"):
+            raise ValueError
+        for period, envelope in months.items():
+            if period not in {str(n) for n in range(1, 13)} or not isinstance(envelope, dict):
+                raise ValueError
+            if set(envelope) != {"iv", "wrappedKey", "ciphertext"}:
+                raise ValueError
+            binary_field(envelope["iv"], 12, 12)
+            binary_field(envelope["wrappedKey"], 40, 40)
+            binary_field(envelope["ciphertext"], 17, 5 * 1024 * 1024)
+        return payload
+    except (ValueError, TypeError, binascii.Error, RecursionError):
+        raise HTTPException(422, "Ожидаются зашифрованные данные по месяцам.", headers=PRIVATE) from None
+
+
+def year_data(owner, year, payload=None):
+    if not 2000 <= year <= 2100:
+        raise HTTPException(422, "Выберите год от 2000 до 2100.", headers=PRIVATE)
+    engine = storage()
+    with engine.begin() as conn:
+        if engine.dialect.name == "postgresql":
+            conn.execute(text("SELECT pg_advisory_xact_lock(7352001, :owner)"), {"owner": owner})
+        match = (years.c.owner == owner) & (years.c.year == year)
+        row = conn.execute(select(years).where(match)).mappings().first()
+        key_id = conn.execute(select(years.c.key_id).where(
+            years.c.owner == owner, years.c.key_id.is_not(None)).limit(1)).scalar()
+        revision = row["revision"] if row else 0
+        now = datetime.now(UTC)
+        if payload is None:
+            action = "read"
+            months = row["months"] if row else {}
+        else:
+            if payload["owner"] != owner:
+                raise HTTPException(403, "Учётная запись изменилась.", headers=PRIVATE)
+            if payload["revision"] != revision or (key_id and key_id != payload["keyId"]):
+                raise HTTPException(409, "Данные или ключ изменились. Откройте год заново.", headers=PRIVATE)
+            action = payload["action"]
+            months = payload["months"]
+            if action == "save" and row and not row["months"].keys() <= months.keys():
+                raise HTTPException(409, "В записи отсутствуют ранее сохранённые месяцы.", headers=PRIVATE)
+            revision += 1
+            values = dict(revision=revision, saved_at=now, months=months, key_id=payload["keyId"] if months else None)
+            if row:
+                result = conn.execute(update(years).where(match, years.c.revision == revision - 1).values(**values))
+                if not result.rowcount:
+                    raise HTTPException(409, "Данные изменились. Откройте год заново.", headers=PRIVATE)
+            else:
+                conn.execute(insert(years).values(owner=owner, year=year, **values))
+        conn.execute(insert(audit).values(actor=owner, year=year, action=action, revision=revision, recorded_at=now))
+        if payload is not None:
+            return {"revision": revision}
+        return {"owner": owner, "year": year, "keyId": key_id, "revision": revision, "months": months}
 
 
 def register_salaries(app, require_user, has_role):
@@ -92,24 +149,33 @@ def register_salaries(app, require_user, has_role):
         user = require_user(request)
         if user.get("must_change_password") or not has_role(user, CFO_ROLE):
             raise HTTPException(403, "Для просмотра зарплат требуется право CFO.", headers=PRIVATE)
+        return user
 
     @app.get("/salaries", dependencies=[Depends(access)], response_class=HTMLResponse)
     def salaries(year: int | None = None):
-        selected = year if year is not None and 2000 <= year <= 2100 else getSnapshotBusinessDate().year
-        return HTMLResponse(TEMPLATE.read_text(encoding="utf-8").replace("{{year}}", str(selected)), headers=PRIVATE)
+        today = getSnapshotBusinessDate()
+        selected = year if year is not None and 2000 <= year <= 2100 else today.year
+        month = today.month if selected == today.year else 1
+        html = TEMPLATE.read_text(encoding="utf-8").replace("{{year}}", str(selected)).replace("{{month}}", str(month))
+        return HTMLResponse(html, headers=PRIVATE)
 
-    @app.get("/api/salaries/access", dependencies=[Depends(access)])
-    def check_access():
-        return JSONResponse({"ok": True}, headers=PRIVATE)
+    @app.get("/api/salaries/access")
+    def check_access(user=Depends(access)):
+        return JSONResponse({"ok": True, "owner": user["id"]}, headers=PRIVATE)
 
-    @app.post("/api/salaries/preview", dependencies=[Depends(access)])
-    async def preview(request: Request):
-        if request.headers.get("content-type", "").split(";")[0] != XLSX:
-            raise HTTPException(415, "Выберите файл .xlsx.", headers=PRIVATE)
-        content = bytearray()
+    @app.get("/api/salaries/years/{year}")
+    def get_year(year: int, user=Depends(access)):
+        return JSONResponse(year_data(user["id"], year), headers=PRIVATE)
+
+    @app.put("/api/salaries/years/{year}")
+    async def put_year(year: int, request: Request, user=Depends(access)):
+        if request.headers.get("content-type", "").split(";")[0] != "application/json":
+            raise HTTPException(415, "Ожидаются зашифрованные данные.", headers=PRIVATE)
+        body = bytearray()
         async for part in request.stream():
-            if len(content) + len(part) > MAX_FILE:
-                raise HTTPException(413, "Файл должен быть не больше 5 МБ.", headers=PRIVATE)
-            content.extend(part)
-        result = await run_in_threadpool(workbook_preview, content)
+            if len(body) + len(part) > MAX_BODY:
+                raise HTTPException(413, "Превышен размер данных за год.", headers=PRIVATE)
+            body.extend(part)
+        payload = await run_in_threadpool(validate_payload, body)
+        result = await run_in_threadpool(year_data, user["id"], year, payload)
         return JSONResponse(result, headers=PRIVATE)
