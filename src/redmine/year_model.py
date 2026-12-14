@@ -14,6 +14,7 @@ from src.redmine.dates import getSnapshotBusinessDate
 from src.redmine import year_model_store as store
 from src.redmine import year_model_crm
 from src.redmine.config import loadConfig
+from src.redmine.user_access import CFO_ROLE
 from src.redmine.year_model_teams import CALCULATED_ROLE, SIGNED_ROLES, TEAM_NAMES, team_sort_key
 
 CONFIDENCE = {"none": "Нет", "low": "Низкая", "medium": "Средняя", "high": "Высокая", "fact": "Факт"}
@@ -287,17 +288,18 @@ def register_year_model(app, require_user, has_roles, render_html):
     def access(request: Request, response: Response):
         response.headers["Cache-Control"] = "private, no-store"
         user = require_user(request)
-        if not has_roles(user, ("Admin", "Finance")):
-            raise HTTPException(403, "Модель года доступна только пользователям с правами Admin или Finance")
+        if not has_roles(user, ("Admin", "Finance", CFO_ROLE)):
+            raise HTTPException(403, "Модель года доступна только пользователям с правами Admin, Finance или CFO")
         if request.method not in {"GET", "HEAD"}:
             origin = request.headers.get("origin")
             if origin and origin != str(request.base_url).rstrip("/"):
                 raise HTTPException(403, "Недопустимый источник запроса")
         return user
 
-    @app.get("/year-model", dependencies=[Depends(access)])
-    def page():
-        response = render_html(TEMPLATE.read_text(encoding="utf-8"))
+    @app.get("/year-model")
+    def page(user=Depends(access)):
+        upload = '<a id="salaryUpload" class="button" href="/salaries">Загрузка</a>' if has_roles(user, (CFO_ROLE,)) else ""
+        response = render_html(TEMPLATE.read_text(encoding="utf-8").replace("<!-- salary-upload -->", upload))
         response.headers["Cache-Control"] = "private, no-store"
         return response
 

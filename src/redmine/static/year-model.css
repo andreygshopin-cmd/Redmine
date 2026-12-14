@@ -26,7 +26,7 @@ main{padding:22px 24px 36px}
 .field{display:flex;flex-direction:column;gap:6px;font-size:14px;font-weight:500}
 .field input,.edit-fields input,.edit-fields select,.edit-fields textarea{border:1px solid #c9d8e1;background:#fff;border-radius:5px;padding:9px 10px;min-height:40px;width:100%}
 .field input#year{width:94px}
-.field input#deviationPercent{width:120px}
+.field input#deviationPercent{width:60px;padding-inline:6px}
 #deviationError:empty{display:none}
 .crm-check{background:#fff;border:1px solid var(--line);border-radius:8px;padding:16px 18px;margin:18px 0}
 .crm-check-heading{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
@@ -51,7 +51,7 @@ main{padding:22px 24px 36px}
 .crm-duplicates small{display:block;margin-top:4px}
 .crm-duplicates th{background:#fbe4e1}
 .crm-duplicates th:nth-child(1),.crm-duplicates th:nth-child(2){width:38%}
-.field input#asOf{width:165px}
+.field input#asOf{width:132px;padding-inline:5px}
 .confidence-filter{border:0;padding:0;margin:0;display:flex;gap:5px;flex-wrap:wrap;align-items:center}
 .confidence-filter legend{font-size:14px;font-weight:500;padding:0;margin-bottom:7px}
 .chip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);padding:8px 9px;border-radius:6px;font-size:14px;cursor:pointer;background:#fff}
@@ -64,6 +64,29 @@ main{padding:22px 24px 36px}
 .high{--event-color:#348aa4;--event-bg:#edf8fc}
 .fact{--event-color:#348466;--event-bg:#edf8f2}
 .toolbar-actions{display:flex;gap:8px;margin-left:auto}
+#salaryUpload{color:#17436a;background:#edf5fa;border-color:#bdd5e3}
+#salaryUpload:hover{background:#dcecf6}
+@media(min-width:1001px) and (max-width:1500px){
+  .toolbar{gap:9px;padding-inline:12px}
+  .toolbar .button{padding-inline:10px}
+  .toolbar .chip{padding-inline:6px;gap:4px}
+  .toolbar-actions{gap:6px}
+}
+@media(min-width:1001px) and (max-width:1340px){
+  .toolbar{gap:clamp(6px,calc(10vw - 109px),14px);padding-inline:8px}
+  .toolbar .button,.toolbar .field,.toolbar .chip,.confidence-filter legend{font-size:13px}
+  .toolbar .button{padding-inline:6px;min-height:40px}
+  .toolbar .chip{padding-inline:4px;gap:3px;min-height:40px}
+  .confidence-filter,.toolbar-actions{gap:3px}
+  .toolbar input#year{width:76px;padding-inline:4px}
+}
+@media(min-width:1001px) and (max-width:1160px){
+  main{padding-inline:10px}
+  .toolbar{gap:4px;padding-inline:4px}
+  .toolbar .button,.toolbar .field,.toolbar .chip,.confidence-filter legend{font-size:12px}
+  .toolbar .button,.toolbar .chip{padding-inline:3px}
+  .toolbar .chip,.confidence-filter,.toolbar-actions{gap:2px}
+}
 
 .overview{display:grid;grid-template-columns:repeat(5,minmax(145px,1fr));gap:12px;margin:18px 0 20px}
 .metric{background:#fff;border:1px solid var(--line);padding:13px 17px;border-radius:8px;border-top:3px solid #cadbe5}

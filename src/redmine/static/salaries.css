@@ -1,0 +1,26 @@
+@font-face{font-family:Golos;font-weight:400;src:url(/static/fonts/GolosText-400.ttf) format("truetype")}
+@font-face{font-family:Golos;font-weight:600;src:url(/static/fonts/GolosText-600.ttf) format("truetype")}
+.topbar{gap:20px;flex-wrap:wrap}
+.private{display:flex;align-items:center;gap:6px;color:#245470;background:#ebf4f9;font-size:14px;padding:8px 12px;border-radius:6px;margin-left:auto}
+main{max-width:1640px;margin:auto}
+.panel{padding:20px;background:#fff;border:1px solid var(--line);border-radius:8px;margin-bottom:18px}
+h2{font-size:19px;color:#17436a;margin:0;font-weight:600}
+p,#sheet{font-size:14px;color:#536d80;margin:8px 0 18px}
+form,.title{display:flex;align-items:end;gap:14px;flex-wrap:wrap}
+.title{align-items:center;justify-content:space-between}
+#sheet{margin:0}
+form select{min-width:155px;height:40px;padding:0 10px;border:1px solid #c9d8e1;border-radius:5px;background:white}
+.file{flex:1;min-width:min(100%,290px)}
+.field #file{padding:0}
+#file::file-selector-button{font:inherit;color:#17436a;background:#edf5fa;border:0;border-right:1px solid #c9d8e1;min-height:38px;margin-right:10px;padding:0 14px;cursor:pointer}
+button:disabled{cursor:default}
+#message:not(:empty){margin-top:12px;font-size:14px}
+#empty{padding:64px 14px;text-align:center;background:#f7fafc;border:1px dashed #cbdce5;color:var(--muted);border-radius:6px}
+.grid{max-height:60vh;overflow:auto;border:1px solid var(--line);border-radius:6px}
+table{width:100%;border-spacing:0;font-variant-numeric:tabular-nums;font-size:14px}
+th,td{padding:8px 12px;border-right:1px solid var(--line);border-bottom:1px solid var(--line);white-space:pre-wrap;min-width:86px;max-width:380px;overflow-wrap:anywhere}
+th{position:sticky;left:0;background:#eef5f8;color:#375d77;font-weight:600;min-width:46px}
+thead th{top:0;left:auto;z-index:1;background:#375d77;color:white}
+thead th:first-child{left:0;z-index:2}
+tbody tr:hover{background:#edf5fa}
+@media(max-width:720px){.topbar{gap:12px}.page-heading{order:3;flex-basis:100%}.panel{padding:14px}.file{flex-basis:100%}}

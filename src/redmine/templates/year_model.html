@@ -6,8 +6,8 @@
   <title>Модель года · СМС</title>
   <link rel="icon" href="https://sms-it.ru/favicon.ico" sizes="any">
   <style></style>
-  <link rel="stylesheet" href="/static/year-model.css?v=15">
-  <script src="/static/year-model.js?v=16" defer></script>
+  <link rel="stylesheet" href="/static/year-model.css?v=16">
+  <script src="/static/year-model.js?v=17" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -27,9 +27,9 @@
         <label class="chip fact"><input type="checkbox" value="fact" checked>Факт</label>
       </fieldset>
       <label class="chip crm-filter"><input id="withoutCrm" type="checkbox">Нет CRM</label>
-      <label class="field">% отклонения<input id="deviationPercent" type="text" inputmode="decimal" value="1" aria-label="% отклонения" aria-describedby="deviationError"><span id="deviationError" class="error" role="alert"></span></label>
+      <label class="field" title="Допустимый процент отклонения">% отклон.<input id="deviationPercent" type="text" inputmode="decimal" value="1" aria-label="% отклонения" aria-describedby="deviationError"><span id="deviationError" class="error" role="alert"></span></label>
       <button id="apply" class="button primary">Показать</button>
-      <div class="toolbar-actions"><button id="addDirection" class="button">+ Направление</button><button id="export" class="button">В Excel</button></div>
+      <div class="toolbar-actions"><button id="addDirection" class="button">+ Направление</button><!-- salary-upload --><button id="export" class="button">В Excel</button></div>
     </section>
     <details class="legend"><summary>Как читать модель и расчеты</summary>
       <div class="legend-grid">

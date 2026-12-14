@@ -67,10 +67,11 @@ def user_database(monkeypatch):
             roles TEXT, must_change_password BOOLEAN, receive_sync_status BOOLEAN NOT NULL DEFAULT FALSE,
             dashboard_settings TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)
         """))
+        connection.execute(text("INSERT INTO app_users (id, login, roles, must_change_password) VALUES (1,'z-admin','Admin',false)"))
     monkeypatch.setattr(db, "engine", engine)
     monkeypatch.setattr(db, "ensureUsersTable", lambda: None)
     monkeypatch.setattr(web, "_ensureAuthStorage", lambda: None)
-    monkeypatch.setattr(web, "_getCurrentUser", lambda request: {"login": "admin", "roles": ["Admin"]})
+    monkeypatch.setattr(web, "_getCurrentUser", lambda request: {"id": 1, "login": "z-admin", "roles": ["Admin"]})
     # Login lookup needs extra password-reset fields that are irrelevant to this fixture.
     monkeypatch.setattr(web, "getUserByLogin", lambda login: None)
     yield engine

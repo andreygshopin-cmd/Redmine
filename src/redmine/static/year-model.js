@@ -214,6 +214,7 @@
   }
 
   function render() {
+    if ($("salaryUpload")) $("salaryUpload").href = `/salaries?year=${model.year}`;
     $("monthHeaders").innerHTML = costPeriods.map(periodHeader).join("");
     $("modelTitle").textContent = `План на ${model.year} год`;
     $("snapshotLabel").textContent = `Состояние на ${model.as_of.split('-').reverse().join('.')}`;

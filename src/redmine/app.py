@@ -44,6 +44,8 @@ from src.redmine.bitrix_analysis import (
     buildBitrixSalesAnalysisReport,
 )
 from src.redmine.year_model import register_year_model
+from src.redmine.salaries import register_salaries
+from src.redmine.user_access import AccountAccessDenied, CFO_ROLE
 from src.redmine.sync_notifications import SyncReport, notify_sync, safe_error
 from src.redmine.config import loadConfig
 from src.redmine.dates import getSnapshotBusinessDateIso
@@ -100,7 +102,6 @@ from src.redmine.db import (
     seedInitialUsers,
     storeUserPasswordResetToken,
     syncProjects,
-    clearUserPasswordResetToken,
     updateUser,
     updateUserDashboardSettings,
     updateUserPassword,
@@ -131,7 +132,7 @@ APP_BUILD_ID = os.getenv("APP_BUILD_ID", "2026-04-28-verify-1")
 USER_ROLE = "User"
 FINANCE_ROLE = "Finance"
 ADMIN_ROLE = "Admin"
-ALL_ROLES = (USER_ROLE, FINANCE_ROLE, ADMIN_ROLE)
+ALL_ROLES = (USER_ROLE, FINANCE_ROLE, ADMIN_ROLE, CFO_ROLE)
 DEFAULT_ADMIN_LOGINS = (
     "andrey.shopin@sms-a.ru",
     "stanislav.shidlovskiy@sms-a.ru",
@@ -274,12 +275,9 @@ def _verifyPassword(password: str, passwordHash: str) -> bool:
 
 def _normalizeRoles(roles: list[str] | tuple[str, ...] | set[str] | None) -> list[str]:
     normalized = [role for role in (roles or []) if role in ALL_ROLES]
-    if ADMIN_ROLE in normalized and USER_ROLE not in normalized:
+    if normalized and USER_ROLE not in normalized:
         normalized.append(USER_ROLE)
-    if FINANCE_ROLE in normalized and USER_ROLE not in normalized:
-        normalized.append(USER_ROLE)
-    order = {USER_ROLE: 0, FINANCE_ROLE: 1, ADMIN_ROLE: 2}
-    return sorted(set(normalized), key=lambda role: order.get(role, 99))
+    return [role for role in ALL_ROLES if role in normalized]
 
 
 def _serializeRoles(roles: list[str] | tuple[str, ...] | set[str] | None) -> str:
@@ -343,6 +341,7 @@ def _buildIndexQuickLinks(user: dict[str, object] | None) -> str:
         links.append(f'<a class="dashboard-nav-button" href="{escape(_buildDashboardUrl(userLogin))}">Dashboard</a>')
     if _hasAnyRole(user, (FINANCE_ROLE, ADMIN_ROLE)):
         links.append('<a class="bitrix-nav-button" href="/Bitrix">Bitrix</a>')
+    if _hasAnyRole(user, (FINANCE_ROLE, ADMIN_ROLE, CFO_ROLE)):
         links.append('<a class="year-model-nav-button" href="/year-model">Модель года</a>')
     if _hasRole(user, ADMIN_ROLE):
         links.append('<a id="adminPageButton" href="/admin/users">Администрирование</a>')
@@ -417,6 +416,17 @@ def _ensureAuthStorage() -> None:
     _seedDefaultAdminUsers()
 
 
+def _sessionStamp(user: dict[str, object]) -> str:
+    # A reassigned login or a promotion must not elevate an existing browser session.
+    identity = json.dumps([user["id"], user["login"], user["password_hash"], _parseRoles(user["roles"])])
+    return hmac.new(SESSION_SECRET.encode(), identity.encode(), hashlib.sha256).hexdigest()
+
+
+def _startSession(request: Request, user: dict[str, object]) -> None:
+    request.session.clear()
+    request.session.update(user_login=user["login"], account_stamp=_sessionStamp(user))
+
+
 def _getCurrentUser(request: Request) -> dict[str, object] | None:
     try:
         userLogin = request.session.get("user_login")
@@ -427,10 +437,11 @@ def _getCurrentUser(request: Request) -> dict[str, object] | None:
         return None
 
     user = getUserByLogin(str(userLogin))
-    if not user:
+    if not user or not hmac.compare_digest(str(request.session.get("account_stamp", "")), _sessionStamp(user)):
         request.session.clear()
         return None
 
+    user["stored_roles"] = user.get("roles")
     user["roles"] = _parseRoles(user.get("roles"))
     return user
 
@@ -468,12 +479,22 @@ def _getSafeNextPath(nextPath: str | None) -> str:
     return candidate or "/"
 
 
+@app.exception_handler(AccountAccessDenied)
+async def accountAccessDenied(request: Request, error: AccountAccessDenied):
+    return JSONResponse({"detail": str(error)}, status_code=403)
+
+
 @app.middleware("http")
 async def authMiddleware(request: Request, call_next):
+    path = request.url.path
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and path.startswith(
+            ("/api/admin/users", "/api/salaries", "/api/auth/")):
+        origin = request.headers.get("origin")
+        if (origin and origin != str(request.base_url).rstrip("/")) or request.headers.get("sec-fetch-site") == "cross-site":
+            return JSONResponse({"detail": "Недопустимый источник запроса"}, status_code=403)
     if not config.databaseUrl:
         return await call_next(request)
 
-    path = request.url.path
     if _publicPath(path):
         if path.startswith("/api/auth/"):
             _ensureAuthStorage()
@@ -500,7 +521,7 @@ async def authMiddleware(request: Request, call_next):
     return await call_next(request)
 
 
-app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET, same_site="lax", https_only=False)
+app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET, same_site="lax", https_only=config.appEnv == "production")
 
 
 class ProjectSettingsUpdate(BaseModel):
@@ -1055,11 +1076,11 @@ def serializeAdminUser(user: dict[str, object]) -> dict[str, object]:
     }
 
 
-def buildAdminUsersPage(users: list[dict[str, object]]) -> str:
+def buildAdminUsersPage(users: list[dict[str, object]], *, can_manage_cfo: bool = False) -> str:
     usersJson = json.dumps(
         [serializeAdminUser(user) for user in users],
         ensure_ascii=False,
-    )
+    ).replace("<", "\\u003c")
     return f"""<!doctype html>
 <html lang="ru">
 <head>
@@ -1227,6 +1248,20 @@ def buildAdminUsersPage(users: list[dict[str, object]]) -> str:
       font-size: 0.95rem;
     }}
     .status.error {{ color: #d54343; }}
+    .panel + .panel {{ margin-top: 16px; }}
+    .role-guide summary {{ cursor: pointer; color: #17436a; font-size: 19px; font-weight: 600; }}
+    .role-guide .table-wrap {{ margin-top: 12px; }}
+    .role-guide table {{ min-width: 610px; font-size: 14px; }}
+    .role-guide td,.role-guide th {{ vertical-align: middle; padding: 6px 12px; }}
+    .role-guide :is(td,th):not(:first-child) {{ text-align: center; width: 10%; }}
+    .role-guide tr:last-child td {{ border-bottom: 0; }}
+    .role-guide .salary td {{ background: #eef6fa; font-weight: 600; color: #17436a; }}
+    .role-guide p,.protected-account {{ color: #486277; font-size: 14px; line-height: 1.5; }}
+    .role-guide p {{ margin: 10px 0 0; }}
+    .field input {{ box-sizing: border-box; }}
+    .field input[type="checkbox"] {{ width: auto; accent-color: #375d77; }}
+    .roles-grid {{ gap: 8px; }}
+    .roles-grid label:has(input:disabled) {{ color: #687b89; }}
   </style>
 </head>
 <body>
@@ -1235,6 +1270,23 @@ def buildAdminUsersPage(users: list[dict[str, object]]) -> str:
     <a class="admin-log-button" href="/admin/project-settings-log">Лог</a>
     <h1>Администрирование пользователей</h1>
     <p class="lead">Здесь можно создавать пользователей, выдавать роли и включать обязательную смену пароля.</p>
+    <details class="panel role-guide" open>
+      <summary>Какие формы доступны каждой роли</summary>
+      <div class="table-wrap">
+        <table aria-label="Доступ к формам по ролям">
+          <thead><tr><th>Формы</th><th>User</th><th>Finance</th><th>Admin</th><th>CFO</th></tr></thead>
+          <tbody>
+            <tr><td>Redmine · проекты, планирование, срезы, трудозатраты и отчёты</td><td>Да</td><td>Да</td><td>Да</td><td>Да</td></tr>
+            <tr><td>Персональная панель Dashboard, если настроена</td><td>Своя</td><td>Своя</td><td>Все</td><td>Своя</td></tr>
+            <tr><td>Bitrix · сделки, лиды, счета, сводный отчёт и сравнение срезов</td><td>—</td><td>Да</td><td>Да</td><td>—</td></tr>
+            <tr><td>Модель года и сверка CRM</td><td>—</td><td>Да</td><td>Да</td><td>Да</td></tr>
+            <tr><td>Администрирование пользователей и журнал настроек проектов</td><td>—</td><td>—</td><td>Да</td><td>—</td></tr>
+            <tr class="salary"><td>Загрузка и просмотр зарплат сотрудников</td><td>—</td><td>—</td><td>—</td><td>Да</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Права нескольких ролей складываются. Только пользователь с обеими ролями <b>Admin и CFO</b> может назначать и снимать CFO, менять или удалять учётные записи с этой ролью.</p>
+    </details>
 
     <section class="panel">
       <h2>Пользователи</h2>
@@ -1273,6 +1325,7 @@ def buildAdminUsersPage(users: list[dict[str, object]]) -> str:
               <label class="checkbox-field"><input type="checkbox" value="User" class="role-checkbox"> <span>User</span></label>
               <label class="checkbox-field"><input type="checkbox" value="Finance" class="role-checkbox"> <span>Finance</span></label>
               <label class="checkbox-field"><input type="checkbox" value="Admin" class="role-checkbox"> <span>Admin</span></label>
+              <label class="checkbox-field"><input type="checkbox" value="CFO" class="role-checkbox"{'' if can_manage_cfo else ' disabled'}> <span>CFO</span></label>
             </div>
           </div>
           <div class="field">
@@ -1299,6 +1352,9 @@ def buildAdminUsersPage(users: list[dict[str, object]]) -> str:
 
   <script>
     const initialUsers = {usersJson};
+    const canManageCfo = {json.dumps(can_manage_cfo)};
+    const protectedAccount = user => !canManageCfo && user.roles.includes("CFO");
+    const loginText = login => String(login || "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
     const usersTableBody = document.getElementById("usersTableBody");
     const userForm = document.getElementById("userForm");
     const userFormTitle = document.getElementById("userFormTitle");
@@ -1351,15 +1407,15 @@ def buildAdminUsersPage(users: list[dict[str, object]]) -> str:
 
       usersTableBody.innerHTML = users.map((user) => `
         <tr>
-          <td>${{user.login || ""}}${{user.has_dashboard ? `<a class="dashboard-button" href="${{user.dashboard_url}}" target="_blank" rel="noreferrer">Dashboard</a>` : ""}}</td>
+          <td>${{loginText(user.login)}}${{user.has_dashboard ? `<a class="dashboard-button" href="${{user.dashboard_url}}" target="_blank" rel="noreferrer">Dashboard</a>` : ""}}</td>
           <td>${{Array.isArray(user.roles) ? user.roles.join(", ") : ""}}</td>
           <td>${{user.must_change_password ? "Да" : "Нет"}}</td>
           <td>${{user.receive_sync_status ? "Да" : "Нет"}}</td>
           <td>
-            <div class="row-actions">
+            ${{protectedAccount(user) ? '<span class="protected-account">Защищено · CFO</span>' : `<div class="row-actions">
               <button type="button" class="edit-button" data-action="edit" data-id="${{user.id}}">Изм.</button>
               <button type="button" class="delete-button" data-action="delete" data-id="${{user.id}}">Удалить</button>
-            </div>
+            </div>`}}
           </td>
         </tr>
       `).join("");
@@ -17735,7 +17791,7 @@ def loginApi(
     if not user or not _verifyPassword(str(payload.password or ""), str(user.get("password_hash") or "")):
         raise HTTPException(status_code=401, detail="Неверный логин или пароль.")
 
-    request.session["user_login"] = str(user.get("login") or "")
+    _startSession(request, user)
     return {
         "ok": True,
         "must_change_password": bool(user.get("must_change_password")),
@@ -17754,11 +17810,12 @@ def changePasswordApi(request: Request, payload: ChangePasswordPayload) -> dict[
     if len(newPassword) < 3:
         raise HTTPException(status_code=400, detail="Новый пароль должен содержать не меньше 3 символов.")
 
-    updatedUser = updateUserPassword(int(user["id"]), _hashPassword(newPassword), False)
+    passwordHash = _hashPassword(newPassword)
+    updatedUser = updateUserPassword(int(user["id"]), passwordHash, False, expected=user)
     if not updatedUser:
         raise HTTPException(status_code=404, detail="Пользователь не найден.")
 
-    request.session["user_login"] = str(updatedUser.get("login") or user.get("login") or "")
+    _startSession(request, {**updatedUser, "password_hash": passwordHash})
     return {"ok": True, "next_path": "/"}
 
 
@@ -17795,11 +17852,11 @@ def resetPasswordApi(payload: PasswordResetCompletePayload) -> dict[str, object]
     if not user:
         raise HTTPException(status_code=400, detail="Ссылка для сброса пароля недействительна или устарела.")
 
-    updatedUser = updateUserPassword(int(user["id"]), _hashPassword(newPassword), False)
+    updatedUser = updateUserPassword(int(user["id"]), _hashPassword(newPassword), False, expected=user,
+                                     reset_token_hash=_hashResetToken(str(payload.token or "")))
     if not updatedUser:
         raise HTTPException(status_code=404, detail="Пользователь не найден.")
 
-    clearUserPasswordResetToken(int(user["id"]))
     return {"ok": True}
 
 
@@ -17808,9 +17865,12 @@ def getAdminUsersPage(request: Request) -> HTMLResponse:
     if not config.databaseUrl:
         raise HTTPException(status_code=400, detail="DATABASE_URL is not set")
 
-    _requireAdminUser(request)
+    actor = _requireAdminUser(request)
     _ensureAuthStorage()
-    return _renderHtmlPage(buildAdminUsersPage(listUsers()))
+    response = _renderHtmlPage(buildAdminUsersPage(listUsers(), can_manage_cfo=_hasRole(actor, CFO_ROLE)))
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+    return response
 
 
 @app.get("/admin/project-settings-log", response_class=HTMLResponse)
@@ -17844,7 +17904,7 @@ def getProjectSettingsLogApi(
 
 @app.post("/api/admin/users")
 def createAdminUserApi(request: Request, payload: UserPayload) -> dict[str, object]:
-    _requireAdminUser(request)
+    actor = _requireAdminUser(request)
     _ensureAuthStorage()
 
     loginValue = str(payload.login or "").strip()
@@ -17862,7 +17922,7 @@ def createAdminUserApi(request: Request, payload: UserPayload) -> dict[str, obje
             "roles": _serializeRoles(payload.roles),
             "must_change_password": bool(payload.must_change_password),
             **({"receive_sync_status": payload.receive_sync_status} if "receive_sync_status" in payload.model_fields_set else {}),
-        }
+        }, actor=actor,
     )
     created["roles"] = _parseRoles(created.get("roles"))
     return {"user": created}
@@ -17870,7 +17930,7 @@ def createAdminUserApi(request: Request, payload: UserPayload) -> dict[str, obje
 
 @app.put("/api/admin/users/{user_id}")
 def updateAdminUserApi(request: Request, user_id: int, payload: UserPayload) -> dict[str, object]:
-    _requireAdminUser(request)
+    actor = _requireAdminUser(request)
     _ensureAuthStorage()
 
     loginValue = str(payload.login or "").strip()
@@ -17889,7 +17949,7 @@ def updateAdminUserApi(request: Request, user_id: int, payload: UserPayload) -> 
             "must_change_password": bool(payload.must_change_password),
             **({"receive_sync_status": payload.receive_sync_status} if "receive_sync_status" in payload.model_fields_set else {}),
             "password_hash": _hashPassword(payload.password) if payload.password else None,
-        },
+        }, actor=actor,
     )
     if not updated:
         raise HTTPException(status_code=404, detail="Пользователь не найден.")
@@ -17905,7 +17965,7 @@ def deleteAdminUserApi(request: Request, user_id: int) -> dict[str, object]:
     if int(currentUser["id"]) == user_id:
         raise HTTPException(status_code=400, detail="Нельзя удалить текущего пользователя.")
 
-    deleted = deleteUser(user_id)
+    deleted = deleteUser(user_id, actor=currentUser)
     if not deleted:
         raise HTTPException(status_code=404, detail="Пользователь не найден.")
     return {"deleted": True}
@@ -23589,3 +23649,4 @@ def databaseHealth() -> dict[str, object]:
 
 
 register_year_model(app, _requireAuthenticatedUser, _hasAnyRole, _renderHtmlPage)
+register_salaries(app, _requireAuthenticatedUser, _hasRole)

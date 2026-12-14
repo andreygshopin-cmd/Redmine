@@ -7,6 +7,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.orm import sessionmaker
 
 from src.redmine.config import loadConfig
+from src.redmine.user_access import authorize_user_change, provision_cfo
 
 
 config = loadConfig()
@@ -1468,6 +1469,7 @@ def ensureUsersTable() -> None:
                 )
             )
 
+            provision_cfo(connection)
         _usersTableEnsured = True
 
 
@@ -4853,11 +4855,12 @@ def deletePlanningProject(projectId: int) -> bool:
         return True
 
 
-def createUser(user: dict[str, object]) -> dict[str, object]:
+def createUser(user: dict[str, object], *, actor) -> dict[str, object]:
     if engine is None:
         raise RuntimeError("DATABASE_URL is not set")
 
     with engine.begin() as connection:
+        authorize_user_change(connection, actor, new_roles=user["roles"])
         row = connection.execute(
             text(
                 """
@@ -4892,7 +4895,7 @@ def createUser(user: dict[str, object]) -> dict[str, object]:
     return dict(row)
 
 
-def updateUser(userId: int, user: dict[str, object]) -> dict[str, object] | None:
+def updateUser(userId: int, user: dict[str, object], *, actor) -> dict[str, object] | None:
     if engine is None:
         raise RuntimeError("DATABASE_URL is not set")
 
@@ -4918,6 +4921,10 @@ def updateUser(userId: int, user: dict[str, object]) -> dict[str, object] | None
         parameters["password_hash"] = user.get("password_hash")
 
     with engine.begin() as connection:
+        previous = authorize_user_change(connection, actor, userId, user["roles"])
+        if previous and (user.get("password_hash") or previous["login"] != user["login"]
+                         or previous["roles"] != user["roles"]):
+            updateFields.extend(["reset_password_token_hash = NULL", "reset_password_expires_at = NULL"])
         row = connection.execute(
             text(
                 f"""
@@ -4942,7 +4949,8 @@ def updateUser(userId: int, user: dict[str, object]) -> dict[str, object] | None
     return dict(row) if row else None
 
 
-def updateUserPassword(userId: int, passwordHash: str, mustChangePassword: bool) -> dict[str, object] | None:
+def updateUserPassword(userId: int, passwordHash: str, mustChangePassword: bool, *,
+                       expected: dict, reset_token_hash: str | None = None) -> dict[str, object] | None:
     if engine is None:
         raise RuntimeError("DATABASE_URL is not set")
 
@@ -4958,6 +4966,9 @@ def updateUserPassword(userId: int, passwordHash: str, mustChangePassword: bool)
                     reset_password_expires_at = NULL,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = :user_id
+                  AND login = :expected_login AND roles = :expected_roles
+                  AND password_hash = :expected_password
+                  AND (:from_session OR reset_password_token_hash = :reset_token_hash)
                 RETURNING
                     id,
                     login,
@@ -4973,6 +4984,11 @@ def updateUserPassword(userId: int, passwordHash: str, mustChangePassword: bool)
                 "user_id": userId,
                 "password_hash": passwordHash,
                 "must_change_password": mustChangePassword,
+                "expected_login": expected["login"],
+                "expected_roles": expected.get("stored_roles", expected["roles"]),
+                "expected_password": expected["password_hash"],
+                "from_session": reset_token_hash is None,
+                "reset_token_hash": reset_token_hash,
             },
         ).mappings().first()
 
@@ -5114,11 +5130,12 @@ def updateUserDashboardSettings(login: str, dashboardSettings: Mapping[str, obje
     return dict(row) if row else None
 
 
-def deleteUser(userId: int) -> bool:
+def deleteUser(userId: int, *, actor) -> bool:
     if engine is None:
         raise RuntimeError("DATABASE_URL is not set")
 
     with engine.begin() as connection:
+        authorize_user_change(connection, actor, userId)
         result = connection.execute(
             text(
                 """

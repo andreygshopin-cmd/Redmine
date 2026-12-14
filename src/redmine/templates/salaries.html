@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Зарплаты сотрудников · СМС</title>
+  <link rel="stylesheet" href="/static/year-model.css?v=16">
+  <link rel="stylesheet" href="/static/salaries.css?v=1">
+  <script src="/static/salaries.js?v=1" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="button" id="back" href="/year-model?year={{year}}">← Модель года</a>
+    <div class="page-heading"><h1>Зарплаты сотрудников</h1></div>
+    <span class="private">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/>
+      </svg>Только CFO
+    </span>
+  </header>
+  <main>
+    <section class="panel">
+      <h2>Загрузка за период</h2>
+      <p>Пока доступен предварительный просмотр. Сервер обрабатывает файл в памяти. Файл и суммы не сохраняются в базе и не меняют план.</p>
+      <form id="upload" autocomplete="off">
+        <label class="field">Год<input id="year" type="number" value="{{year}}" min="2000" max="2100" required></label>
+        <label class="field">Месяц<select id="month">
+          <option value="">Весь год</option>
+          <option>Январь</option><option>Февраль</option><option>Март</option><option>Апрель</option>
+          <option>Май</option><option>Июнь</option><option>Июль</option><option>Август</option>
+          <option>Сентябрь</option><option>Октябрь</option><option>Ноябрь</option><option>Декабрь</option>
+        </select></label>
+        <label class="field file">Файл Excel · .xlsx до 5 МБ<input type="file" id="file" accept=".xlsx" required></label>
+        <button class="button primary" id="show" type="submit" disabled>Предпросмотр</button>
+        <button class="button" id="clear" type="button" disabled>Очистить</button>
+      </form>
+      <div role="status" id="message"></div>
+    </section>
+    <section class="panel" id="preview">
+      <div class="title"><h2 id="caption">Данные файла</h2><span id="sheet"></span></div>
+      <p>Показываем первые 200 строк и 60 столбцов первого видимого листа. Период служит подписью к файлу. Формулы не пересчитываются.</p>
+      <div id="empty">Выберите файл и нажмите «Предпросмотр».</div>
+      <div class="grid" tabindex="0" role="region" aria-label="Данные Excel" hidden><table></table></div>
+    </section>
+  </main>
+</body>
+</html>
