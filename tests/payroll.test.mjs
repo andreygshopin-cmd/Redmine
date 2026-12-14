@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {calculate, prepareImport, workingHours, decimal, SOURCE} from "../src/redmine/static/payroll-model.js";
+import {calculate, chooseTransfers, prepareImport, workingHours, decimal, SOURCE, SUPPLEMENTS} from "../src/redmine/static/payroll-model.js";
+import {displayRubles} from "../src/redmine/static/payroll-tables.js";
 import {newKeyFile, readKeyFile, protect, reveal} from "../src/redmine/static/payroll-crypto.js";
 import {overviewReport, staffReport, overheadField} from "../src/redmine/static/payroll-report.js";
 
@@ -24,15 +25,79 @@ test("annual costs include adjacent years once, overhead is separate and signed"
   assert.equal(values("combined")[14],-2297.5);
   for (const expanded of [true,false]) {
     const staff = staffReport(model.people,2027,1,expanded);
-    assert.equal(staff.columns.length,expanded ? 177 : 34);
-    assert.equal(staff.totals.at(-1),values("cost")[14]);
+    assert.equal(staff.columns.length,expanded ? 222 : 34);
+    const annual = staff.columns.findIndex(c=>c.key==="annual");
+    const next = staff.columns.findIndex(c=>c.key==="next");
+    assert.equal(staff.totals[annual],values("cost")[14]);
     assert.equal(staff.totals[6],20);
-    assert.equal(staff.totals.at(-2),-10);
-    assert.equal(staff.totals[10],-220);
+    assert.equal(staff.totals[next],-10);
+    assert.equal(staff.totals[staff.columns.findIndex(c=>c.key==="cost")],-220);
     const filtered = staffReport(model.people,2027,1,expanded,"a");
     assert.equal(filtered.rows.length,1);
-    assert.equal(filtered.totals.at(-1),-1475);
-    assert.equal(filtered.totals.at(-2),null);
+    assert.equal(filtered.totals[annual],-1475);
+    assert.equal(filtered.totals[next],null);
+  }
+});
+
+test("display rounds rubles only after addition and suppresses negative zero", () => {
+  assert.equal(displayRubles(-1.5),"-2");
+  assert.equal(displayRubles(-0.49),"0");
+  assert.equal(displayRubles(null),"");
+  const slots = {1:{rows:[{name:"A",extraYtd:1.45},{name:"B",extraYtd:1.45}]}};
+  const sum = overviewReport(calculate(2027,slots),2027).rows.find(r=>r.key==="extraCost").values[1];
+  assert.equal(sum,2.9);
+  assert.equal(displayRubles(sum),"3");
+});
+
+for (const {key,paid,actual} of SUPPLEMENTS) {
+  test(key + ": transfers count once per category, separate people and months, no forecast", () => {
+    const questions = [];
+    const months = prepareImport(2027,{},1,[
+      {name:"A",[paid]:-80,[actual]:-60},
+      {name:"B",[paid]:-90,[actual]:-95},
+      {name:"C",[paid]:0,[actual]:0},
+      {name:"D",[paid]:null,[actual]:null},
+      {name:"E",[paid]:40,[actual]:35},
+    ],(kind,count,component) => {questions.push([kind,count,component.key]);return true;});
+    assert.deepEqual(questions,[["previous",2,key],["next",1,key]]);
+    const result = calculate(2027,months);
+    const values = overviewReport(result,2027).rows.find(r=>r.key===key).values;
+    assert.equal(values[0],15);
+    assert.equal(values[1],-130);
+    assert.equal(values[13],-5);
+    assert.equal(values[14],-120);
+    assert.equal(result.people[3].months[1][key],null);
+    assert.ok(values.slice(2,13).every(v=>v===null));
+    const march = prepareImport(2027,months,3,[{name:"A",[paid]:-170,[actual]:-160}],kind => kind === "next");
+    const a = calculate(2027,march).people[0];
+    assert.equal(a.supplements[key].previous,20);
+    assert.equal(a.supplements[key].next,-10);
+    assert.equal(a.months[1][key],-80);
+    assert.equal(a.months[3][key],-90);
+    assert.equal(a.months[1][key]+a.months[3][key]+20-10,-160);
+  });
+}
+
+test("legacy data can be reviewed without changing earlier salary choices or copying supplements", () => {
+  const original = {1:{rows:[{name:"A",actual:-100,paid:-120,monthly:-50,extra:-10,extraYtd:-9.75,
+    bonus:-12,bonusYtd:-14,premium:4,premiumYtd:7}],takePrevious:true,takeNext:false,overhead:-5}};
+  const reviewed = chooseTransfers(2027,original,1,(_,n,c)=>c.key!=="premiumCost");
+  assert.equal(original[1].transfers,undefined);
+  assert.equal(reviewed[1].takePrevious,true);
+  const model = calculate(2027,reviewed);
+  const amount = key => overviewReport(model,2027).rows.find(r=>r.key===key).values;
+  assert.equal(amount("cost")[0],20);
+  assert.equal(amount("extraCost")[0],0.25);
+  assert.equal(amount("bonusCost")[13],-2);
+  assert.equal(amount("premiumCost")[13],null);
+  assert.equal(amount("premiumCost")[1],7);
+  assert.equal(amount("combined")[1],-120-10-12+7-5);
+  assert.equal(amount("combined")[2],-50);
+  assert.equal(amount("combined")[14],-100-550-9.75-14+7-5);
+  const staff = staffReport(model.people,2027,1,true);
+  for (const {key} of SUPPLEMENTS) {
+    const col = staff.columns.findIndex(c=>c.key==="annual" && c.component===key);
+    assert.equal(staff.totals[col],amount(key)[14]);
   }
 });
 

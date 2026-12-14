@@ -113,13 +113,13 @@ function staffSheet(report, costCols) {
   for (const [r,values] of rows.entries()) {
     const n = r+3;
     data.push(line(n,values.map((value,i) => {
-      const {key,month} = columns[i];
-      if (key === "annual") return cell(i,n,value,4,`SUM(${costCols.map(c=>c+n).join(",")})`);
+      const {key,month,component} = columns[i];
+      if (key === "annual") return cell(i,n,value,4,`SUM(${costCols[component].map(c=>c+n).join(",")})`);
       if (key === "hourly") {
         const monthly = column(columns.findIndex(c=>c.month===month && c.key==="monthly"));
         return cell(i,n,value,3,`${monthly}${n}/'Сводка'!${column(month+1)}$3`);
       }
-      const style = key === "cost" ? 4 : key === "rate" ? 8 : typeof value === "number" ? 3 : 0;
+      const style = costCols[key] ? 4 : key === "rate" ? 8 : typeof value === "number" ? 3 : 0;
       return cell(i,n,value,style);
     })));
   }
@@ -141,8 +141,8 @@ function summarySheet(report, year, costCols, totalRow) {
       if (key === "source") return cell(i,n,value,0);
       let formula = "";
       if (last) formula = `SUM(B${n}:O${n})`;
-      else if (key === "combined") formula = `SUM(${col}5:${col}6)`;
-      else if (key === "cost") formula = `'Сотрудники'!${costCols[j]}${totalRow}`;
+      else if (key === "combined") formula = `SUM(${col}5:${col}${n-1})`;
+      else if (costCols[key]) formula = `'Сотрудники'!${costCols[key][j]}${totalRow}`;
       const style = key === "combined" ? 5 : last ? 4 : key === "overhead" ? 7 : key === "hours" ? 8 : 3;
       return cell(i,n,value,style,formula);
     });
@@ -153,7 +153,13 @@ function summarySheet(report, year, costCols, totalRow) {
 
 export function payrollWorkbook(model,year,selected) {
   const staff = staffReport(model.people,year,selected,true);
-  const costCols = staff.columns.flatMap(({key},i)=>["previous","cost","next"].includes(key) ? [column(i)] : []);
+  const costCols = {};
+  staff.columns.forEach(({key,component},i) => {
+    if (key === "previous") costCols[component] = [];
+    if (costCols[component] && (key === "previous" || key === "next" || key === component)) {
+      costCols[component].push(column(i));
+    }
+  });
   const relationships = items => `<Relationships xmlns="${pkg}">${items.map(([type,target],i) =>
     `<Relationship Id="rId${i+1}" Type="${rel}/${type}" Target="${target}"/>`).join("")}</Relationships>`;
   return archive({

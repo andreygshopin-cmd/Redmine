@@ -1,4 +1,4 @@
-import {MONTHS, calculate, decimal, prepareImport} from "./payroll-model.js";
+import {MONTHS, SOURCE, SUPPLEMENTS, calculate, chooseTransfers, decimal, prepareImport} from "./payroll-model.js";
 import {newKeyFile, readKeyFile, protect, reveal} from "./payroll-crypto.js";
 import {readWorkbook} from "./payroll-xlsx.js";
 import {overview, employees, jumpTo, installGrid} from "./payroll-tables.js";
@@ -31,6 +31,7 @@ function controls() {
   for (const id of ["year","create","upload","month","hours","file","key"]) $(id).disabled = busy;
   for (const input of $("overview").querySelectorAll("input")) input.disabled = busy;
   $("export").disabled = busy || !master || !(saved || dirty);
+  $("transfers").disabled = busy;
 }
 
 function clearPrivate() {
@@ -84,6 +85,12 @@ function render(focus = false) {
   $("month").value = month;
   $("hours").value = String(p.hours).replace(".", ",");
   $("jump").textContent = "К месяцу · " + MONTHS[month-1];
+  const canTransfer = SUPPLEMENTS.some(({key}) => {
+    const {previous,next} = p.eligible[key];
+    return previous || next;
+  });
+  $("transfers").hidden = !canTransfer;
+  $("transfers").textContent = slots[month]?.transfers ? "Изменить переносы выплат" : "Проверить переносы выплат";
   overview(model, year, month);
   employees(model.people, year, month);
   if (focus) jumpTo(month);
@@ -162,11 +169,22 @@ function chooseMonth(value) {
   render(true);
 }
 
-function askTransfer(kind, count) {
+function askTransfer(kind, count, component) {
   const previous = kind === "previous";
   const label = previous ? "за предыдущий год (" + (year - 1) + ")" : "на следующий год (" + (year + 1) + ")";
-  const formula = previous ? "Факт − выплаты" : "Факт − затраты за предыдущий год − выплаты";
-  return confirm(`${MONTHS[month-1]} ${year}. Заполнить затраты ${label}?\n\nПодходящих строк: ${count}.\n${formula} с начала года.\n\n«ОК» — заполнить для этих строк. «Отмена» — пропустить перенос.`);
+  const title = key => "«" + SOURCE.find(([field])=>field === key)[1] + "»";
+  const formula = title(component.actual) + (previous ? " − " : " − перенос за предыдущий год − ") + title(component.paid);
+  return confirm(`${MONTHS[month-1]} ${year} · ${component.label}\nЗаполнить затраты ${label}?\n\nПодходящих строк: ${count}.\n${formula}\n\n«ОК» — заполнить для этих строк. «Отмена» — пропустить перенос.`);
+}
+
+function reviewTransfers() {
+  if (!master || busy || !slots[month]?.rows || !commitSettings()) return;
+  const updated = chooseTransfers(year,slots,month,askTransfer);
+  if (Date.now() - lastAction >= TIMEOUT) return lock();
+  slots = updated;
+  dirty = true;
+  render();
+  message("Переносы дежурств, бонусов и премий пересчитаны. Проверьте суммы и нажмите «Сохранить».");
 }
 
 function generateKey() {
@@ -365,6 +383,7 @@ $("jump").onclick = () => jumpTo(month);
 $("last").onclick = () => jumpTo(13);
 $("save").onclick = () => persist();
 $("export").onclick = downloadExcel;
+$("transfers").onclick = reviewTransfers;
 $("remove").onclick = () => persist(true);
 $("cancel").onclick = cancel;
 

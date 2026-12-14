@@ -1,4 +1,4 @@
-import {MONTHS, INFO, METRICS, normalize} from "./payroll-model.js";
+import {MONTHS, INFO, METRICS, SUPPLEMENTS, normalize} from "./payroll-model.js";
 
 function total(values) {
   let sum = null;
@@ -18,17 +18,25 @@ export function overviewReport({people, periods}, year) {
     const p = periods[i+1];
     return p.imported ? "Excel" : p.count ? "Прогноз" : null;
   }), null];
-  const combined = costs.map((value,i) => total([value, overhead[i]]));
   function line(key, label, values) {
     return {key, label, values:[...values, key === "source" ? null : total(values)]};
   }
+  const expenses = [
+    line("cost", "Зарплаты, ₽", costs),
+    line("overhead", "Накладные, ₽", overhead),
+    ...SUPPLEMENTS.map(({key,label}) => line(key, label, [
+      total(people.map(person => person.supplements[key].previous)),
+      ...MONTHS.map((_,i) => periods[i+1][key]),
+      total(people.map(person => person.supplements[key].next)),
+    ])),
+  ];
+  const combined = costs.map((_,i) => total(expenses.map(row => row.values[i])));
   return {
     titles:[year - 1, ...MONTHS, year + 1, "Итого по году"],
     rows:[
       line("hours", "Рабочие часы", hours),
       line("source", "Источник", source),
-      line("cost", "Зарплаты, ₽", costs),
-      line("overhead", "Накладные, ₽", overhead),
+      ...expenses,
       line("combined", "Всего затрат, ₽", combined),
     ],
   };
@@ -44,26 +52,36 @@ export function overheadField(index) {
 
 export function staffReport(people, year, selected, expanded, search = "") {
   const query = normalize(search);
+  const monthly = expanded ? METRICS.flatMap(field => {
+    const item = SUPPLEMENTS.find(s => s.actual === field[0]);
+    return item ? [field,[item.key,item.label + " за месяц"]] : [field];
+  }) : METRICS;
+  const periodFields = (key,label) => [
+    [key,label],
+    ...(expanded ? SUPPLEMENTS.map(item => [key,item.label,item.key]) : []),
+  ];
   const groups = [
     {title:"Информация о сотруднике", fields:INFO},
-    {title:year-1, fields:[["previous","Затраты за предыдущий год"]]},
+    {title:year-1, fields:periodFields("previous","Затраты за предыдущий год")},
     ...MONTHS.map((title,i) => ({
-      title, month:i+1, fields:expanded || selected === i+1 ? METRICS : [METRICS[3]],
+      title, month:i+1, fields:expanded || selected === i+1 ? monthly : [METRICS[3]],
     })),
-    {title:year+1, fields:[["next","Затраты на следующий год"]]},
-    {title:"Итого по году", fields:[["annual","Затраты на зарплату"]]},
+    {title:year+1, fields:periodFields("next","Затраты на следующий год")},
+    {title:"Итого по году", fields:periodFields("annual","Затраты на зарплату")},
   ];
   const columns = groups.flatMap(({fields,month}) =>
-    fields.map(([key,label],i) => ({key,label,month,boundary:i===0})));
+    fields.map(([key,label,component],i) => ({
+      key,label,month,component:component ?? (month ? key : "cost"),boundary:i===0,
+    })));
   const rows = [];
   for (const person of people) {
     const info = person.months[selected]?.name ? person.months[selected] : person.info;
     if (query && ![info.name, info.redmine, info.center, info.role, info.position].some(x => normalize(x).includes(query))) continue;
-    const annual = total([person.previous, ...person.months.map(p => p?.cost), person.next]);
-    rows.push(columns.map(({key,month}) => {
+    rows.push(columns.map(({key,month,component}) => {
       if (month) return person.months[month]?.[key];
-      if (key === "annual") return annual;
-      if (key === "previous" || key === "next") return person[key];
+      const state = component === "cost" ? person : person.supplements[component];
+      if (key === "annual") return total([state.previous,...person.months.map(p=>p?.[component]),state.next]);
+      if (key === "previous" || key === "next") return state[key];
       return info[key];
     }));
   }

@@ -1,10 +1,12 @@
-import {TEXT_FIELDS, normalize} from "./payroll-model.js";
+import {SUPPLEMENTS, TEXT_FIELDS, normalize} from "./payroll-model.js";
 import {overviewReport, staffReport} from "./payroll-report.js";
 
 const $ = id => document.getElementById(id);
-const numbers = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:2});
+const numbers = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:0});
 const rate = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:4});
-const display = x => x == null ? "" : numbers.format(Math.abs(x) < 0.005 ? 0 : x);
+export const displayRubles = x => x == null ? "" : numbers.format(Math.abs(x) < 0.5 ? 0 : x);
+const compactRubles = value => displayRubles(value).replaceAll("\u00a0","\u202f");
+const calculated = new Set(["cost","hourly","previous","next",...SUPPLEMENTS.map(item=>item.key)]);
 
 function cell(row, tag, value, css = "") {
   const node = document.createElement(tag);
@@ -30,7 +32,12 @@ export function overview(model, year, selected) {
     cell(header, "th", "Период");
     titles.forEach((title,i) => {
       const th = cell(header, "th", "");
-      if (i > 0 && i < 13) monthButton(th,i,selected,title);
+      if (i > 0 && i < 13) {
+        monthButton(th,i,selected,title);
+        const button = th.firstElementChild;
+        button.setAttribute("aria-label",title);
+        button.dataset.short = title.slice(0,3);
+      }
       else th.textContent = title;
     });
     const body = table.createTBody();
@@ -40,6 +47,7 @@ export function overview(model, year, selected) {
       cell(row,"th",label);
       titles.forEach((title,i) => {
         const td = cell(row,"td","");
+        td.dataset.periodLabel = title;
         if (key === "overhead" && i < 14) {
           const field = document.createElement("input");
           field.size = 7;
@@ -64,15 +72,19 @@ export function overview(model, year, selected) {
       td.classList.toggle("current", i === selected);
       const field = td.firstElementChild;
       if (field) {
-        td.style.minWidth = Math.max(8, display(value).length + 2) + "ch";
         if (document.activeElement !== field && !field.hasAttribute("aria-invalid")) {
-          field.value = display(value);
-          field.title = display(value);
+          field.value = compactRubles(value);
+          field.title = displayRubles(value);
         }
       } else if (key === "source") {
         td.textContent = value || "—";
         td.classList.toggle("actual",value === "Excel");
-      } else td.textContent = display(value) || "—";
+      } else {
+        const label = key === "hours" && value != null ? rate.format(value) : compactRubles(value);
+        const pending = i > 0 && i < 13 && !model.periods[i].imported && SUPPLEMENTS.some(s=>s.key===key);
+        td.textContent = pending ? "" : label || "—";
+        td.title = label;
+      }
     });
   });
 }
@@ -106,7 +118,7 @@ export function employees(people, year, selected) {
     if (key === "name") return "pinned text";
     return [
       TEXT_FIELDS.has(key) ? "text" : "",
-      key === "annual" ? "annual" : ["cost","hourly","previous","next"].includes(key) ? "calc" : month === selected ? "active" : "",
+      key === "annual" ? "annual" : calculated.has(key) ? "calc" : month === selected ? "active" : "",
       boundary ? "boundary" : "",
     ].join(" ").trim();
   }
@@ -114,7 +126,7 @@ export function employees(people, year, selected) {
   function fill(row, values) {
     values.forEach((value,i) => {
       const key = columns[i].key;
-      const text = TEXT_FIELDS.has(key) ? value : key === "rate" && value != null ? rate.format(value) : display(value);
+      const text = TEXT_FIELDS.has(key) ? value : key === "rate" && value != null ? rate.format(value) : displayRubles(value);
       cell(row, i === 0 ? "th" : "td", text, styles[i]);
     });
   }
