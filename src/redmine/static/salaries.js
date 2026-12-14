@@ -1,7 +1,9 @@
 import {MONTHS, calculate, decimal, prepareImport} from "./payroll-model.js";
 import {newKeyFile, readKeyFile, protect, reveal} from "./payroll-crypto.js";
 import {readWorkbook} from "./payroll-xlsx.js";
-import {overview, employees, jumpTo} from "./payroll-tables.js";
+import {overview, employees, jumpTo, installGrid} from "./payroll-tables.js";
+import {overheadField} from "./payroll-report.js";
+import {payrollWorkbook} from "./payroll-export.js";
 
 const $ = id => document.getElementById(id);
 const year = Number($("year").defaultValue);
@@ -26,7 +28,9 @@ function controls() {
   $("remove").disabled = busy || !(saved || dirty);
   $("create").hidden = $("keyHint").hidden = !snapshot || !!snapshot.keyId;
   $("openKey").disabled = busy || !snapshot;
-  for (const id of ["year","create","upload","month","hours","overhead","file","key"]) $(id).disabled = busy;
+  for (const id of ["year","create","upload","month","hours","file","key"]) $(id).disabled = busy;
+  for (const input of $("overview").querySelectorAll("input")) input.disabled = busy;
+  $("export").disabled = busy || !master || !(saved || dirty);
 }
 
 function clearPrivate() {
@@ -36,7 +40,7 @@ function clearPrivate() {
   dirty = editing = busy = false;
   $("workspace").hidden = true;
   $("gate").hidden = false;
-  for (const id of ["key","file","overhead","hours","search"]) $(id).value = "";
+  for (const id of ["key","file","hours","search"]) $(id).value = "";
   for (const id of ["employees","overview","count"]) $(id).replaceChildren();
   message("");
   controls();
@@ -79,30 +83,73 @@ function render(focus = false) {
   const p = model.periods[month];
   $("month").value = month;
   $("hours").value = String(p.hours).replace(".", ",");
-  $("overhead").value = String(p.overhead ?? "").replace(".", ",");
   $("jump").textContent = "К месяцу · " + MONTHS[month-1];
-  overview(model.periods, month);
+  overview(model, year, month);
   employees(model.people, year, month);
   if (focus) jumpTo(month);
   controls();
 }
 
 function commitSettings() {
+  const invalid = $("overview").querySelector("[aria-invalid=true]");
+  if (invalid) {
+    message("Исправьте выделенные накладные. Введите сумму в рублях или оставьте поле пустым.", true);
+    invalid.focus();
+    return false;
+  }
   if (!editing) return true;
-  const hours = decimal($("hours").value), overhead = decimal($("overhead").value);
+  const hours = decimal($("hours").value);
   if (!Number.isFinite(hours) || hours <= 0 || hours > 744) {
     message("Укажите положительное число рабочих часов до 744.", true);
     return false;
   }
-  if (Number.isNaN(overhead)) {
-    message("Введите сумму накладных в рублях или оставьте поле пустым.", true);
-    return false;
-  }
-  slots[month] = {...slots[month], hours, overhead};
+  slots[month] = {...slots[month], hours};
   editing = false;
   message("Изменения видны в таблице. Нажмите «Сохранить», чтобы записать их за год.");
   render();
   return true;
+}
+
+function editOverhead(input) {
+  if (busy || !master || !input.matches("input[data-period]")) return;
+  const amount = decimal(input.value);
+  dirty = true;
+  controls();
+  if (Number.isNaN(amount)) {
+    input.setAttribute("aria-invalid","true");
+    message("Введите сумму накладных в рублях или оставьте поле пустым.", true);
+    return;
+  }
+  input.removeAttribute("aria-invalid");
+  const [period,field] = overheadField(Number(input.dataset.period));
+  slots[period] = {...slots[period], [field]:amount};
+  model.periods[period][field] = amount;
+  overview(model,year,month);
+  message("Накладные пересчитаны. Нажмите «Сохранить», чтобы записать изменения.");
+}
+
+async function downloadExcel() {
+  if (busy || !master || !commitSettings()) return;
+  if (!confirm(`Выгрузить сводку и всех сотрудников за ${year} год с текущими правками?\n\nФайл Excel содержит зарплаты без шифрования. Сохраните его в защищённом месте.`)) return;
+  const ticket = generation;
+  busy = true;
+  controls();
+  try {
+    const current = await request("/api/salaries/access");
+    if (ticket !== generation || !master) return;
+    if (current.owner !== snapshot.owner || Date.now() - lastAction >= TIMEOUT) return lock();
+    const link = document.createElement("a");
+    link.download = `Зарплаты-${year}.xlsx`;
+    link.href = URL.createObjectURL(payrollWorkbook(model,year,month));
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+    message("Выгрузка подготовлена в браузере. Файл Excel не зашифрован.");
+  } catch {
+    if (ticket === generation) message("Не удалось выгрузить Excel. Проверьте подключение и доступ.", true);
+  } finally {
+    busy = false;
+    controls();
+  }
 }
 
 function chooseMonth(value) {
@@ -186,7 +233,7 @@ async function loadExcel() {
     dirty = true;
     $("search").value = "";
     render(true);
-    $("grid").scrollTop = 0;
+    if ($("grid").getBoundingClientRect().top < 0) $("grid").scrollIntoView();
     message(`${MONTHS[month-1]} ${year} · строк из Excel — ${rows.length}. Проверьте расчёт и нажмите «Сохранить».`);
   } catch (error) {
     if (ticket === generation) message(error.message || "Не удалось прочитать файл.", true);
@@ -216,6 +263,7 @@ async function persist(remove = false) {
     if (remove) {
       slots = {};
       $("search").value = "";
+      $("overview").replaceChildren();
     }
     dirty = editing = false;
     render();
@@ -238,6 +286,7 @@ async function cancel() {
     const original = await reveal(snapshot, master);
     if (ticket !== generation) return;
     slots = original;
+    $("overview").replaceChildren();
     dirty = editing = false;
     render();
     message("Изменения отменены.");
@@ -255,7 +304,8 @@ async function init() {
     return;
   }
   MONTHS.forEach((name, i) => $("month").add(new Option(name, i + 1)));
-  $("last").textContent = "К " + (year + 1);
+  installGrid();
+  $("last").textContent = "К итогу за год";
   $("year").value = year;
   try {
     snapshot = await request(endpoint);
@@ -289,10 +339,20 @@ for (const id of ["overview", "employees"]) $(id).onclick = event => {
   const button = event.target.closest("button[data-month]");
   if (button) chooseMonth(Number(button.dataset.month));
 };
-for (const id of ["hours","overhead"]) {
-  $(id).oninput = () => { editing = dirty = true; controls(); };
-  $(id).onchange = commitSettings;
-}
+$("hours").oninput = () => { editing = dirty = true; controls(); };
+$("hours").onchange = commitSettings;
+$("overview").oninput = event => editOverhead(event.target);
+$("overview").addEventListener("focusin", event => {
+  const input = event.target;
+  if (!model) return;
+  input.scrollIntoView({block:"nearest",inline:"nearest"});
+  if (!input.matches("input[data-period]") || input.hasAttribute("aria-invalid")) return;
+  const [period,field] = overheadField(Number(input.dataset.period));
+  input.value = String(model.periods[period][field] ?? "").replace(".",",");
+  input.select();
+});
+$("overview").addEventListener("focusout", () => { if (model) overview(model,year,month); });
+$("overview").onkeydown = event => { if (event.key === "Enter" && event.target.matches("input")) event.target.blur(); };
 $("search").oninput = () => { if (model) employees(model.people, year, month); };
 $("expand").onchange = () => {
   if (model) {
@@ -304,6 +364,7 @@ $("first").onclick = () => jumpTo(0);
 $("jump").onclick = () => jumpTo(month);
 $("last").onclick = () => jumpTo(13);
 $("save").onclick = () => persist();
+$("export").onclick = downloadExcel;
 $("remove").onclick = () => persist(true);
 $("cancel").onclick = cancel;
 

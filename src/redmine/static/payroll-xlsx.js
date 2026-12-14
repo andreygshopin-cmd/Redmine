@@ -11,6 +11,12 @@ const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
   return n;
 });
 
+export function crc32(data) {
+  let checksum = -1;
+  for (const byte of data) checksum = (checksum >>> 8) ^ crcTable[(checksum ^ byte) & 255];
+  return (checksum ^ -1) >>> 0;
+}
+
 function unpack(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
   const u16 = at => view.getUint16(at, true);
@@ -55,9 +61,7 @@ function unpack(bytes) {
       }
       if (offset !== size) throw Error();
     } else if (method !== 0 || data.length !== size) throw Error();
-    let checksum = -1;
-    for (const byte of data) checksum = (checksum >>> 8) ^ crcTable[(checksum ^ byte) & 255];
-    if (((checksum ^ -1) >>> 0) !== crc) throw Error();
+    if (crc32(data) !== crc) throw Error();
     const xml = text.decode(data);
     if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw Error();
     const doc = new DOMParser().parseFromString(xml, "application/xml");

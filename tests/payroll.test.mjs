@@ -2,6 +2,39 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {calculate, prepareImport, workingHours, decimal, SOURCE} from "../src/redmine/static/payroll-model.js";
 import {newKeyFile, readKeyFile, protect, reveal} from "../src/redmine/static/payroll-crypto.js";
+import {overviewReport, staffReport, overheadField} from "../src/redmine/static/payroll-report.js";
+
+test("annual costs include adjacent years once, overhead is separate and signed", () => {
+  const slots = prepareImport(2027, {}, 1, [row("A",-125,-100,-120),row("B",-65,-110,-100)],()=>true);
+  for (const [i,value] of [[0,25],[1,-10],[2,0],[12,-5.5],[13,-7]]) {
+    const [month,field] = overheadField(i);
+    slots[month] = {...slots[month],[field]:value};
+  }
+  const model = calculate(2027,slots);
+  const report = overviewReport(model,2027);
+  const values = key => report.rows.find(r => r.key === key).values;
+  assert.deepEqual(report.titles.slice(-3),["Декабрь",2028,"Итого по году"]);
+  assert.equal(report.titles[0],2026);
+  assert.equal(values("cost")[0],20);
+  assert.equal(values("cost")[13],-10);
+  assert.equal(values("cost")[14],-2300);
+  assert.equal(values("overhead")[14],2.5);
+  assert.equal(values("overhead")[2],0);
+  assert.equal(values("overhead")[3],null);
+  assert.equal(values("combined")[14],-2297.5);
+  for (const expanded of [true,false]) {
+    const staff = staffReport(model.people,2027,1,expanded);
+    assert.equal(staff.columns.length,expanded ? 177 : 34);
+    assert.equal(staff.totals.at(-1),values("cost")[14]);
+    assert.equal(staff.totals[6],20);
+    assert.equal(staff.totals.at(-2),-10);
+    assert.equal(staff.totals[10],-220);
+    const filtered = staffReport(model.people,2027,1,expanded,"a");
+    assert.equal(filtered.rows.length,1);
+    assert.equal(filtered.totals.at(-1),-1475);
+    assert.equal(filtered.totals.at(-2),null);
+  }
+});
 
 function row(name, monthly, actual, paid) {
   return { name, monthly, actual, paid, bonus: 999 };

@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Зарплаты сотрудников · СМС</title>
   <link rel="stylesheet" href="/static/year-model.css?v=16">
-  <link rel="stylesheet" href="/static/salaries.css?v=2">
-  <script type="module" src="/static/salaries.js?v=2"></script>
+  <link rel="stylesheet" href="/static/salaries.css?v=3">
+  <script type="module" src="/static/salaries.js?v=3"></script>
 </head>
 <body>
   <header class="topbar">
@@ -40,12 +40,12 @@
       <section class="panel" id="settings">
         <div class="line controls">
           <label class="field">Месяц<select id="month" data-month="{{month}}" autocomplete="off"></select></label>
-          <label class="field">Накладные, ₽<input id="overhead" inputmode="decimal" placeholder="Не заданы" autocomplete="off"></label>
           <label class="field">Рабочие часы<input id="hours" inputmode="decimal" autocomplete="off"></label>
           <button class="button" id="upload">Загрузить Excel</button>
           <input type="file" id="file" accept=".xlsx" hidden autocomplete="off">
           <button class="button primary" id="save" disabled>Сохранить</button>
           <button class="button" id="cancel" disabled>Отменить изменения</button>
+          <button class="button" id="export" disabled>Выгрузить в Excel</button>
           <button class="button danger" id="remove" disabled>Удалить данные</button>
         </div>
         <div class="scroll overview" tabindex="0" role="region" aria-label="Итоги по месяцам">
@@ -60,7 +60,8 @@
             <li>В выбранном месяце из факта вычитаются затраты предыдущего года, все предшествующие месяцы и затраты следующего года.</li>
             <li>До следующей загрузки прогноз равен месячной зарплате. При изменении раннего месяца последующие фактические месяцы пересчитываются по своим данным и принятым решениям о переносах.</li>
             <li>Стоимость часа равна месячным затратам из файла, делённым на рабочие часы. Стандартно по 8 часов с понедельника по пятницу. Праздники, переносы и сокращённые дни можно учесть вручную.</li>
-            <li>Накладные вводятся отдельно за каждый месяц и в зарплаты не включаются. Все суммы в рублях. Изменения попадут в хранилище после нажатия «Сохранить».</li>
+            <li>Накладные редактируются под зарплатами. «Итого по году» складывает 12 месяцев и оба переноса с их знаками. «Всего затрат» складывает зарплаты и накладные. Все суммы в рублях. Изменения попадут в хранилище после нажатия «Сохранить».</li>
+            <li>Итоги под сотрудниками учитывают поиск. Сводка и выгрузка в Excel охватывают всех сотрудников за год и включают текущие правки. Файл Excel сохраняется без шифрования.</li>
           </ul>
         </details>
       </section>
@@ -76,8 +77,11 @@
           <label class="inline"><input type="checkbox" id="expand" autocomplete="off">Все показатели за год</label>
         </div>
         <div id="empty">Выберите месяц и нажмите «Загрузить Excel».</div>
-        <div class="scroll grid" id="grid" tabindex="0" role="region" aria-label="Зарплаты сотрудников по месяцам" hidden>
-          <table id="employees"></table>
+        <div id="gridWrap" hidden>
+          <div class="scroll grid" id="grid" tabindex="0" role="region" aria-label="Зарплаты сотрудников по месяцам">
+            <table id="employees"></table>
+          </div>
+          <div id="rail" tabindex="0" role="region" aria-label="Прокрутка столбцов"><div></div></div>
         </div>
       </section>
     </div>

@@ -51,6 +51,8 @@ export function calculate(year, slots, through = 12) {
     const hours = slot.hours ?? workingHours(year, m);
     const period = { hours, overhead: slot.overhead ?? null, imported: !!slot.rows,
       previousCount: 0, nextCount: 0, cost: null, count: 0 };
+    if (m === 1) period.previousOverhead = slot.previousOverhead ?? null;
+    if (m === 12) period.nextOverhead = slot.nextOverhead ?? null;
     periods[m] = period;
     if (slot.rows) {
       // The next full roster supersedes forecasts. Earlier months remain intact.

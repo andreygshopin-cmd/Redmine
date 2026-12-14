@@ -1,0 +1,178 @@
+import {overviewReport, staffReport} from "./payroll-report.js";
+import {crc32} from "./payroll-xlsx.js";
+
+const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+const main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const pkg = "http://schemas.openxmlformats.org/package/2006/relationships";
+const mime = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+
+// A small ZIP with stored entries keeps all processing local, without loading
+// external scripts or sending employee information to an export endpoint.
+function archive(files) {
+  const encoder = new TextEncoder();
+  const content = [], directory = [];
+  let offset = 0, directorySize = 0;
+  for (const [path,source] of Object.entries(files)) {
+    const name = encoder.encode(path), bytes = encoder.encode(xml + source);
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0,0x04034b50,true);
+    local.setUint16(4,20,true);
+    local.setUint16(12,33,true); // DOS date, 1980-01-01
+    local.setUint32(14,crc32(bytes),true);
+    local.setUint32(18,bytes.length,true);
+    local.setUint32(22,bytes.length,true);
+    local.setUint16(26,name.length,true);
+    const entry = new DataView(new ArrayBuffer(46));
+    entry.setUint32(0,0x02014b50,true);
+    entry.setUint16(4,20,true);
+    new Uint8Array(entry.buffer,6,26).set(new Uint8Array(local.buffer,4,26));
+    entry.setUint32(42,offset,true);
+    content.push(local.buffer,name,bytes);
+    directory.push(entry.buffer,name);
+    offset += local.byteLength + name.length + bytes.length;
+    directorySize += entry.byteLength + name.length;
+  }
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0,0x06054b50,true);
+  end.setUint16(8,Object.keys(files).length,true);
+  end.setUint16(10,Object.keys(files).length,true);
+  end.setUint32(12,directorySize,true);
+  end.setUint32(16,offset,true);
+  return new Blob([...content,...directory,end.buffer], {type:mime + ".sheet"});
+}
+
+function escape(value) {
+  return String(value).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g,"")
+    .replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
+}
+
+function column(index) {
+  let name = "";
+  for (let n=index+1; n>0; n=Math.floor((n-1)/26)) name = String.fromCharCode(65+(n-1)%26) + name;
+  return name;
+}
+
+// Only program-defined formulas are written as formulas. All imported strings,
+// including names beginning with '=', are literal inline strings.
+function cell(i,row,value,style=0,formula="") {
+  const start = `<c r="${column(i)}${row}" s="${style}"`;
+  if (value == null || value === "") return start + "/>";
+  if (typeof value !== "number") {
+    return start + ` t="inlineStr"><is><t xml:space="preserve">${escape(value)}</t></is></c>`;
+  }
+  if (!Number.isFinite(value)) throw Error("Invalid numeric value");
+  return start + ">" + (formula ? `<f>${escape(formula)}</f>` : "") + `<v>${value}</v></c>`;
+}
+
+const line = (n,cells,height=21) => `<row r="${n}" ht="${height}" customHeight="1">${cells.join("")}</row>`;
+function sheet(widths,rows,merges,frozen,filter="") {
+  const cols = widths.map((w,i) => `<col min="${i+1}" max="${i+1}" width="${w}" customWidth="1"/>`);
+  return `<worksheet xmlns="${main}">
+    <sheetViews><sheetView workbookViewId="0" showGridLines="0">
+      <pane xSplit="1" ySplit="${frozen}" topLeftCell="B${frozen+1}" activePane="bottomRight" state="frozen"/>
+    </sheetView></sheetViews><cols>${cols.join("")}</cols>
+    <sheetData>${rows.join("")}</sheetData>
+    ${filter ? `<autoFilter ref="${filter}"/>` : ""}
+    <mergeCells count="${merges.length}">${merges.map(ref=>`<mergeCell ref="${ref}"/>`).join("")}</mergeCells>
+  </worksheet>`;
+}
+
+function styles() {
+  const fonts = ["16324A","FFFFFF","17436A"].map((rgb,i) =>
+    `<font>${i ? "<b/>" : ""}<sz val="11"/><color rgb="FF${rgb}"/><name val="Calibri"/></font>`);
+  const fills = ["17436A","E5EFF7","E4F4F1","17625D","FFF3D9"].map(rgb =>
+    `<fill><patternFill patternType="solid"><fgColor rgb="FF${rgb}"/><bgColor indexed="64"/></patternFill></fill>`);
+  function xf(fontId,fillId,number=0,align="left",wrap=0) {
+    return `<xf numFmtId="${number}" fontId="${fontId}" fillId="${fillId}" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="${align}" vertical="center" wrapText="${wrap}"/></xf>`;
+  }
+  const formats = [xf(0,0),xf(1,2,0,"center"),xf(2,3,0,"center",1),xf(0,0,164,"right"),
+    xf(2,4,164,"right"),xf(1,5,164,"right"),xf(2,3),xf(0,6,164,"right"),xf(0,0,0,"right"),xf(1,5)];
+  return `<styleSheet xmlns="${main}">
+    <numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.00;-#,##0.00;0.00"/></numFmts>
+    <fonts count="3">${fonts.join("")}</fonts>
+    <fills count="7"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${fills.join("")}</fills>
+    <borders count="2"><border/><border><bottom style="thin"><color rgb="FFD5E4EB"/></bottom></border></borders>
+    <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+    <cellXfs count="${formats.length}">${formats.join("")}</cellXfs>
+    <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+  </styleSheet>`;
+}
+
+function staffSheet(report, costCols) {
+  const {groups,columns,rows,totals} = report;
+  const titles = [], merges = [];
+  let index = 0;
+  for (const group of groups) {
+    titles.push(cell(index,1,String(group.title),1));
+    if (group.fields.length > 1) merges.push(`${column(index)}1:${column(index+group.fields.length-1)}1`);
+    index += group.fields.length;
+  }
+  const widths = {name:37,redmine:34,position:38,center:30,role:30,rate:12,office:14,annual:23};
+  const data = [line(1,titles,26),line(2,columns.map(({label},i)=>cell(i,2,label,2)),65)];
+  for (const [r,values] of rows.entries()) {
+    const n = r+3;
+    data.push(line(n,values.map((value,i) => {
+      const {key,month} = columns[i];
+      if (key === "annual") return cell(i,n,value,4,`SUM(${costCols.map(c=>c+n).join(",")})`);
+      if (key === "hourly") {
+        const monthly = column(columns.findIndex(c=>c.month===month && c.key==="monthly"));
+        return cell(i,n,value,3,`${monthly}${n}/'Сводка'!${column(month+1)}$3`);
+      }
+      const style = key === "cost" ? 4 : key === "rate" ? 8 : typeof value === "number" ? 3 : 0;
+      return cell(i,n,value,style);
+    })));
+  }
+  data.push(line(rows.length+3,totals.map((v,i)=> cell(i,rows.length+3,v,i ? 5 : 9,
+    `SUM(${column(i)}3:${column(i)}${rows.length+2})`)),25));
+  return sheet(columns.map(({key})=>widths[key] ?? 19),data,merges,2,
+    rows.length ? `A2:${column(columns.length-1)}${rows.length+2}` : "");
+}
+
+function summarySheet(report, year, costCols, totalRow) {
+  const lines = [
+    line(1,[cell(0,1,`Зарплаты и накладные · ${year} год · ₽`,1)],28),
+    line(2,["Период",...report.titles].map((title,i)=>cell(i,2,String(title),2)),25),
+  ];
+  for (const [index,{key,label,values}] of report.rows.entries()) {
+    const n = index+3;
+    const cells = values.map((value,j) => {
+      const i = j+1, last = i === values.length, col = column(i);
+      if (key === "source") return cell(i,n,value,0);
+      let formula = "";
+      if (last) formula = `SUM(B${n}:O${n})`;
+      else if (key === "combined") formula = `SUM(${col}5:${col}6)`;
+      else if (key === "cost") formula = `'Сотрудники'!${costCols[j]}${totalRow}`;
+      const style = key === "combined" ? 5 : last ? 4 : key === "overhead" ? 7 : key === "hours" ? 8 : 3;
+      return cell(i,n,value,style,formula);
+    });
+    lines.push(line(n,[cell(0,n,label,key === "combined" ? 9 : 6),...cells],23));
+  }
+  return sheet([25,...Array(14).fill(18),22],lines,["A1:P1"],2);
+}
+
+export function payrollWorkbook(model,year,selected) {
+  const staff = staffReport(model.people,year,selected,true);
+  const costCols = staff.columns.flatMap(({key},i)=>["previous","cost","next"].includes(key) ? [column(i)] : []);
+  const relationships = items => `<Relationships xmlns="${pkg}">${items.map(([type,target],i) =>
+    `<Relationship Id="rId${i+1}" Type="${rel}/${type}" Target="${target}"/>`).join("")}</Relationships>`;
+  return archive({
+    "[Content_Types].xml":`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+      <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+      <Default Extension="xml" ContentType="application/xml"/>
+      <Override PartName="/xl/workbook.xml" ContentType="${mime}.sheet.main+xml"/>
+      <Override PartName="/xl/styles.xml" ContentType="${mime}.styles+xml"/>
+      <Override PartName="/xl/worksheets/sheet1.xml" ContentType="${mime}.worksheet+xml"/>
+      <Override PartName="/xl/worksheets/sheet2.xml" ContentType="${mime}.worksheet+xml"/>
+    </Types>`,
+    "_rels/.rels":relationships([["officeDocument","xl/workbook.xml"]]),
+    "xl/workbook.xml":`<workbook xmlns="${main}" xmlns:r="${rel}"><sheets>
+      <sheet name="Сводка" sheetId="1" r:id="rId1"/>
+      <sheet name="Сотрудники" sheetId="2" r:id="rId2"/>
+    </sheets><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`,
+    "xl/_rels/workbook.xml.rels":relationships([["worksheet","worksheets/sheet1.xml"],["worksheet","worksheets/sheet2.xml"],["styles","styles.xml"]]),
+    "xl/styles.xml":styles(),
+    "xl/worksheets/sheet1.xml":summarySheet(overviewReport(model,year),year,costCols,staff.rows.length+3),
+    "xl/worksheets/sheet2.xml":staffSheet(staff,costCols),
+  });
+}
