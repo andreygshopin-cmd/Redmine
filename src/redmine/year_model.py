@@ -21,6 +21,7 @@ DEFAULT_CONFIDENCE = ["low", "medium", "high", "fact"]
 KINDS = {"direction", "team", "topic", "decision"}
 TEMPLATE = Path(__file__).with_name("templates") / "year_model.html"
 MONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"]
+YEAR_COST_KEYS = ("previous_year_cost", "next_year_cost")
 
 
 def money(value):
@@ -45,6 +46,17 @@ def team_costs(item):
     return costs
 
 
+def team_period_costs(item):
+    """Signed adjustments belong to this plan, outside the 12-month schedule."""
+    previous, following = (money(item.get(key, 0)) for key in YEAR_COST_KEYS)
+    return [previous, *team_costs(item), following]
+
+
+def period_fields(values):
+    return {"previous_year_cost": float(values[0]), "monthly_costs": [float(value) for value in values[1:-1]],
+            "next_year_cost": float(values[-1])}
+
+
 def boolean_value(value, label):
     if not isinstance(value, bool):
         raise ValueError(f"{label}: укажите логическое значение")
@@ -60,7 +72,7 @@ def validate_item(kind, year, data, items, old, delete):
         if old.get("team_role"):
             raise ValueError("Обязательную строку направления нельзя удалить")
         if kind == "direction" and any(item.get("direction_id") == old["id"]
-                and (not item.get("team_role") or any(team_costs(item))) for item in items):
+                and (not item.get("team_role") or any(team_period_costs(item))) for item in items):
             raise ValueError("Сначала перенесите или удалите команды, темы и решения направления")
         return {key: value for key, value in {**old, "deleted": True}.items()
                 if key not in {"id", "kind", "year", "revision", "recorded_at", "actor"}}
@@ -104,7 +116,7 @@ def validate_item(kind, year, data, items, old, delete):
                and item["direction_id"] == direction["id"] and item["name"].casefold() == name.casefold() for item in items):
             raise ValueError("Такая обязательная строка уже есть в направлении")
         if role == CALCULATED_ROLE:
-            if any(key in data for key in ("cost_month", "copy_forward", "monthly_cost", "monthly_costs")):
+            if any(key in data for key in ("cost_month", "copy_forward", "monthly_cost", "monthly_costs", *YEAR_COST_KEYS)):
                 raise ValueError("Сумма рассчитывается автоматически из строк «Накладные» и «АЧХ»")
             return clean
         if "cost_month" in data:
@@ -122,6 +134,8 @@ def validate_item(kind, year, data, items, old, delete):
         else:
             costs = team_costs(old or {})
         clean.update(monthly_cost=str(costs[0]), monthly_costs=[str(value) for value in costs])
+        for key in YEAR_COST_KEYS:
+            clean[key] = str(money(data.get(key, (old or {}).get(key, 0))))
     else:
         confidence = data.get("confidence")
         if confidence not in CONFIDENCE:
@@ -163,25 +177,25 @@ def summarize(items, confidence, without_crm=False):
     for direction in directions:
         children = [item for item in items if item.get("direction_id") == direction["id"]]
         teams = []
-        monthly = [zero] * 12
+        periods = [zero] * (len(MONTHS) + len(YEAR_COST_KEYS))
         direction_teams = [item for item in children if item["kind"] == "team"]
         for item in sorted(direction_teams, key=team_sort_key):
             calculated = item.get("team_role") == CALCULATED_ROLE
             if calculated:
-                sources = [team_costs(team) for team in direction_teams
+                sources = [team_period_costs(team) for team in direction_teams
                            if team.get("team_role") in {"company_overhead", "company_achh"}]
-                values = [-sum((costs[month] for costs in sources), zero) for month in range(12)]
+                values = [-sum((costs[i] for costs in sources), zero) for i in range(len(periods))]
             else:
-                values = team_costs(item)
-            monthly = [a + b for a, b in zip(monthly, values)]
-            teams.append({**item, "calculated": calculated, "monthly_costs": [float(value) for value in values],
+                values = team_period_costs(item)
+            periods = [a + b for a, b in zip(periods, values)]
+            teams.append({**item, "calculated": calculated, **period_fields(values),
                           "annual_cost": float(sum(values, zero))})
         events = sorted([{**item, "has_crm": year_model_crm.has_crm_reference(item)}
                          for item in children if item["kind"] in {"topic", "decision"}
                          and item["confidence"] in confidence], key=lambda item: (item["expected_date"], item["name"]))
         if without_crm:
             events = [event for event in events if not event["has_crm"]]
-        costs = [sum(monthly, zero), zero, zero]
+        costs = [sum(periods, zero), zero, zero]
         revenue = [zero, zero, zero]
         decisions = [zero, zero, zero]
         for event in events:
@@ -196,7 +210,7 @@ def summarize(items, confidence, without_crm=False):
                 decisions[bucket] += amount
             else:
                 revenue[bucket] += amount
-        direction.update(teams=teams, events=events, monthly_costs=monthly,
+        direction.update(teams=teams, events=events, period_costs=periods,
                          summary={"target": [money(direction["target"]), zero, zero],
                                   "costs": costs, "revenue": revenue, "decisions": decisions})
     company = next((direction for direction in directions if direction.get("company")), None)
@@ -206,7 +220,7 @@ def summarize(items, confidence, without_crm=False):
                 continue
             for key in ("target", "costs", "revenue", "decisions"):
                 company["summary"][key] = [a + b for a, b in zip(company["summary"][key], direction["summary"][key])]
-            company["monthly_costs"] = [a + b for a, b in zip(company["monthly_costs"], direction["monthly_costs"])]
+            company["period_costs"] = [a + b for a, b in zip(company["period_costs"], direction["period_costs"])]
     for direction in directions:
         summary = direction["summary"]
         balance = revenue_total = zero
@@ -218,8 +232,8 @@ def summarize(items, confidence, without_crm=False):
             revenue_total += summary["revenue"][index]
             summary["revenue_total"].append(revenue_total)
         direction["summary"] = {key: [float(value) for value in values] for key, values in summary.items()}
-        direction["team_annual_cost"] = float(sum(direction["monthly_costs"], zero))
-        direction["monthly_costs"] = [float(value) for value in direction["monthly_costs"]]
+        periods = direction.pop("period_costs")
+        direction.update(period_fields(periods), team_annual_cost=float(sum(periods, zero)))
     return directions
 
 
@@ -376,7 +390,9 @@ def register_year_model(app, require_user, has_roles, render_html):
         events = book.create_sheet("Темы и решения")
         events.append(["Направление", "Тип", "Название", "Уверенность", "Сумма, млн ₽", "Ожидаемая дата", "CRM", "Примечание", "Обратить внимание", "Включить в выручку"])
         teams = book.create_sheet("Команды")
-        teams.append(["Направление", "Команда", *[f"{month}, млн ₽" for month in MONTHS], "Затраты за год, млн ₽", "Комментарий", "Обратить внимание"])
+        periods = [payload["year"] - 1, *MONTHS, payload["year"] + 1]
+        teams.append(["Направление", "Команда", *[f"{period}, млн ₽" for period in periods],
+                      "Затраты за год, млн ₽", "Комментарий", "Обратить внимание"])
         directions = book.create_sheet("Направления")
         directions.append(["Направление", "Собственная целевая выручка, млн ₽", "Комментарий", "Обратить внимание"])
         for direction in payload["directions"]:
@@ -392,7 +408,7 @@ def register_year_model(app, require_user, has_roles, render_html):
                                CONFIDENCE[item["confidence"]], float(money(item["amount"])), item["expected_date"], item.get("url", ""), item.get("note", ""), "Да" if item.get("attention") else "Нет",
                                ("Да" if item.get("adjust_revenue") else "Нет") if item["kind"] == "decision" else None])
             for item in direction["teams"]:
-                teams.append([direction["name"], item["name"], *item["monthly_costs"],
+                teams.append([direction["name"], item["name"], item["previous_year_cost"], *item["monthly_costs"], item["next_year_cost"],
                               item["annual_cost"], item.get("note", ""), "Да" if item.get("attention") else "Нет"])
         for sheet in book:
             sheet.freeze_panes = "C3" if sheet is summary else "C2"

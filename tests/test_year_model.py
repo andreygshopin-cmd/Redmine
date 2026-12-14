@@ -340,7 +340,7 @@ def test_defaults_empty_filters_and_export(environment):
         if row[1] in {"Цель по выручке", "Затраты"}:
             assert row[3:] == (None, None)
     assert next(row[2:] for row in summary_rows if row[:2] == ("Компания", "Выручка (нар. итог)")) == (12.34, 12.34, 12.34)
-    assert [row[14] for row in list(book["Команды"].values)[1:] if str(row[1]).startswith("Team ")] == [-24, -36, -12]
+    assert [row[16] for row in list(book["Команды"].values)[1:] if str(row[1]).startswith("Team ")] == [-24, -36, -12]
 
 
 @pytest.mark.parametrize("kind,amount", [("topic", "12,3456"), ("decision", "-2,75")])
@@ -420,7 +420,7 @@ def test_team_month_edits_totals_history_and_metadata(environment):
     team = next(item for item in snapshot(client)["items"] if item["kind"] == "team" and item["name"] == "Team 0")
     # Simulate an original stored version that only has the flat monthly amount.
     legacy = {key: value for key, value in team.items() if key not in {
-        "id", "kind", "year", "revision", "recorded_at", "actor", "monthly_costs",
+        "id", "kind", "year", "revision", "recorded_at", "actor", "monthly_costs", "previous_year_cost", "next_year_cost",
     }}
     with engine.begin() as conn:
         conn.execute(update(store.versions).where(store.versions.c.entity_id == team["id"]).values(
@@ -457,8 +457,7 @@ def test_team_month_edits_totals_history_and_metadata(environment):
     assert history[1]["monthly_costs"] == history[0]["monthly_costs"]
     book = load_workbook(BytesIO(client.get("/api/year-model/export?year=2027").content))
     row = next(row for row in book["Команды"].values if row[1] == "Renamed team")
-    assert row[2:14] == tuple(expected)
-    assert row[14] == -18.75
+    assert row[2:17] == (0, *expected, 0, -18.75)
 
 
 @pytest.mark.parametrize("month,copy_forward,expected", [
@@ -574,7 +573,7 @@ def test_direction_and_team_comment_attention_history_and_export(environment, en
     assert before["attention"] is False
     book = load_workbook(BytesIO(client.get("/api/year-model/export?year=2027").content))
     sheet = book["Команды" if entity == "team" else "Направления"]
-    name_index, note_index = (1, 15) if entity == "team" else (0, 2)
+    name_index, note_index = (1, 17) if entity == "team" else (0, 2)
     row = next(row for row in sheet if row[name_index].value == item["name"])
     assert row[note_index].value == comment
     assert row[note_index].data_type == "s"

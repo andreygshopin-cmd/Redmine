@@ -13,14 +13,65 @@ TRANSFER_NAMES = {"Сотрудники с других направлений",
 COMPANY_NAMES = TRANSFER_NAMES | {"Накладные", "АЧХ", "Распределяем по другим направлениям"}
 
 
-def edit_cost(client, direction_id, name, amount, month=1, copy_forward=True):
+def edit_team(client, direction_id, name, **changes):
     item = next(item for item in snapshot(client)["items"]
                 if item.get("direction_id") == direction_id and item["name"] == name)
     return client.put(f'/api/year-model/items/{item["id"]}', json={
-        "year": 2027, "kind": "team", "revision": item["revision"], "data": {
-            "name": name, "direction_id": direction_id, "monthly_cost": amount,
-            "cost_month": month, "copy_forward": copy_forward,
-        }})
+        "year": 2027, "kind": "team", "revision": item["revision"],
+        "data": {"name": name, "direction_id": direction_id, **changes}})
+
+
+def edit_cost(client, direction_id, name, amount, month=1, copy_forward=True):
+    return edit_team(client, direction_id, name, monthly_cost=amount, cost_month=month, copy_forward=copy_forward)
+
+
+def test_adjacent_years_are_signed_independent_and_versioned(environment):
+    client, _, engine = environment
+    with engine.begin() as conn:
+        conn.execute(update(store.versions).values(recorded_at=datetime(2026, 1, 1, tzinfo=UTC)))
+    alpha = snapshot(client)["directions"][0]
+    team = alpha["teams"][0]
+    assert edit_team(client, alpha["id"], team["name"], previous_year_cost="-5,125").status_code == 200
+    assert edit_team(client, alpha["id"], team["name"], next_year_cost="+3,125").status_code == 200
+    current, beta, company = snapshot(client)["directions"]
+    row = current["teams"][0]
+    assert (row["previous_year_cost"], row["next_year_cost"]) == (-5.125, 3.125)
+    assert row["monthly_costs"] == [-2] * 12
+    assert row["annual_cost"] == -26
+    assert current["team_annual_cost"] == -62
+    assert current["summary"]["costs"] == [-62, 0, 0]
+    assert beta["previous_year_cost"] == beta["next_year_cost"] == 0
+    assert (company["previous_year_cost"], company["next_year_cost"]) == (-5.125, 3.125)
+    assert company["monthly_costs"] == [-6] * 12
+    assert company["team_annual_cost"] == -74
+    assert company["summary"]["costs"] == [-82, 0, 0]
+    assert company["summary"]["balance"] == [-49.66, -34.66, -27.66]
+    assert snapshot(client, as_of="2026-01-02")["directions"][0] == alpha
+    assert edit_cost(client, alpha["id"], team["name"], "-4", month=11).status_code == 200
+    assert edit_team(client, alpha["id"], team["name"], note="Updated").status_code == 200
+    history = client.get(f'/api/year-model/items/{team["id"]}/history').json()["versions"]
+    assert [v["next_year_cost"] for v in history[:4]] == ["3.125", "3.125", "3.125", "0"]
+    book = load_workbook(BytesIO(client.get("/api/year-model/export?year=2027").content))
+    headers, exported = list(book["Команды"].values)[:2]
+    assert headers[2:4] == ("2026, млн ₽", "Январь, млн ₽")
+    assert headers[14:17] == ("Декабрь, млн ₽", "2028, млн ₽", "Затраты за год, млн ₽")
+    assert exported[2:18] == (-5.125, *([-2] * 10), -4, -4, 3.125, -30, "Updated")
+    assert snapshot(client, year=2028)["directions"] == []
+
+
+def test_adjacent_years_distribution_and_validation(environment):
+    client, _, _ = environment
+    company = snapshot(client)["directions"][-1]
+    for key in ("previous_year_cost", "next_year_cost"):
+        assert edit_team(client, company["id"], "Накладные", **{key: "NaN"}).status_code == 422
+    assert edit_team(client, company["id"], "Накладные", previous_year_cost="-1,3", next_year_cost="0,6").status_code == 200
+    assert edit_team(client, company["id"], "АЧХ", previous_year_cost="-0,1", next_year_cost="-0,2").status_code == 200
+    current = snapshot(client)["directions"][-1]
+    calculated = next(team for team in current["teams"] if team["calculated"])
+    assert (calculated["previous_year_cost"], calculated["next_year_cost"]) == (1.4, -0.4)
+    assert calculated["annual_cost"] == 1
+    assert current["previous_year_cost"] == current["next_year_cost"] == 0
+    assert current["summary"] == company["summary"]
 
 
 def test_existing_and_new_directions_have_exact_required_rows(environment):
@@ -90,12 +141,13 @@ def test_distribution_recalculates_each_month_with_opposite_sign_and_exports(env
     assert next(team for team in filtered["teams"] if team["calculated"])["monthly_costs"] == distributed["monthly_costs"]
     book = load_workbook(BytesIO(client.get("/api/year-model/export?year=2027").content))
     exported = next(row for row in book["Команды"].values if row[1] == "Распределяем по другим направлениям")
-    assert list(exported[2:14]) == distributed["monthly_costs"]
-    assert exported[14] == distributed["annual_cost"]
+    assert list(exported[3:15]) == distributed["monthly_costs"]
+    assert exported[16] == distributed["annual_cost"]
 
 
 @pytest.mark.parametrize("change", [
     {"monthly_cost": "1"}, {"monthly_costs": ["1"] * 12}, {"cost_month": 2},
+    {"previous_year_cost": "1"}, {"next_year_cost": "-1"},
     {"team_role": "staff_given"}, {"name": "Renamed"},
 ])
 def test_distribution_cannot_be_overridden_through_api(environment, change):
@@ -132,6 +184,9 @@ def test_empty_direction_can_be_removed_with_default_rows_but_nonempty_cannot(en
     assert edit_cost(client, direction_id, "Сотрудники с других направлений", "-1").status_code == 200
     assert client.request("DELETE", f"/api/year-model/items/{direction_id}", json=payload).status_code == 422
     assert edit_cost(client, direction_id, "Сотрудники с других направлений", "0").status_code == 200
+    assert edit_team(client, direction_id, "Отдали другим направлениям", next_year_cost="1").status_code == 200
+    assert client.request("DELETE", f"/api/year-model/items/{direction_id}", json=payload).status_code == 422
+    assert edit_team(client, direction_id, "Отдали другим направлениям", next_year_cost="0").status_code == 200
     assert client.request("DELETE", f"/api/year-model/items/{direction_id}", json=payload).status_code == 200
     assert all(item["id"] != direction_id and item.get("direction_id") != direction_id for item in snapshot(client)["items"])
     store._ready_engine = None

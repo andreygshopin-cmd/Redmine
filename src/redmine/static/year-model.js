@@ -13,6 +13,13 @@
   const kinds = {direction:"Направление",team:"Команда",topic:"Тема",decision:"Решение"};
   const months = ["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"];
   const shortMonths = ["янв","фев","мар","апр","май","июн","июл","авг","сен","окт","ноя","дек"];
+  const costPeriods = [
+    {key:"previous_year_cost",offset:-1},
+    ...months.map((label,index)=>({month:index+1,label})),
+    {key:"next_year_cost",offset:1},
+  ];
+  const periodLabel = period => period.month ? `${period.label} ${model.year}` : `${model.year + period.offset} год`;
+  const periodCost = (team,period) => period.month ? teamCosts(team)[period.month-1] : team[period.key] ?? 0;
   let model = null, editing = null, controller = null, currentQuery = "", busy = false;
   let collapsedDirections = new Set(), preferencesReady = false, savedYear = null;
   let preferenceQueue = Promise.resolve(), preferenceRequest = 0;
@@ -141,7 +148,7 @@
   }
   function eventLayout(events, year) {
     const rows = [], placements = [];
-    const width = $("monthHeaders").getBoundingClientRect().width || 720;
+    const width = $("monthHeaders").getBoundingClientRect().width * months.length / costPeriods.length || 720;
     const span = Math.min(.5, Math.max(2/12, 170/width));
     for (const event of events) {
       const [,month,day] = event.expected_date.split("-").map(Number);
@@ -155,15 +162,32 @@
     }
     return {placements,height:Math.max(228,rows.length*92+20)};
   }
+  function periodHeader(period) {
+    if (!period.month) {
+      const title = period.offset < 0 ? "Затраты, проведённые в прошлом году" : "Затраты следующего года, проведённые в этом году";
+      return `<div class="month adjacent-year" title="${title}">${model.year + period.offset}</div>`;
+    }
+    const index = period.month - 1;
+    const short = shortMonths[index];
+    return `<div class="month ${index % 3 === 0 ? 'quarter' : ''}" title="${period.label}"><span class="month-full">${period.label}</span><span class="month-short">${short[0].toUpperCase()+short.slice(1)}</span></div>`;
+  }
+  function teamRow(team) {
+    const cells = costPeriods.map((period,index) => {
+      const value = fmt(periodCost(team,period));
+      const label = `${esc(team.name)}, ${periodLabel(period)}`;
+      if (team.company) return `<span class="team-cost company-total" title="Все команды · ${periodLabel(period)} · ${value} млн ₽">${value}</span>`;
+      if (team.calculated) return `<span class="team-cost" aria-label="${label}: ${value} млн ₽, расчет" title="Рассчитывается автоматически: −(Накладные + АЧХ)">${value}</span>`;
+      return `<button type="button" class="team-cost" data-team-cost="${esc(team.id)}" data-period="${index}" aria-label="Затраты: ${label}" title="${label} · ${value} млн ₽">${value}</button>`;
+    });
+    return `<div class="team-costs ${team.calculated ? 'calculated-costs' : ''}">${cells.join("")}</div>`;
+  }
   function lane(direction) {
     const layout = eventLayout(direction.events, model.year);
     const title = direction.company ? "Сводка по всем направлениям" : `${direction.teams.length} команд · ${direction.events.length} событий`;
     const disabled = isHistorical() ? "disabled" : "";
     const teamLabels = direction.teams.map(team => `<button class="team-name ${team.attention ? 'needs-attention' : ''}" data-edit="${esc(team.id)}" title="${esc(team.name)} · ${fmt(team.annual_cost)} млн ₽/год${team.attention ? ' · Обратить внимание' : ''}"><span>${esc(team.name)}</span></button>`).join("");
-    const costs = direction.teams.map(team => `<div class="team-costs ${team.calculated ? 'calculated-costs' : ''}">${team.monthly_costs.map((value,index) => team.calculated
-      ? `<span class="team-cost" aria-label="${esc(team.name)}, ${months[index]} ${model.year}: ${fmt(value)} млн ₽, расчет" title="Рассчитывается автоматически: −(Накладные + АЧХ)">${fmt(value)}</span>`
-      : `<button type="button" class="team-cost" data-team-cost="${esc(team.id)}" data-month="${index+1}" aria-label="Затраты: ${esc(team.name)}, ${months[index]} ${model.year}" title="${esc(team.name)} · ${months[index]} · ${fmt(value)} млн ₽">${fmt(value)}</button>`).join("")}</div>`).join("");
-    const teamTotal = (value,name) => `<div class="team-total-row" title="${esc(name)} · затраты за 12 месяцев, млн ₽"><span>${fmt(value)}</span></div>`;
+    const costs = direction.teams.map(teamRow).join("");
+    const teamTotal = (value,name) => `<div class="team-total-row" title="${esc(name)} · затраты за год с учётом обоих соседних лет, млн ₽"><span>${fmt(value)}</span></div>`;
     const teamTotals = direction.teams.map(team => teamTotal(team.annual_cost,team.name)).join("");
     const monthActions = isHistorical() ? '' : `<div class="month-create-grid">${months.map((month,index) => `<button type="button" data-create-topic="${direction.id}" data-month="${index+1}" aria-label="Создать тему: ${esc(direction.name)}, ${month} ${model.year}" title="Двойной щелчок — создать тему · ${month} ${model.year}"></button>`).join('')}</div>`;
     const cards = layout.placements.map(({event,start,anchor,row,span}) => {
@@ -180,8 +204,8 @@
         <button class="lane-toggle" data-toggle="${direction.id}" aria-expanded="${!collapsed}" aria-controls="timeline-${direction.id}" aria-label="${collapsed ? 'Развернуть' : 'Свернуть'} направление ${esc(direction.name)}"><span aria-hidden="true">${collapsed ? '+' : '−'}</span></button>
         <button class="direction-name ${direction.attention ? 'needs-attention' : ''}" data-edit="${esc(direction.id)}" title="${esc(direction.name)}${direction.attention ? ' · Обратить внимание' : ''}">${esc(direction.name)}</button></div>
         <div class="direction-meta">${title}</div><div class="lane-actions"><button data-add="topic" data-direction="${direction.id}" ${disabled}>+ Тема</button><button data-add="decision" data-direction="${direction.id}" ${disabled}>+ Решение</button><button data-add="team" data-direction="${direction.id}" ${disabled}>+ Команда</button></div></div>
-        ${teamLabels}${direction.company ? '<div class="team-name company-total">Затраты команд / месяц</div>' : ''}</div>
-      <div class="timeline"><div class="lane-detail" id="timeline-${direction.id}" ${collapsed ? 'hidden' : ''}><div class="events">${monthActions}${cards}</div>${costs}${direction.company ? `<div class="team-costs">${direction.monthly_costs.map(value=>`<span class="team-cost company-total">${fmt(value)}</span>`).join('')}</div>` : ''}</div><div class="mini-months" ${collapsed ? '' : 'hidden'}>${miniMonths}</div></div>
+        ${teamLabels}${direction.company ? '<div class="team-name company-total">Затраты всех команд</div>' : ''}</div>
+      <div class="timeline"><div class="lane-detail" id="timeline-${direction.id}" ${collapsed ? 'hidden' : ''}><div class="events">${monthActions}${cards}</div>${costs}${direction.company ? teamRow(direction) : ''}</div><div class="mini-months" ${collapsed ? '' : 'hidden'}>${miniMonths}</div></div>
       <div class="lane-summary"><div class="direction-summary">${summaryTable(direction.summary)}</div>${teamTotals}${direction.company ? teamTotal(direction.team_annual_cost,'Все команды') : ''}</div></section>`;
   }
   function renderLanes() {
@@ -190,6 +214,7 @@
   }
 
   function render() {
+    $("monthHeaders").innerHTML = costPeriods.map(periodHeader).join("");
     $("modelTitle").textContent = `План на ${model.year} год`;
     $("snapshotLabel").textContent = `Состояние на ${model.as_of.split('-').reverse().join('.')}`;
     const company = model.directions.find(direction=>direction.company);
@@ -225,9 +250,9 @@
   function crmNoteLegend() {
     return `<section class="crm-note-help full" aria-label="Форматы примечания CRM"><strong>Привязка темы к CRM</strong><p>Нажмите на формат, чтобы вставить его первой строкой. Затем укажите нужные значения.</p>${crmNoteTemplates.map(([template,description],index)=>`<div><button type="button" class="crm-note-template" data-crm-template="${index}" title="Вставить первой строкой">${esc(template)}</button><small>${esc(description)}</small></div>`).join("")}<p>Строк каждого формата может быть несколько. Все источники объединяются, повторы считаются один раз.</p></section>`;
   }
-  function openEditor(kind, item=null, directionId="", defaults={}, costMonth=null) {
-    if (!model || costMonth !== null && item?.team_role === "overhead_distribution") return;
-    editing = {kind,item,costMonth}; $("editError").textContent=""; $("history").hidden=true; $("history").innerHTML="";
+  function openEditor(kind, item=null, directionId="", defaults={}, costPeriod=null) {
+    if (!model || costPeriod && item?.team_role === "overhead_distribution") return;
+    editing = {kind,item,costPeriod}; $("editError").textContent=""; $("history").hidden=true; $("history").innerHTML="";
     const d = item || defaults, historical = isHistorical();
     $("editorTitle").textContent = `${item ? '' : 'Новое: '}${kinds[kind]}${historical ? ' · просмотр' : ''}`;
     let fields = field("name","Название",d.name,{required:true,full:true,readonly:d.company || Boolean(d.team_role),extra:'maxlength="250"'});
@@ -237,8 +262,8 @@
       const directions = model.directions.filter(dir=>!d.team_role || dir.id === d.direction_id).map(dir=>[dir.id,dir.name]);
       fields += field("direction_id","Направление",d.direction_id || directionId,{required:true,full:true,choices:directions});
       if (kind === "team") {
-        if (d.team_role === "overhead_distribution") fields += '<p class="field-note full">Суммы по месяцам рассчитываются автоматически: −(«Накладные» + «АЧХ»). Все три строки входят в затраты и в сумме дают ноль. Для изменения суммы отредактируйте исходные строки.</p>';
-        else if (item) fields += '<p class="field-note full">Для изменения затрат щелкните сумму в нужном месяце на ленте.</p>';
+        if (d.team_role === "overhead_distribution") fields += '<p class="field-note full">В каждом столбце сумма равна −(«Накладные» + «АЧХ»). Все три строки входят в затраты и в сумме дают ноль. Для изменения суммы отредактируйте исходные строки.</p>';
+        else if (item) fields += '<p class="field-note full">Чтобы изменить затраты, щёлкните сумму в столбце нужного месяца или года.</p>';
         else {
           fields += field("cost_month","Начиная с месяца",1,{choices:months.map((month,index)=>[index+1,month])});
           fields += field("monthly_cost","Затраты, млн ₽","0",{required:true,extra:'inputmode="decimal"',note:"Отрицательная сумма. До выбранного месяца затраты равны нулю."});
@@ -260,16 +285,22 @@
     fields += checkbox("attention","Обратить внимание",d.attention === true);
     fields += field("note",kind === "direction" || kind === "team" ? "Комментарий" : "Примечание",d.note,{textarea:true,full:true});
     if (kind === "topic") fields += crmNoteLegend();
-    if (costMonth !== null) {
-      $("editorTitle").textContent = `Затраты команды · ${months[costMonth-1]}${historical ? ' · просмотр' : ''}`;
-      fields = `<p class="full cost-team-title">${esc(d.name)} · ${model.year}</p>`;
-      fields += field("monthly_cost","Затраты, млн ₽",editAmount(teamCosts(d)[costMonth-1]),{required:true,full:true,extra:'inputmode="decimal"',note:["staff_received","staff_given"].includes(d.team_role) ? "Сумма учитывается со знаком. Положительная сумма уменьшает затраты. Снятая галочка изменит только выбранный месяц." : "Отрицательная сумма. Снятая галочка изменит только выбранный месяц."});
-      fields += checkbox("copy_forward","Скопировать на новые месяцы",true);
-      fields += '<p class="field-note full">При включенной галочке сумма применяется от выбранного месяца до декабря включительно.</p>';
+    if (costPeriod) {
+      $("editorTitle").textContent = `Затраты команды · ${periodLabel(costPeriod)}${historical ? ' · просмотр' : ''}`;
+      fields = `<p class="full cost-team-title">${esc(d.name)} · план на ${model.year} год</p>`;
+      const signed = !costPeriod.month || ["staff_received","staff_given"].includes(d.team_role);
+      const note = signed ? "Отрицательная сумма увеличивает затраты, положительная уменьшает." : "Расход укажите со знаком минус.";
+      fields += field(costPeriod.key || "monthly_cost","Затраты, млн ₽",editAmount(periodCost(d,costPeriod)),{required:true,full:true,extra:'inputmode="decimal"',note});
+      if (costPeriod.month) {
+        fields += checkbox("copy_forward","Скопировать на новые месяцы",true);
+        fields += '<p class="field-note full">С галочкой сумма применяется до декабря включительно. Без неё меняется только выбранный месяц.</p>';
+      } else {
+        fields += `<p class="field-note full">Сумма учитывается один раз в плане на ${model.year} год. Значения по месяцам и планы других лет не изменятся.</p>`;
+      }
     }
     if (item) fields += `<p class="version-note">Версия ${item.revision} · ${timestamp(item.recorded_at)} (Самара)<br>${esc(item.actor)}</p>`;
     $("editFields").innerHTML=fields;
-    $("deleteItem").hidden=!item || d.company || historical || Boolean(d.team_role) || costMonth !== null;
+    $("deleteItem").hidden=!item || d.company || historical || Boolean(d.team_role) || Boolean(costPeriod);
     $("historyButton").hidden=!item;
     $("saveItem").hidden=historical;
     $("editFields").querySelectorAll("input,select,textarea,[data-crm-template]").forEach(el=>el.disabled=historical);
@@ -279,14 +310,15 @@
   }
   async function save(deleted=false) {
     if (busy || !editing) return;
-    const {kind,item,costMonth} = editing;
+    const {kind,item,costPeriod} = editing;
     if (deleted && !confirm(`Удалить «${item.name}»? Предыдущие версии сохранятся в исторических срезах.`)) return;
     busy=true;$("saveItem").disabled=true;$("deleteItem").disabled=true;$("editError").textContent="";
     const data = Object.fromEntries(new FormData($("editForm")));
-    if (costMonth === null) data.attention=$("editForm").elements.attention.checked;
+    if (!costPeriod) data.attention=$("editForm").elements.attention.checked;
     if (kind === "decision") data.adjust_revenue=$("editForm").elements.adjust_revenue.checked;
-    if (kind === "team" && (!item || costMonth !== null)) data.copy_forward=$("editForm").elements.copy_forward.checked;
-    if (costMonth !== null) Object.assign(data,{name:item.name,direction_id:item.direction_id,note:item.note,cost_month:costMonth});
+    if ($("editForm").elements.copy_forward) data.copy_forward=$("editForm").elements.copy_forward.checked;
+    if (costPeriod) Object.assign(data,{name:item.name,direction_id:item.direction_id});
+    if (costPeriod?.month) data.cost_month=costPeriod.month;
     try {
       await api(`/api/year-model/items${item ? '/'+encodeURIComponent(item.id) : ''}`,{
         method:deleted ? "DELETE" : item ? "PUT" : "POST",headers:{"Content-Type":"application/json"},
@@ -301,12 +333,14 @@
     const entityId=editing.item.id;
     $("history").hidden=false;$("history").textContent="Загружаем историю…";
     const labels={name:"Название",direction_id:"Направление",target:"Цель",monthly_cost:"Затраты / месяц",monthly_costs:"Затраты по месяцам",amount:"Стоимость",confidence:"Уверенность",expected_date:"Ожидаемая дата",date_precision:"Точность даты",adjust_revenue:"Включить в выручку",attention:"Обратить внимание",url:"CRM",note:editing.kind === "direction" || editing.kind === "team" ? "Комментарий" : "Примечание",deleted:"Удалено"};
+    labels.previous_year_cost = `Затраты · ${model.year-1}`;
+    labels.next_year_cost = `Затраты · ${model.year+1}`;
     try {
       const data=await (await api(`/api/year-model/items/${encodeURIComponent(entityId)}/history?as_of=${model.as_of}`)).json();
       if (editing?.item?.id !== entityId) return;
       $("history").innerHTML=`<h3>История изменений · время Самары</h3>${data.versions.map(version=>`<article><time>${timestamp(version.recorded_at)}</time> · версия ${version.revision}<br>${esc(version.actor)}<dl>${Object.entries(labels).filter(([key])=>version[key]!==undefined && version[key]!=="" && !(key==="monthly_cost" && version.monthly_costs)).map(([key,label])=>{
         let value=version[key];
-        if (["target","monthly_cost","amount"].includes(key)) value=fmt(value)+" млн ₽";
+        if (["target","monthly_cost","previous_year_cost","next_year_cost","amount"].includes(key)) value=fmt(value)+" млн ₽";
         if (key==="confidence") value=confidences[value];
         if (key==="direction_id") value=model.items.find(item=>item.id===value)?.name || "Направление недоступно в этом срезе";
         if (key==="date_precision") value=value==="month" ? "Месяц" : "Точный день";
@@ -336,7 +370,7 @@
     const cost=event.target.closest("[data-team-cost]");
     if (cost) {
       const team=model.items.find(item=>item.id===cost.dataset.teamCost);
-      if (team) openEditor("team",team,"",{},Number(cost.dataset.month));
+      if (team) openEditor("team",team,"",{},costPeriods[Number(cost.dataset.period)]);
     }
   });
   function createTopicInMonth(event) {
@@ -407,7 +441,6 @@
     } catch(error){$("status").className="error";$("status").textContent=error.message;}
     finally{$("export").disabled=false;}
   });
-  $("monthHeaders").innerHTML = months.map((month,index)=>`<div class="month ${index % 3 === 0 ? 'quarter' : ''}" title="${month}"><span class="month-full">${month}</span><span class="month-short">${shortMonths[index][0].toUpperCase()+shortMonths[index].slice(1)}</span></div>`).join("");
   let lastTimelineWidth = 0, resizeFrame = null;
   new ResizeObserver(entries => {
     const width = entries[0].contentRect.width;
