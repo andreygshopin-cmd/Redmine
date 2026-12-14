@@ -95,6 +95,9 @@ def test_admin_without_cfo_cannot_assign_or_take_over(accounts):
     admin = browser(2)
     guide = admin.get("/admin/users").text
     assert "Какие формы доступны каждой роли" in guide
+    assert "сравнение срезов</td><td>—</td><td>Да</td><td>Да</td><td>Да</td>" in guide
+    assert "<tr><td>Загрузка и просмотр зарплат сотрудников</td><td>—</td><td>—</td><td>—</td><td>Да</td></tr>" in guide
+    assert ".role-guide .salary" not in guide
     assert 'value="CFO" class="role-checkbox" disabled' in guide
     assert "const canManageCfo = false" in guide
     assert admin.post("/api/admin/users", json={
@@ -122,12 +125,14 @@ def test_grant_revoke_and_session_binding(accounts):
     cfo = browser(4)
     assert cfo.get("/salaries").status_code == 200
     assert cfo.get("/year-model").status_code == 200
-    assert cfo.get("/Bitrix").status_code == 403
+    assert cfo.get("/Bitrix").status_code == 200
     assert cfo.get("/admin/users").status_code == 403
     assert change(cfo, 3, ["CFO"]).status_code == 403
     assert change(owner, 4, ["User"]).status_code == 200
     assert post_file(cfo).status_code == 401
-    assert browser(4).get("/salaries").status_code == 403
+    regular = browser(4)
+    assert regular.get("/salaries").status_code == 403
+    assert regular.get("/Bitrix").status_code == 403
     before = browser(1)
     assert owner.post("/api/auth/change-password", json={"new_password": "updated-demo"}).status_code == 200
     assert before.get("/api/salaries/access").status_code == 401

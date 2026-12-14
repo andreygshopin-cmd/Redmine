@@ -1288,7 +1288,7 @@ def testReadBitrixPageMasksCredential(monkeypatch) -> None:
     assert "123/secret-webhook-code" not in body
 
 
-def testBitrixPagesRequireFinanceOrAdmin(monkeypatch) -> None:
+def testBitrixPagesDenyRegularUser(monkeypatch) -> None:
     monkeypatch.setattr(app_module.config, "databaseUrl", "postgresql://demo")
     monkeypatch.setattr(
         app_module,
@@ -1304,27 +1304,43 @@ def testBitrixPagesRequireFinanceOrAdmin(monkeypatch) -> None:
     apiResponse = client.get("/api/bitrix/profile")
 
     assert pageResponse.status_code == 403
-    assert "Admin или Finance" in pageResponse.text
+    assert "Admin, Finance или CFO" in pageResponse.text
     assert apiResponse.status_code == 403
-    assert apiResponse.json()["detail"] == "Bitrix access requires Admin or Finance role"
+    assert apiResponse.json()["detail"] == "Bitrix access requires Admin, Finance or CFO role"
+    assert client.get("/api/internal/bitrix/sales-analysis").status_code == 403
+    assert 'href="/Bitrix"' not in app_module._buildIndexQuickLinks({"roles": ["User"]})
 
 
-def testBitrixPagesAllowFinance(monkeypatch) -> None:
+@pytest.mark.parametrize("role", ["Finance", "Admin", "CFO"])
+def testBitrixPagesAllowPrivilegedRoles(monkeypatch, role) -> None:
     monkeypatch.setattr(app_module.config, "databaseUrl", "postgresql://demo")
     monkeypatch.setattr(
         app_module,
         "_getCurrentUser",
         lambda request: {
-            "login": "finance@example.com",
-            "roles": ["Finance"],
+            "login": "tester@example.com",
+            "roles": [role],
             "must_change_password": False,
         },
     )
 
-    response = client.get("/Bitrix")
+    assert 'href="/Bitrix"' in app_module._buildIndexQuickLinks({"roles": [role]})
+    for path in ("/Bitrix", "/Bitrix/leads", "/Bitrix/leads/compare", "/Bitrix/invoices",
+                 "/Bitrix/invoices/summary", "/Bitrix/deal-snapshots/compare"):
+        assert client.get(path).status_code == 200
 
-    assert response.status_code == 200
-    assert "Bitrix" in response.text
+    monkeypatch.setattr(app_module, "requireBitrixConfig", lambda: None)
+    monkeypatch.setattr(app_module, "fetchBitrixProfile", lambda **kwargs: {"ok": True})
+    monkeypatch.setattr(app_module, "buildBitrixDealAttentionReport", lambda **kwargs: {"ok": True})
+    monkeypatch.setattr(app_module, "buildBitrixSalesAnalysisReport", lambda **kwargs: {"ok": True})
+    monkeypatch.setattr(app_module, "getBitrixDealSnapshotItems", lambda **kwargs: {"deals": []})
+    monkeypatch.setattr(app_module, "enrichBitrixDealSnapshotResponsibleNames", lambda data: data)
+    monkeypatch.setattr(app_module, "buildBitrixProductiveStaleDealReport",
+                        lambda **kwargs: {"category": "demo", "as_of_date": "2026-12-14", "deals": []})
+    for path in ("/api/bitrix/profile", "/api/internal/bitrix/deal-attention",
+                 "/api/internal/bitrix/sales-analysis", "/api/internal/bitrix/productive-stale-deals",
+                 "/api/internal/bitrix/productive-stale-deals.csv"):
+        assert client.get(path).status_code == 200
 
 
 def testReadBitrixDealSnapshotComparePageReturnsHtmlPage() -> None:

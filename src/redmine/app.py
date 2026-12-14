@@ -133,6 +133,8 @@ USER_ROLE = "User"
 FINANCE_ROLE = "Finance"
 ADMIN_ROLE = "Admin"
 ALL_ROLES = (USER_ROLE, FINANCE_ROLE, ADMIN_ROLE, CFO_ROLE)
+BITRIX_ROLES = (ADMIN_ROLE, FINANCE_ROLE, CFO_ROLE)
+BITRIX_ACCESS_DENIED = "Bitrix access requires Admin, Finance or CFO role"
 DEFAULT_ADMIN_LOGINS = (
     "andrey.shopin@sms-a.ru",
     "stanislav.shidlovskiy@sms-a.ru",
@@ -339,7 +341,7 @@ def _buildIndexQuickLinks(user: dict[str, object] | None) -> str:
     userLogin = str((user or {}).get("login") or "").strip()
     if _userHasDashboard(userLogin):
         links.append(f'<a class="dashboard-nav-button" href="{escape(_buildDashboardUrl(userLogin))}">Dashboard</a>')
-    if _hasAnyRole(user, (FINANCE_ROLE, ADMIN_ROLE)):
+    if _hasAnyRole(user, BITRIX_ROLES):
         links.append('<a class="bitrix-nav-button" href="/Bitrix">Bitrix</a>')
     if _hasAnyRole(user, (FINANCE_ROLE, ADMIN_ROLE, CFO_ROLE)):
         links.append('<a class="year-model-nav-button" href="/year-model">Модель года</a>')
@@ -361,9 +363,8 @@ def _bitrixProtectedPath(path: str) -> bool:
 
 
 def _bitrixAccessDeniedResponse(path: str) -> Response:
-    detail = "Bitrix access requires Admin or Finance role"
     if str(path or "").startswith("/api/"):
-        return JSONResponse({"detail": detail}, status_code=403)
+        return JSONResponse({"detail": BITRIX_ACCESS_DENIED}, status_code=403)
     return HTMLResponse(
         """<!doctype html>
 <html lang="ru">
@@ -373,7 +374,7 @@ def _bitrixAccessDeniedResponse(path: str) -> Response:
 </head>
 <body>
   <h1>Доступ запрещен</h1>
-  <p>Раздел Bitrix доступен только пользователям с правами Admin или Finance.</p>
+  <p>Раздел Bitrix доступен только пользователям с правами Admin, Finance или CFO.</p>
 </body>
 </html>""",
         status_code=403,
@@ -460,6 +461,11 @@ def _requireAdminUser(request: Request) -> dict[str, object]:
     return user
 
 
+def _requireBitrixAccess(request: Request) -> None:
+    if not _hasAnyRole(_requireAuthenticatedUser(request), BITRIX_ROLES):
+        raise HTTPException(status_code=403, detail=BITRIX_ACCESS_DENIED)
+
+
 def _requireDashboardAccess(request: Request, dashboardLogin: str) -> dict[str, object]:
     if not _userHasDashboard(dashboardLogin):
         raise HTTPException(status_code=404, detail="Dashboard is not configured")
@@ -515,7 +521,7 @@ async def authMiddleware(request: Request, call_next):
             return JSONResponse({"detail": "Password change required", "must_change_password": True}, status_code=403)
         return RedirectResponse(url="/change-password", status_code=303)
 
-    if _bitrixProtectedPath(path) and not _hasAnyRole(user, (ADMIN_ROLE, FINANCE_ROLE)):
+    if _bitrixProtectedPath(path) and not _hasAnyRole(user, BITRIX_ROLES):
         return _bitrixAccessDeniedResponse(path)
 
     return await call_next(request)
@@ -1255,7 +1261,6 @@ def buildAdminUsersPage(users: list[dict[str, object]], *, can_manage_cfo: bool 
     .role-guide td,.role-guide th {{ vertical-align: middle; padding: 6px 12px; }}
     .role-guide :is(td,th):not(:first-child) {{ text-align: center; width: 10%; }}
     .role-guide tr:last-child td {{ border-bottom: 0; }}
-    .role-guide .salary td {{ background: #eef6fa; font-weight: 600; color: #17436a; }}
     .role-guide p,.protected-account {{ color: #486277; font-size: 14px; line-height: 1.5; }}
     .role-guide p {{ margin: 10px 0 0; }}
     .field input {{ box-sizing: border-box; }}
@@ -1278,10 +1283,10 @@ def buildAdminUsersPage(users: list[dict[str, object]], *, can_manage_cfo: bool 
           <tbody>
             <tr><td>Redmine · проекты, планирование, срезы, трудозатраты и отчёты</td><td>Да</td><td>Да</td><td>Да</td><td>Да</td></tr>
             <tr><td>Персональная панель Dashboard, если настроена</td><td>Своя</td><td>Своя</td><td>Все</td><td>Своя</td></tr>
-            <tr><td>Bitrix · сделки, лиды, счета, сводный отчёт и сравнение срезов</td><td>—</td><td>Да</td><td>Да</td><td>—</td></tr>
+            <tr><td>Bitrix · сделки, лиды, счета, сводный отчёт и сравнение срезов</td><td>—</td><td>Да</td><td>Да</td><td>Да</td></tr>
             <tr><td>Модель года и сверка CRM</td><td>—</td><td>Да</td><td>Да</td><td>Да</td></tr>
             <tr><td>Администрирование пользователей и журнал настроек проектов</td><td>—</td><td>—</td><td>Да</td><td>—</td></tr>
-            <tr class="salary"><td>Загрузка и просмотр зарплат сотрудников</td><td>—</td><td>—</td><td>—</td><td>Да</td></tr>
+            <tr><td>Загрузка и просмотр зарплат сотрудников</td><td>—</td><td>—</td><td>—</td><td>Да</td></tr>
           </tbody>
         </table>
       </div>
@@ -23460,9 +23465,7 @@ def getBitrixDealAttentionReport(
     request: Request,
     year: int = Query(default_factory=lambda: date.today().year, ge=2000, le=2100),
 ) -> dict[str, object]:
-    user = _requireAuthenticatedUser(request)
-    if not _hasAnyRole(user, (ADMIN_ROLE, FINANCE_ROLE)):
-        raise HTTPException(status_code=403, detail="Bitrix access requires Admin or Finance role")
+    _requireBitrixAccess(request)
     requireBitrixConfig()
     try:
         return buildBitrixDealAttentionReport(
@@ -23484,9 +23487,7 @@ def getBitrixSalesAnalysisReport(
     request: Request,
     year: int = Query(default_factory=lambda: date.today().year, ge=2000, le=2100),
 ) -> dict[str, object]:
-    user = _requireAuthenticatedUser(request)
-    if not _hasAnyRole(user, (ADMIN_ROLE, FINANCE_ROLE)):
-        raise HTTPException(status_code=403, detail="Bitrix access requires Admin or Finance role")
+    _requireBitrixAccess(request)
     requireBitrixConfig()
     try:
         return buildBitrixSalesAnalysisReport(
@@ -23514,9 +23515,7 @@ def getBitrixProductiveStaleDeals(
     days: int = Query(30, ge=1, le=3650),
     category: str = Query("АСУРЭО", min_length=1, max_length=100),
 ) -> dict[str, object]:
-    user = _requireAuthenticatedUser(request)
-    if not _hasAnyRole(user, (ADMIN_ROLE, FINANCE_ROLE)):
-        raise HTTPException(status_code=403, detail="Bitrix access requires Admin or Finance role")
+    _requireBitrixAccess(request)
     requireBitrixConfig()
     try:
         if not config.databaseUrl:
