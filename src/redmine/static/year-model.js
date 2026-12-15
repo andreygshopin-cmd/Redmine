@@ -21,8 +21,8 @@
   const periodLabel = period => period.month ? `${period.label} ${model.year}` : `${model.year + period.offset} год`;
   const periodCost = (team,period) => period.month ? teamCosts(team)[period.month-1] : team[period.key] ?? 0;
   const costFormulas = {
-    direction_overhead: "С января по декабрь делим накладные и АХЧ пропорционально затратам на зарплату за месяц. В зарплату входят обычные команды и оба перевода сотрудников с их знаками. Суммы соседних лет не распределяются.",
-    overhead_distribution: "Строка компенсирует распределённые накладные и АХЧ. Если за месяц нет зарплатных затрат ни у одного направления, расходы остаются в «Компании». В соседних годах сумма равна −(«Накладные» + «АХЧ»).",
+    direction_overhead: "С января по декабрь распределяем затраты всех команд «Компании» пропорционально зарплате направлений за месяц. В зарплату входят обычные команды и оба перевода сотрудников со знаком. Суммы соседних лет не распределяются.",
+    overhead_distribution: "Складываем затраты всех остальных команд «Компании», включая «Накладные», «АХЧ» и оба перевода сотрудников. Показываем результат с противоположным знаком.",
   };
   let model = null, editing = null, controller = null, currentQuery = "", busy = false;
   let dateEdited = false, dayTimer = null, nextDayAt = 0;
@@ -207,25 +207,23 @@
     const short = shortMonths[index];
     return `<div class="month ${index % 3 === 0 ? 'quarter' : ''}" title="${period.label}"><span class="month-full">${period.label}</span><span class="month-short">${short[0].toUpperCase()+short.slice(1)}</span></div>`;
   }
-  function teamRow(team) {
+  function teamRow(team, totalLabel="") {
     const cells = costPeriods.map((period,index) => {
       const value = fmt(periodCost(team,period));
-      const label = `${esc(team.name)}, ${periodLabel(period)}`;
-      if (team.company) return `<span class="team-cost company-total" title="Все команды · ${periodLabel(period)} · ${value} млн ₽">${value}</span>`;
+      const label = `${esc(totalLabel || team.name)}, ${periodLabel(period)}`;
+      if (totalLabel) return `<span class="team-cost" title="${label} · ${value} млн ₽">${value}</span>`;
       if (team.calculated) {
-        let formula = "−(Накладные + АХЧ)";
+        let formula = "Сумма всех остальных команд «Компании» с обратным знаком";
         if (team.team_role === "direction_overhead") {
           if (!period.month) return '<span class="team-cost" title="За соседние годы распределения нет"></span>';
           formula = `Доля затрат на зарплату за месяц — ${fmt(team.overhead_percent[period.month-1])} %`;
-        } else if (period.month && model.directions.find(d=>d.company)?.unallocated_months?.includes(period.month)) {
-          formula = "Нет зарплатных затрат по направлениям. Расходы остаются в «Компании»";
         }
         const detail = `${label} · ${value} млн ₽ · ${formula}`;
         return `<span class="team-cost" aria-label="${detail}" title="${detail}">${value}</span>`;
       }
       return `<button type="button" class="team-cost" data-team-cost="${esc(team.id)}" data-period="${index}" aria-label="Затраты: ${label}" title="${label} · ${value} млн ₽">${value}</button>`;
     });
-    return `<div class="team-costs ${team.calculated ? 'calculated-costs' : ''}">${cells.join("")}</div>`;
+    return `<div class="team-costs ${totalLabel ? 'lane-total' : team.calculated ? 'calculated-costs' : ''}">${cells.join("")}</div>`;
   }
   function lane(direction) {
     const layout = eventLayout(direction.events, model.year);
@@ -234,8 +232,10 @@
       ? '<button data-today title="Исторический срез доступен только для просмотра">Открыть на сегодня</button>'
       : `<button data-add="topic" data-direction="${direction.id}">+ Тема</button><button data-add="decision" data-direction="${direction.id}">+ Решение</button><button data-add="team" data-direction="${direction.id}">+ Команда</button>`;
     const teamLabels = direction.teams.map(team => `<button class="team-name ${team.attention ? 'needs-attention' : ''}" data-edit="${esc(team.id)}" title="${esc(team.name)} · ${fmt(team.annual_cost)} млн ₽/год${team.attention ? ' · Обратить внимание' : ''}"><span>${esc(team.name)}</span></button>`).join("");
-    const costs = direction.teams.map(teamRow).join("");
-    const teamTotal = (value,name) => `<div class="team-total-row" title="${esc(name)} · затраты за год с учётом обоих соседних лет, млн ₽"><span>${fmt(value)}</span></div>`;
+    const totalLabel = direction.company ? "Затраты всех команд" : "Итого";
+    const totalHint = direction.company ? "Сумма итогов всех направлений, кроме «Компании»" : "Сумма затрат всех команд направления с учётом переводов и распределённых расходов";
+    const costs = direction.teams.map(team=>teamRow(team)).join("");
+    const teamTotal = (value,name,total=false) => `<div class="team-total-row${total ? ' lane-total' : ''}" title="${esc(name)} · затраты за год с учётом обоих соседних лет, млн ₽"><span>${fmt(value)}</span></div>`;
     const teamTotals = direction.teams.map(team => teamTotal(team.annual_cost,team.name)).join("");
     const monthActions = isHistorical() ? '' : `<div class="month-create-grid">${months.map((month,index) => `<button type="button" data-create-topic="${direction.id}" data-month="${index+1}" aria-label="Создать тему: ${esc(direction.name)}, ${month} ${model.year}" title="Двойной щелчок — создать тему · ${month} ${model.year}"></button>`).join('')}</div>`;
     const cards = layout.placements.map(({event,start,anchor,row,span}) => {
@@ -252,9 +252,9 @@
         <button class="lane-toggle" data-toggle="${direction.id}" aria-expanded="${!collapsed}" aria-controls="timeline-${direction.id}" aria-label="${collapsed ? 'Развернуть' : 'Свернуть'} направление ${esc(direction.name)}"><span aria-hidden="true">${collapsed ? '+' : '−'}</span></button>
         <button class="direction-name ${direction.attention ? 'needs-attention' : ''}" data-edit="${esc(direction.id)}" title="${esc(direction.name)}${direction.attention ? ' · Обратить внимание' : ''}">${esc(direction.name)}</button></div>
         <div class="direction-meta">${title}</div><div class="lane-actions">${actions}</div></div>
-        ${teamLabels}${direction.company ? '<div class="team-name company-total">Затраты всех команд</div>' : ''}</div>
-      <div class="timeline"><div class="lane-detail" id="timeline-${direction.id}" ${collapsed ? 'hidden' : ''}><div class="events">${monthActions}${cards}</div>${costs}${direction.company ? teamRow(direction) : ''}</div><div class="mini-months" ${collapsed ? '' : 'hidden'}>${miniMonths}</div></div>
-      <div class="lane-summary"><div class="direction-summary">${summaryTable(direction.summary)}</div>${teamTotals}${direction.company ? teamTotal(direction.team_annual_cost,'Все команды') : ''}</div></section>`;
+        ${teamLabels}<div class="team-name lane-total" title="${totalHint}">${totalLabel}</div></div>
+      <div class="timeline"><div class="lane-detail" id="timeline-${direction.id}" ${collapsed ? 'hidden' : ''}><div class="events">${monthActions}${cards}</div>${costs}${teamRow(direction,totalLabel)}</div><div class="mini-months" ${collapsed ? '' : 'hidden'}>${miniMonths}</div></div>
+      <div class="lane-summary"><div class="direction-summary">${summaryTable(direction.summary)}</div>${teamTotals}${teamTotal(direction.team_annual_cost,totalLabel,true)}</div></section>`;
   }
   function renderLanes() {
     if (!model) return;
@@ -276,7 +276,7 @@
     const messages = [];
     if (company?.unallocated_months?.length) {
       const labels = company.unallocated_months.map(month => months[month-1].toLowerCase());
-      messages.push(`Накладные и АХЧ за ${labels.join(", ")} остались в «Компании», поскольку у направлений нет затрат на зарплату.`);
+      messages.push(`За ${labels.join(", ")} у направлений нет затрат на зарплату. Расходы «Компании» за эти месяцы учтены в финансовой сводке, но не вошли в строку «Затраты всех команд».`);
     }
     if (isHistorical()) messages.push('Исторический срез доступен только для просмотра. <button id="openToday" class="button">Открыть на сегодня</button>');
     if (!model.directions.length) messages.push(`На выбранную дату данных за ${model.year} год нет. Предварительное заполнение находится в 2027 году.${model.year !== 2027 ? ' <button id="openSeedYear" class="button">Открыть 2027</button>' : ''}`);

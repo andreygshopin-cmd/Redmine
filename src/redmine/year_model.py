@@ -177,7 +177,7 @@ def allocate_team_costs(directions, teams):
     costs = {}
     recipients = []
     payroll = {}
-    overhead = [Decimal(0)] * periods
+    company_costs = [Decimal(0)] * periods
     distribution = None
     for direction in directions:
         salaries = [Decimal(0)] * len(MONTHS)
@@ -192,27 +192,26 @@ def allocate_team_costs(directions, teams):
                 continue
             values = team_period_costs(team)
             costs[team["id"]] = values
-            if role in {"company_overhead", "company_achh"}:
-                overhead = [a + b for a, b in zip(overhead, values)]
-            elif not direction.get("company"):
+            if direction.get("company"):
+                # All direct company teams, including both signed transfers, exactly once.
+                company_costs = [a + b for a, b in zip(company_costs, values)]
+            else:
                 # Ordinary teams and both signed staff transfers, January to December.
                 salaries = [a + b for a, b in zip(salaries, values[1:-1])]
         payroll[direction["id"]] = [max(0, -int(value.scaleb(6))) for value in salaries]
     if distribution:
-        # Preserve the existing offset for adjacent years and pre-allocation snapshots.
-        costs[distribution] = [-value for value in overhead]
+        costs[distribution] = [-value for value in company_costs]
     percent = {team["id"]: [] for team in recipients}
-    unallocated = []
+    unallocated = {}
     if not recipients and any(not d.get("company") for d in directions):
         # A snapshot from before the direction rows were introduced.
         return costs, percent, unallocated
-    for month, amount in enumerate(overhead[1:-1], 1):
+    for month, amount in enumerate(company_costs[1:-1], 1):
         weights = [payroll[team["direction_id"]][month - 1] for team in recipients]
         total = sum(weights)
         if not total and amount and distribution:
-            # Leave the expense in the company instead of cancelling it.
-            costs[distribution][month] = Decimal(0)
-            unallocated.append(month)
+            # Keep the expense in the financial summary, outside direction totals.
+            unallocated[month] = amount
         for team, weight, share in zip(recipients, weights, split_overhead(amount, weights)):
             costs[team["id"]][month] = share
             percent[team["id"]].append(100 * weight / total if total else 0)
@@ -267,7 +266,10 @@ def summarize(items, confidence, without_crm=False):
                                   "costs": costs, "revenue": revenue, "decisions": decisions})
     company = next((direction for direction in directions if direction.get("company")), None)
     if company:
-        company["unallocated_months"] = unallocated
+        company["unallocated_months"] = list(unallocated)
+        company["summary"]["costs"][0] += sum(unallocated.values(), zero)
+        # "Затраты всех команд" is strictly the sum of non-company direction totals.
+        company["period_costs"] = [zero] * len(company["period_costs"])
         for direction in directions:
             if direction is company:
                 continue
@@ -546,6 +548,12 @@ def register_year_model(app, require_user, has_roles, render_html):
             for item in direction["teams"]:
                 teams.append([direction["name"], item["name"], item["previous_year_cost"], *item["monthly_costs"], item["next_year_cost"],
                               item["annual_cost"], item.get("note", ""), "Да" if item.get("attention") else "Нет"])
+            label = "Затраты всех команд" if direction.get("company") else "Итого"
+            teams.append([direction["name"], label, direction["previous_year_cost"], *direction["monthly_costs"],
+                          direction["next_year_cost"], direction["team_annual_cost"]])
+            for cell in teams[teams.max_row]:
+                cell.font = Font(bold=True, color="24475E")
+                cell.fill = PatternFill("solid", fgColor="D4E5EF" if direction.get("company") else "E4EFF5")
         for sheet in book:
             sheet.freeze_panes = "C3" if sheet is summary else "C2"
             for row in sheet:

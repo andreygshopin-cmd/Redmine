@@ -389,11 +389,11 @@ def test_salary_shares_follow_each_month_and_signed_transfers_only(environment):
         "data": {"name": "Cost", "direction_id": alpha["id"], "amount": "-30",
                  "expected_date": "2027-01-01", "confidence": "high"}}).status_code == 200
     a, b, consolidated = snapshot(client)["directions"]
-    assert allocated(a)["monthly_costs"] == [-1, -0.6, -0.9] + [-1] * 9
-    assert allocated(b)["monthly_costs"] == [-0.2, -0.6, -0.3] + [-0.2] * 9
+    assert allocated(a)["monthly_costs"] == [-7.666667, -4.6, -6.9] + [-7.666667] * 9
+    assert allocated(b)["monthly_costs"] == [-1.533333, -4.6, -2.3] + [-1.533333] * 9
     assert allocated(a)["overhead_percent"][:3] == pytest.approx([100 * 5 / 6, 50, 75])
-    assert a["monthly_costs"][:3] == [-6, -3.6, -3.9]
-    assert a["summary"]["costs"] == [-97.5, 0, 0]
+    assert a["monthly_costs"][:3] == [-12.666667, -7.6, -9.9]
+    assert a["summary"]["costs"] == [-174.16667, 0, 0]
     assert consolidated["monthly_costs"] == [-15.2, -15.2, -13.2] + [-15.2] * 9
     filtered = snapshot(client, confidence="", without_crm=True)["directions"]
     assert allocated(filtered[0]) == allocated(a)
@@ -411,8 +411,50 @@ def test_no_payroll_keeps_expense_in_company_without_negative_weights(environmen
     assert allocated(a)["monthly_costs"][:2] == [0, 0]
     assert allocated(b)["monthly_costs"][:2] == [0, -1]
     assert c["unallocated_months"] == [1]
-    assert next(t for t in c["teams"] if t["calculated"])["monthly_costs"] == [0] + [1] * 11
-    assert c["monthly_costs"] == [-1, -1] + [-7] * 10
+    assert next(t for t in c["teams"] if t["calculated"])["monthly_costs"] == [1] * 12
+    assert c["monthly_costs"] == [0, -1] + [-7] * 10
+    assert c["team_annual_cost"] == a["team_annual_cost"] + b["team_annual_cost"] == -71
+    assert c["summary"]["costs"] == [-80, 0, 0]  # 71 allocated, 1 unallocated, 8 decision
+
+
+def test_company_total_is_sum_of_direction_subtotals_and_exports_each_period(environment):
+    client, _, _ = environment
+    alpha, beta, company = snapshot(client)["directions"]
+    assert edit_team(client, alpha["id"], "Team 0", previous_year_cost="-1.5").status_code == 200
+    assert edit_team(client, beta["id"], "Team 2", next_year_cost="0.25").status_code == 200
+    assert client.post("/api/year-model/items", json={"year": 2027, "kind": "team",
+        "data": {"name": "Company team", "direction_id": company["id"], "monthly_cost": "-3",
+                 "previous_year_cost": "-2", "next_year_cost": "3"}}).status_code == 200
+    for name, amount in [("Накладные", "-1.25"), ("АХЧ", "-0.75"),
+                         ("Сотрудники с других направлений", "-0.6"), ("Отдали другим направлениям", "0.8")]:
+        assert edit_cost(client, company["id"], name, amount).status_code == 200
+    # A net credit in December must also be distributed with its original sign.
+    assert edit_cost(client, company["id"], "Отдали другим направлениям", "6.8", 12).status_code == 200
+    a, b, c = snapshot(client)["directions"]
+    reversal, = [team for team in c["teams"] if team["calculated"]]
+    assert reversal["monthly_costs"] == [4.8] * 11 + [-1.2]
+    assert (reversal["previous_year_cost"], reversal["next_year_cost"]) == (2, -3)
+    assert reversal["annual_cost"] == 50.6
+    assert allocated(a)["monthly_costs"] == [-4] * 11 + [1]
+    assert allocated(b)["monthly_costs"] == [-0.8] * 11 + [0.2]
+    assert a["monthly_costs"] == [-9] * 11 + [-4]
+    assert b["monthly_costs"] == [-1.8] * 11 + [-0.8]
+    assert c["monthly_costs"] == [-10.8] * 11 + [-4.8]
+    assert (c["previous_year_cost"], c["next_year_cost"]) == (-1.5, 0.25)
+    assert [d["team_annual_cost"] for d in (a, b, c)] == [-104.5, -20.35, -124.85]
+    assert c["summary"]["costs"] == [-132.85, 0, 0]
+    assert snapshot(client, confidence="")["directions"][-1]["team_annual_cost"] == -124.85
+    sheet = load_workbook(BytesIO(client.get("/api/year-model/export?year=2027").content))["Команды"]
+    rows = list(sheet.values)
+    totals = [i for i, row in enumerate(rows) if row[1] in ("Итого", "Затраты всех команд")]
+    assert [rows[i][1] for i in totals] == ["Итого", "Итого", "Затраты всех команд"]
+    for d, i in zip((a, b, c), totals):
+        assert rows[i-1][1] == ("Распределяем по другим направлениям" if d["company"] else "Накладные и АХЧ")
+        assert rows[i][0] == d["name"]
+        assert rows[i][2:17] == (d["previous_year_cost"], *d["monthly_costs"], d["next_year_cost"], d["team_annual_cost"])
+        assert sheet.cell(i+1, 2).font.bold
+    for col in range(2, 17):
+        assert rows[totals[-1]][col] == pytest.approx(sum(rows[i][col] for i in totals[:-1]))
 
 
 def test_allocation_comment_survives_recalculation_without_storing_amounts(environment):
@@ -452,7 +494,8 @@ def test_transfer_rows_allow_signed_month_costs_and_consolidate_once(environment
     assert edit_cost(client, alpha["id"], "Отдали другим направлениям", "1,5", month=4).status_code == 200
     assert edit_cost(client, company["id"], "Сотрудники с других направлений", "-1,5", month=4).status_code == 200
     after = snapshot(client)["directions"]
-    assert after[0]["monthly_costs"] == [-5] * 3 + [-3.5] * 9
+    assert after[0]["monthly_costs"] == [-5] * 3 + [-4.666667] * 9
+    assert after[1]["monthly_costs"] == [-1] * 3 + [-1.333333] * 9
     assert after[-1]["monthly_costs"] == [-6] * 12
     assert after[-1]["summary"]["costs"] == company["summary"]["costs"]
     assert edit_cost(client, beta["id"], "Отдали другим направлениям", "0,3", month=8, copy_forward=False).status_code == 200

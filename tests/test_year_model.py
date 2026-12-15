@@ -332,7 +332,7 @@ def test_defaults_empty_filters_and_export(environment):
     assert book.sheetnames == ["Резюме","Темы и решения","Команды","Направления"]
     assert book["Темы и решения"].max_row == 2
     assert book["Темы и решения"]["E2"].value == 12.34
-    assert book["Команды"].max_row == 15
+    assert book["Команды"].max_row == 18
     assert book["Резюме"].freeze_panes == "C3"
     assert list(book["Резюме"].values)[-1][2:] == (-59.66, -59.66, -59.66)
     summary_rows = list(book["Резюме"].values)[2:]

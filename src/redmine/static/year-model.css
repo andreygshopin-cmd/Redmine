@@ -173,7 +173,9 @@ button.team-cost:hover{background:#eaf3f8;color:var(--blue)}
 .company .summary-table .balance td{background:var(--blue);color:#fff!important}
 .company .timeline{background-color:#f6fafc}
 .company .team-costs{background:#edf5f8}
-.company-total{font-weight:500;color:var(--blue)}
+.lane .lane-total{background:#e4eff5;border-top:1px solid #b6cedb;font-weight:600;color:var(--blue)}
+.lane-total .team-cost{color:inherit}
+.company .lane-total{background:#d4e5ef}
 .empty-board{padding:40px;color:var(--muted);min-height:260px}
 .legend{margin-top:12px;padding:14px 18px;background:#fff;border:1px solid var(--line);border-radius:8px;font-size:14px;color:var(--muted)}
 .legend summary{font-weight:500;color:var(--text);cursor:pointer}
