@@ -17,9 +17,9 @@ def test_browser_salary_workbook():
         import {payrollWorkbook} from './src/redmine/static/payroll-export.js';
         import {calculate,prepareImport} from './src/redmine/static/payroll-model.js';
         const rows = [
-            {name:'=1+1',redmine:'A & B <test>',monthly:-125,actual:-100,paid:-120,
+            {name:'=1+1',redmine:'A & B <test>',monthly:-125,actual:-100,paid:-120,center:'A & B',role:'R',rate:0.5,
              extra:-10,extraYtd:-9.75,bonus:-15,bonusYtd:-17.5,premium:-2.25,premiumYtd:-2.25},
-            {name:'Другой сотрудник',monthly:-65,actual:-110,paid:-100},
+            {name:'Другой сотрудник',monthly:-65,actual:-110,paid:-100,center:'A & B',role:'R',rate:1},
         ];
         const slots = prepareImport(2027,{1:{hours:100,overhead:-50,previousOverhead:5},
             12:{nextOverhead:-2.5}},1,rows,()=>true);
@@ -29,33 +29,46 @@ def test_browser_salary_workbook():
     binary = subprocess.check_output([node, "--input-type=module", "-e", script],
                                      cwd=Path(__file__).resolve().parents[1])
     book = load_workbook(BytesIO(binary), data_only=True)
-    assert book.sheetnames == ["Сводка", "Сотрудники"]
-    summary, staff = book.worksheets
-    assert (staff.max_column, staff.max_row, staff.freeze_panes) == (222, 5, "B3")
+    assert book.sheetnames == ["Сводка", "Сотрудники", "Центры затрат"]
+    summary, staff, centers = book.worksheets
+    assert (staff.max_column, staff.max_row, staff.freeze_panes) == (233, 5, "B3")
+    assert staff["J2"].value == staff["AB2"].value == "Ставка"
+    assert staff["J3"].value == staff["AB3"].value == 0.5
     assert staff["A3"].value == "=1+1" and staff["A3"].data_type == "s"
     assert staff["B3"].value == "A & B <test>"
     assert staff["O3"].value == -1.25
-    assert staff["G5"].value == summary["B5"].value == 20
+    assert staff["F5"].value == summary["B5"].value == 20
     assert staff["N5"].value == summary["C5"].value == -220
-    assert staff.cell(5, 215).value == summary["O5"].value == -10
-    assert staff.cell(5, 219).value == summary["P5"].value == -2300
+    assert staff.cell(5, 226).value == summary["O5"].value == -10
+    assert staff.cell(5, 230).value == summary["P5"].value == -2300
     assert summary["P6"].value == -47.5
     assert summary["B7"].value == 0.25
     assert summary["C7"].value == -10
     assert summary["O8"].value == -2.5
     assert summary["C9"].value == -2.25
     assert summary["D7"].value is None and summary["D8"].value is None and summary["D9"].value is None
-    assert summary["P7"].value == staff.cell(5,220).value == -9.75
-    assert summary["P8"].value == staff.cell(5,221).value == -17.5
-    assert summary["P9"].value == staff.cell(5,222).value == -2.25
+    assert summary["P7"].value == staff.cell(5,231).value == -9.75
+    assert summary["P8"].value == staff.cell(5,232).value == -17.5
+    assert summary["P9"].value == staff.cell(5,233).value == -2.25
     assert summary["P10"].value == -2377
     assert "0.00" in summary["P7"].number_format and "0.00" in staff["O3"].number_format
-    formulas, people = load_workbook(BytesIO(binary), data_only=False).worksheets
+    assert (centers.max_column, centers.max_row, centers.freeze_panes) == (20, 4, "B3")
+    assert centers["A3"].value == "A & B"
+    assert centers["R1"].value == "Роль на проекте · R"
+    assert centers["B3"].value == 20 and centers["P3"].value == -10
+    assert centers["O3"].value == centers["R3"].value == -2310
+    assert centers["Q4"].value == summary["P5"].value
+    assert centers["S4"].value == -110 and centers["T4"].value == 1.5
+    assert centers["T4"].number_format == "0.000"
+    formulas, people, report = load_workbook(BytesIO(binary), data_only=False).worksheets
+    assert report["O3"].value == "=SUM(C3:N3)"
+    assert report["Q4"].value == "=SUM(B4,O4,P4)"
+    assert report["S4"].data_type == "n"
     assert formulas["P5"].value == "=SUM(B5:O5)"
     assert formulas["C5"].value == "='Сотрудники'!N5"
     assert formulas["C7"].value == "='Сотрудники'!U5"
     assert formulas["C10"].value == "=SUM(C5:C9)"
     assert people["N5"].value == "=SUM(N3:N4)"
     assert people["A3"].data_type == "s"
-    assert people.cell(3, 219).value.startswith("=SUM(G3,N3,")
-    assert people.cell(3, 220).value.startswith("=SUM(H3,U3,")
+    assert people.cell(3, 230).value.startswith("=SUM(F3,N3,")
+    assert people.cell(3, 231).value.startswith("=SUM(G3,U3,")

@@ -1,9 +1,10 @@
-import {SUPPLEMENTS, TEXT_FIELDS, normalize} from "./payroll-model.js";
-import {overviewReport, staffReport} from "./payroll-report.js";
+import {MONTHS, SUPPLEMENTS, TEXT_FIELDS, normalize} from "./payroll-model.js";
+import {centerReport, overviewReport, ROLE_LABELS, staffReport} from "./payroll-report.js";
 
 const $ = id => document.getElementById(id);
 const numbers = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:0});
 const rate = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:4});
+const headcount = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:3});
 export const displayRubles = x => x == null ? "" : numbers.format(Math.abs(x) < 0.5 ? 0 : x);
 const compactRubles = value => displayRubles(value).replaceAll("\u00a0","\u202f");
 const calculated = new Set(["cost","hourly","previous","next",...SUPPLEMENTS.map(item=>item.key)]);
@@ -89,11 +90,84 @@ export function overview(model, year, selected) {
   });
 }
 
+export function centers(people, year) {
+  const {titles,roles,rows,totals} = centerReport(people,year);
+  const table = $("centers"), select = $("centerJump");
+  const previous = select.selectedIndex > 0 ? select.selectedOptions[0].textContent : null;
+  select.replaceChildren(new Option("Перейти к роли…",""));
+  table.replaceChildren();
+  $("centersPanel").hidden = !rows.length;
+  $("centerCount").textContent = rows.length;
+  if (!rows.length) return;
+  const head = table.createTHead();
+  const groups = head.insertRow(), labels = head.insertRow();
+  function single(i) {
+    const th = cell(groups,"th",titles[i],style(i));
+    if (i === 14) th.id = "center-annual";
+    th.rowSpan = 2;
+    th.scope = "col";
+  }
+  function group(title, columns, css) {
+    const th = cell(groups,"th",title,css);
+    th.colSpan = columns.length;
+    th.scope = "colgroup";
+    for (const [j,label] of columns.entries()) {
+      cell(labels,"th",label,j === 0 ? "boundary" : "").scope = "col";
+    }
+    return th;
+  }
+  single(0);
+  single(1);
+  group(`Затраты на зарплату · ${year} год, ₽`,titles.slice(2,14),"boundary");
+  single(14);
+  single(15);
+  single(16);
+  roles.forEach((role,i) => {
+    const th = group(role,ROLE_LABELS,"role boundary");
+    th.id = "center-role-" + i;
+    select.add(new Option(role,th.id,false,role === previous));
+  });
+  function style(i) {
+    if (!i) return "pinned";
+    if (i === 14 || i === 16) return "annual boundary";
+    if (i === 2 || (i >= titles.length && (i-titles.length)%ROLE_LABELS.length === 0)) return "boundary";
+    return "";
+  }
+  function fill(row,values) {
+    values.forEach((value,i) => {
+      const count = i >= titles.length && (i-titles.length)%ROLE_LABELS.length === 2;
+      const label = !i ? value : count && value != null ? headcount.format(value) : compactRubles(value);
+      cell(row,i ? "td" : "th",label,style(i));
+    });
+  }
+  const body = table.createTBody();
+  for (const values of rows) fill(body.insertRow(),values);
+  fill(table.createTFoot().insertRow(),totals);
+}
+
+export function jumpToCenterColumn(id) {
+  const grid = $("centerGrid");
+  if (!id) grid.scrollLeft = 0;
+  else grid.scrollLeft += $(id).getBoundingClientRect().left -
+    grid.querySelector(".pinned").getBoundingClientRect().right;
+}
+
+function rateButton(td,person,month) {
+  const {rateMonth,override,rate:value} = person.calendar[month];
+  const button = cell(td,"button",value == null ? "—" : rate.format(value),"rate-edit");
+  button.dataset.rateMonth = month;
+  button.dataset.id = person.id;
+  const origin = override ? "Ручная правка" : rateMonth ? "Ставка за " + MONTHS[rateMonth-1].toLowerCase() : "Ставка не задана";
+  button.title = origin + ". Нажмите, чтобы изменить ставку за " + MONTHS[month-1].toLowerCase();
+  button.setAttribute("aria-label",`Ставка · ${person.calendar[month].source.name} · ${MONTHS[month-1]} · ${button.textContent}`);
+  if (rateMonth !== month) button.classList.add("inherited");
+}
+
 export function employees(people, year, selected) {
   const table = $("employees");
   const query = normalize($("search").value);
   const expanded = $("expand").checked;
-  const {groups,columns,rows,totals} = staffReport(people,year,selected,expanded,query);
+  const {groups,columns,rows,totals,employees:visible} = staffReport(people,year,selected,expanded,query);
   const layout = `${selected}:${expanded}`;
   if (!table.tHead || table.dataset.layout !== layout) {
     const head = document.createElement("thead");
@@ -123,15 +197,22 @@ export function employees(people, year, selected) {
     ].join(" ").trim();
   }
   const styles = columns.map(columnStyle);
-  function fill(row, values) {
+  function fill(row, values, person) {
     values.forEach((value,i) => {
-      const key = columns[i].key;
+      const {key,month} = columns[i];
+      if (person && key === "rate") {
+        return rateButton(cell(row,"td","",styles[i]),person,month);
+      }
       const text = TEXT_FIELDS.has(key) ? value : key === "rate" && value != null ? rate.format(value) : displayRubles(value);
-      cell(row, i === 0 ? "th" : "td", text, styles[i]);
+      const td = cell(row, i === 0 ? "th" : "td", text, styles[i]);
+      if (person && key === "cost" && value != null && !person.history[month]) {
+        const {worked,days} = person.calendar[month];
+        td.title = `Прогноз · рабочих дней в периоде работы ${worked} из ${days}`;
+      }
     });
   }
   const body = document.createElement("tbody");
-  for (const values of rows) fill(body.insertRow(), values);
+  rows.forEach((values,i) => fill(body.insertRow(),values,visible[i]));
   const foot = document.createElement("tfoot");
   fill(foot.insertRow(),totals);
   table.tBodies[0]?.remove();
@@ -179,7 +260,7 @@ export function installGrid() {
     positionGrid();
   }
   const observer = new ResizeObserver(resize);
-  for (const id of ["employees","grid","settings","workspace"]) observer.observe($(id));
+  for (const id of ["employees","grid","settings","centersPanel","workspace"]) observer.observe($(id));
   window.addEventListener("resize", resize);
   window.addEventListener("scroll", positionGrid, {passive:true});
 }

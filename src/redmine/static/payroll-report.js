@@ -64,7 +64,7 @@ export function staffReport(people, year, selected, expanded, search = "") {
     {title:"Информация о сотруднике", fields:INFO},
     {title:year-1, fields:periodFields("previous","Затраты за предыдущий год")},
     ...MONTHS.map((title,i) => ({
-      title, month:i+1, fields:expanded || selected === i+1 ? monthly : [METRICS[3]],
+      title, month:i+1, fields:expanded || selected === i+1 ? monthly : METRICS.filter(([key])=>key==="cost"),
     })),
     {title:year+1, fields:periodFields("next","Затраты на следующий год")},
     {title:"Итого по году", fields:periodFields("annual","Затраты на зарплату")},
@@ -73,11 +73,13 @@ export function staffReport(people, year, selected, expanded, search = "") {
     fields.map(([key,label,component],i) => ({
       key,label,month,component:component ?? (month ? key : "cost"),boundary:i===0,
     })));
-  const rows = [];
+  const rows = [], employees = [];
   for (const person of people) {
-    const info = person.months[selected]?.name ? person.months[selected] : person.info;
+    const info = person.calendar[selected].source;
     if (query && ![info.name, info.redmine, info.center, info.role, info.position].some(x => normalize(x).includes(query))) continue;
+    employees.push(person);
     rows.push(columns.map(({key,month,component}) => {
+      if (key === "rate") return person.calendar[month].rate;
       if (month) return person.months[month]?.[key];
       const state = component === "cost" ? person : person.supplements[component];
       if (key === "annual") return total([state.previous,...person.months.map(p=>p?.[component]),state.next]);
@@ -87,5 +89,75 @@ export function staffReport(people, year, selected, expanded, search = "") {
   }
   const totals = columns.map((_,i) => total(rows.map(row => row[i])));
   totals[0] = query ? "Итого по выборке" : "Итого";
-  return {groups,columns,rows,totals};
+  return {groups,columns,rows,totals,employees};
+}
+
+export const ROLE_LABELS = ["Затраты за год, ₽","Медиана за месяц, ₽","Средняя численность"];
+
+function median(samples) {
+  if (!samples.length) return null;
+  samples.sort((a,b)=>a-b);
+  const mid = Math.floor(samples.length/2);
+  return samples.length % 2 ? samples[mid] : (samples[mid-1]+samples[mid])/2;
+}
+
+function bucket(name) {
+  return {name, previous:null, next:null, months:Array(12).fill(null), roles:new Map()};
+}
+
+function addMonth(group, month, role, amount, assignment) {
+  if (!group.roles.has(role)) group.roles.set(role,{cost:null, fte:0, samples:[]});
+  const metrics = group.roles.get(role);
+  metrics.fte += assignment.fte;
+  if (amount == null) return;
+  group.months[month-1] = (group.months[month-1] ?? 0) + amount;
+  metrics.cost = (metrics.cost ?? 0) + amount;
+  // Do not turn time before hiring or after departure into zero observations.
+  if (assignment.worked > 0 && assignment.rate !== 0) metrics.samples.push(amount);
+}
+
+// Only salary is allocated. The overall median is computed from all worked
+// employee-months, never from a median of the individual center medians.
+export function centerReport(people,year) {
+  const groups = new Map(), roles = new Map(), overall = bucket("Итого");
+  const order = new Intl.Collator("ru",{numeric:true,sensitivity:"base"});
+  function centerOf(assignment) {
+    const key = normalize(assignment.center);
+    if (!groups.has(key)) groups.set(key,bucket(assignment.center.trim() || "Без центра"));
+    return groups.get(key);
+  }
+  for (const person of people) {
+    for (const side of ["previous","next"]) {
+      const transfer = person[side];
+      if (transfer == null) continue;
+      const group = centerOf(person.calendar[person[side+"Month"]]);
+      for (const row of [group,overall]) row[side] = (row[side] ?? 0) + transfer;
+    }
+    for (let m=1; m<=12; m++) {
+      const assignment = person.calendar[m];
+      const amount = person.months[m]?.cost;
+      if (!assignment.center && !assignment.role && !assignment.fte && !amount) continue;
+      const group = centerOf(assignment);
+      const role = normalize(assignment.role);
+      if (!roles.has(role)) roles.set(role,assignment.role.trim() || "Без роли");
+      addMonth(group,m,role,amount,assignment);
+      addMonth(overall,m,role,amount,assignment);
+    }
+  }
+  const sortedRoles = [...roles].sort((a,b)=>order.compare(a[1],b[1]));
+  function finish(group) {
+    const annual = total(group.months);
+    const all = total([group.previous,annual,group.next]);
+    const metrics = sortedRoles.flatMap(([key]) => {
+      const metric = group.roles.get(key);
+      return metric ? [metric.cost,median(metric.samples),metric.fte/12] : [null,null,null];
+    });
+    return [group.name,group.previous,...group.months,annual,group.next,all,...metrics];
+  }
+  return {
+    titles:["Центр затрат",String(year-1),...MONTHS,"Итого по году",String(year+1),"Итого"],
+    roles:sortedRoles.map(([,label])=>label),
+    rows:[...groups.values()].sort((a,b)=>order.compare(a.name,b.name)).map(finish),
+    totals:finish(overall),
+  };
 }

@@ -1,7 +1,7 @@
-import {MONTHS, SOURCE, SUPPLEMENTS, calculate, chooseTransfers, decimal, prepareImport} from "./payroll-model.js";
+import {MONTHS, SOURCE, SUPPLEMENTS, calculate, chooseTransfers, decimal, prepareImport, setRate} from "./payroll-model.js";
 import {newKeyFile, readKeyFile, protect, reveal} from "./payroll-crypto.js";
 import {readWorkbook} from "./payroll-xlsx.js";
-import {overview, employees, jumpTo, installGrid} from "./payroll-tables.js";
+import {overview, centers, employees, jumpTo, jumpToCenterColumn, installGrid} from "./payroll-tables.js";
 import {overheadField} from "./payroll-report.js";
 import {payrollWorkbook} from "./payroll-export.js";
 
@@ -42,7 +42,8 @@ function clearPrivate() {
   $("workspace").hidden = true;
   $("gate").hidden = false;
   for (const id of ["key","file","hours","search"]) $(id).value = "";
-  for (const id of ["employees","overview","count"]) $(id).replaceChildren();
+  closeRate();
+  for (const id of ["employees","overview","count","centers","centerJump","centerCount"]) $(id).replaceChildren();
   message("");
   controls();
 }
@@ -92,6 +93,7 @@ function render(focus = false) {
   $("transfers").hidden = !canTransfer;
   $("transfers").textContent = slots[month]?.transfers ? "Изменить переносы выплат" : "Проверить переносы выплат";
   overview(model, year, month);
+  centers(model.people, year);
   employees(model.people, year, month);
   if (focus) jumpTo(month);
   controls();
@@ -117,6 +119,43 @@ function commitSettings() {
   return true;
 }
 
+let rateEdit = null;
+function openRate(button) {
+  if (!master || busy || !commitSettings()) return;
+  const period = Number(button.dataset.rateMonth);
+  const person = model.people.find(p=>p.id === button.dataset.id);
+  if (!person) return;
+  const {rate,rateMonth,source,override} = person.calendar[period];
+  rateEdit = {period,id:person.id};
+  $("rateTitle").textContent = `Ставка · ${MONTHS[period-1]} ${year}`;
+  $("rateName").textContent = source.name;
+  $("rateInput").value = String(rate ?? "").replace(".",",");
+  $("rateInput").setCustomValidity("");
+  $("rateReset").disabled = !override;
+  const origin = override ? "Ставка задана вручную." : !rateMonth ? "Ставка не задана." :
+    rateMonth === period ? "Ставка из Excel." : `Использована ставка за ${MONTHS[rateMonth-1].toLowerCase()}.`;
+  $("rateHint").textContent = origin + " Ставка влияет на среднюю численность. Зарплата из файла уже учитывает ставку.";
+  $("rateDialog").showModal();
+  $("rateInput").select();
+}
+
+function closeRate() {
+  rateEdit = null;
+  if ($("rateDialog").open) $("rateDialog").close();
+  $("rateInput").value = "";
+  for (const id of ["rateTitle","rateName","rateHint"]) $(id).textContent = "";
+}
+
+function changeRate(value) {
+  if (!master || busy || !rateEdit) return;
+  const {period,id} = rateEdit;
+  slots = setRate(slots,period,id,value);
+  closeRate();
+  dirty = true;
+  render();
+  message("Ставка изменена. Проверьте среднюю численность и нажмите «Сохранить».");
+}
+
 function editOverhead(input) {
   if (busy || !master || !input.matches("input[data-period]")) return;
   const amount = decimal(input.value);
@@ -137,7 +176,7 @@ function editOverhead(input) {
 
 async function downloadExcel() {
   if (busy || !master || !commitSettings()) return;
-  if (!confirm(`Выгрузить сводку и всех сотрудников за ${year} год с текущими правками?\n\nФайл Excel содержит зарплаты без шифрования. Сохраните его в защищённом месте.`)) return;
+  if (!confirm(`Выгрузить сводку, всех сотрудников и центры затрат за ${year} год с текущими правками?\n\nФайл Excel содержит зарплаты без шифрования. Сохраните его в защищённом месте.`)) return;
   const ticket = generation;
   busy = true;
   controls();
@@ -353,7 +392,32 @@ $("lock").onclick = lock;
 $("upload").onclick = () => { if (commitSettings()) $("file").click(); };
 $("file").onchange = loadExcel;
 $("month").onchange = () => chooseMonth(Number($("month").value));
+$("centerJump").onchange = event => jumpToCenterColumn(event.target.value);
+$("centerMonths").onclick = () => {
+  $("centerJump").value = "";
+  jumpToCenterColumn("");
+};
+$("centerTotals").onclick = () => {
+  $("centerJump").value = "";
+  jumpToCenterColumn("center-annual");
+};
+$("rateDialog").oncancel = closeRate;
+$("rateCancel").onclick = closeRate;
+$("rateReset").onclick = () => changeRate(null);
+$("rateInput").oninput = event => event.target.setCustomValidity("");
+$("rateForm").onsubmit = event => {
+  event.preventDefault();
+  const input = $("rateInput"), value = decimal(input.value);
+  if (!Number.isFinite(value) || value < 0) {
+    input.setCustomValidity("Введите ставку не меньше нуля.");
+    input.reportValidity();
+    return;
+  }
+  changeRate(value);
+};
 for (const id of ["overview", "employees"]) $(id).onclick = event => {
+  const rate = event.target.closest("button[data-rate-month]");
+  if (rate) return openRate(rate);
   const button = event.target.closest("button[data-month]");
   if (button) chooseMonth(Number(button.dataset.month));
 };

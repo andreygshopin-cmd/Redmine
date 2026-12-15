@@ -1,4 +1,5 @@
 import { SOURCE, TEXT_FIELDS, normalize, decimal } from "./payroll-model.js";
+import {calendarDate} from "./payroll-calendar.js";
 
 class SheetError extends Error {}
 const text = new TextDecoder("utf-8", {fatal:true});
@@ -138,6 +139,11 @@ function table(sheet, strings, legacyMac) {
       }
     }
     if (!result.name) throw new SheetError(`Строка ${line}. Заполните ФИО сотрудника.`);
+    const start = calendarDate(result.start), end = calendarDate(result.end);
+    if (Number.isNaN(start) || Number.isNaN(end) || (start != null && end != null && start > end)) {
+      throw new SheetError("Строка " + line + ". Проверьте даты начала и завершения работы. Формат ДД.ММ.ГГГГ.");
+    }
+    if (result.rate < 0) throw new SheetError("Строка " + line + ". Ставка не может быть отрицательной.");
     const id = normalize(result.name);
     if (names.has(id)) throw new SheetError(`Одинаковые ФИО в строках ${names.get(id)} и ${line}. Уточните имена перед загрузкой.`);
     names.set(id,line);

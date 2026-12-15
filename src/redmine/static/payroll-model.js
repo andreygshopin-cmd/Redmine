@@ -1,11 +1,14 @@
+import {employeeCalendar, workdays} from "./payroll-calendar.js";
+
 export const MONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
   "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
 
 export const INFO = [
   ["name", "ФИО"], ["redmine", "ФИО в Redmine"], ["start", "Старт работы"],
-  ["end", "Завершение работы"], ["position", "Должности"], ["rate", "Ставка"],
+  ["end", "Завершение работы"], ["position", "Должности"],
 ];
 export const METRICS = [
+  ["rate", "Ставка"],
   ["monthly", "Затраты в месяц на зарплату"],
   ["paid", "Выплаченная зарплата с начала года"],
   ["actual", "Факт затраты в текущем году на зарплату"],
@@ -38,12 +41,21 @@ export function decimal(value) {
 }
 
 export function workingHours(year, month) {
-  let total = 0;
-  for (let d = 1; d <= new Date(Date.UTC(year, month, 0)).getUTCDate(); ++d) {
-    const weekday = new Date(Date.UTC(year, month - 1, d)).getUTCDay();
-    if (weekday !== 0 && weekday !== 6) total += 8;
-  }
-  return total;
+  return workdays(year,month).length * 8;
+}
+
+// Keep manual rates separate from the imported rows so resetting a rate
+// also works after reloading Excel or opening an encrypted year again.
+export function setRate(slots,month,id,rate) {
+  const updated = {...slots}, slot = {...slots[month]};
+  const rates = {...slot.rates,[id]:rate};
+  if (rate === null) delete rates[id];
+  else if (!Number.isFinite(rate) || rate < 0) throw new RangeError("Некорректная ставка");
+  if (Object.keys(rates).length) slot.rates = rates;
+  else delete slot.rates;
+  if (Object.keys(slot).length) updated[month] = slot;
+  else delete updated[month];
+  return updated;
 }
 
 function exceeds(a, b) {
@@ -55,17 +67,23 @@ function balance() {
 }
 
 // Each type of payment has its own running sum and signed year transfers.
-function currentCost(actual, paid, state, choices, counts) {
+function currentCost(actual, paid, state, choices, counts, month) {
   if (actual == null) return null;
   if (paid != null) {
     if (exceeds(paid, actual)) {
       counts.previous++;
-      if (choices?.takePrevious) state.previous = actual - paid;
+      if (choices?.takePrevious) {
+        state.previous = actual - paid;
+        state.previousMonth = month;
+      }
     }
     const adjusted = actual - (state.previous ?? 0);
     if (exceeds(adjusted, paid)) {
       counts.next++;
-      if (choices?.takeNext) state.next = adjusted - paid;
+      if (choices?.takeNext) {
+        state.next = adjusted - paid;
+        state.nextMonth = month;
+      }
     }
   }
   return actual - (state.previous ?? 0) - state.sum - (state.next ?? 0);
@@ -73,10 +91,25 @@ function currentCost(actual, paid, state, choices, counts) {
 
 // Replay only source months. Forecasts are derived, never treated as another import.
 export function calculate(year, slots, through = 12) {
-  const people = new Map(), periods = [];
+  const people = new Map(), periods = [], calendar = [];
+  for (let m=1; m<=through; m++) {
+    calendar[m] = workdays(year,m);
+    for (const row of slots[m]?.rows ?? []) {
+      const id = normalize(row.name);
+      if (!people.has(id)) {
+        const person = {id,months:[],history:[], ...balance(), supplements:{}};
+        for (const {key} of SUPPLEMENTS) person.supplements[key] = balance();
+        people.set(id,person);
+      }
+      people.get(id).history[m] = row;
+    }
+  }
+  for (const person of people.values()) {
+    person.calendar = employeeCalendar(person.history,calendar,slots,person.id);
+  }
   for (let m = 1; m <= through; m++) {
     const slot = slots[m] ?? {};
-    const hours = slot.hours ?? workingHours(year, m);
+    const hours = slot.hours ?? calendar[m].length * 8;
     const period = { hours, overhead:slot.overhead ?? null, imported:!!slot.rows, count:0, eligible:{} };
     for (const {key} of components) {
       period[key] = null;
@@ -85,31 +118,24 @@ export function calculate(year, slots, through = 12) {
     if (m === 1) period.previousOverhead = slot.previousOverhead ?? null;
     if (m === 12) period.nextOverhead = slot.nextOverhead ?? null;
     periods[m] = period;
-    if (slot.rows) {
+    for (const person of people.values()) {
+      const assignment = person.calendar[m];
+      const row = person.history[m];
       // The next full roster supersedes forecasts. Earlier months remain intact.
-      for (const person of people.values()) person.forecast = null;
-      for (const row of slot.rows) {
-        const id = normalize(row.name);
-        let person = people.get(id);
-        if (!person) {
-          person = {months:[], ...balance(), supplements:{}};
-          for (const {key} of SUPPLEMENTS) person.supplements[key] = balance();
-          people.set(id, person);
-        }
-        person.info = row;
-        person.forecast = row.monthly;
-        const entry = {...row};
+      if (slot.rows) person.forecast = row?.monthly ?? null;
+      if (row) {
+        const entry = {...row,rate:assignment.rate};
         for (const {key,actual,paid} of components) {
           const state = key === "cost" ? person : person.supplements[key];
           const choices = key === "cost" ? slot : slot.transfers?.[key];
-          entry[key] = currentCost(row[actual],row[paid],state,choices,period.eligible[key]);
+          entry[key] = currentCost(row[actual],row[paid],state,choices,period.eligible[key],m);
         }
         person.months[m] = entry;
-      }
-    }
-    for (const person of people.values()) {
-      if (!slot.rows && person.forecast != null) {
-        person.months[m] = { monthly: person.forecast, cost: person.forecast };
+      } else if (!slot.rows && person.forecast != null) {
+        const {rate,center,role,fraction} = assignment;
+        // The imported monthly amount already reflects the employment rate.
+        person.months[m] = {monthly:person.forecast,rate,center,role,
+          cost:fraction === 0 ? 0 : person.forecast * fraction};
       }
       const entry = person.months[m];
       if (!entry) continue;

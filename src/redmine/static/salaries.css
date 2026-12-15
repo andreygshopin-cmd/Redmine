@@ -30,7 +30,7 @@ details{font-size:13px;margin-top:10px}
 summary{cursor:pointer;color:var(--blue)}
 details ul{padding-left:18px;margin:8px 0 0;max-width:1100px}
 .title{margin-bottom:12px}
-#count{color:var(--muted);font-weight:400}
+#count,#centerCount{color:var(--muted);font-weight:400}
 .jumps{margin-left:auto;gap:6px}
 .jumps button{padding:6px 10px;font-size:13px}
 #empty{text-align:center;background:#f7fafc;color:#536d80;border:1px dashed #cbdce5;padding:60px 12px;border-radius:6px}
@@ -68,6 +68,34 @@ table button:hover{text-decoration:underline}
 #overview tr>*:nth-child(2),#overview tr>*:nth-last-child(2){border-inline:1px solid #b2c9d6}
 #overview thead tr>*:last-child{background:#255875;color:#fff}
 #overview .combined td:last-child{background:#17625d;color:white}
+#centerGrid{max-height:clamp(240px,48vh,640px);overscroll-behavior-x:contain}
+#centerJump{max-width:min(270px,45vw);font-size:13px}
+.center-note{margin-top:8px;color:#536d80;font-size:12px}
+#centers{font-size:12px}
+#centers th,#centers td{padding:6px;min-width:84px}
+#centers td{white-space:nowrap}
+#centers .pinned{position:sticky;left:0;min-width:clamp(132px,15vw,230px);max-width:260px;overflow-wrap:anywhere;z-index:1;box-shadow:2px 0 3px #18365012}
+#centers tbody th{background:#f7fafc;font-weight:500}
+#centers thead,#centers tfoot{position:sticky;z-index:2}
+#centers thead{top:0}
+#centers tfoot{bottom:0}
+#centers thead th{text-align:center}
+#centers thead tr:nth-child(2) th:nth-child(n+13){min-width:108px}
+#centers thead tr:first-child th{background:#375d77;color:white;height:32px}
+#centers thead tr:first-child .role{background:#17625d;overflow-wrap:anywhere}
+#centers thead tr:first-child .pinned{text-align:left}
+#centers .boundary{border-left:2px solid #b2c9d6}
+#centers .annual{min-width:100px;background:#e5f1fc;font-weight:600;color:#17436a}
+#centers thead tr:first-child .annual{background:#205776}
+#centers tfoot tr>*{background:#dbeaf2;color:#123e5d;font-weight:600;border-top:2px solid #8daec2}
+#centers tfoot .annual{background:#205776;color:white}
+#centers tbody tr:hover>*{background:#ffefd9}
+#rateDialog{border:1px solid var(--line);border-radius:10px;width:min(460px,94vw);padding:22px;color:#17436a}
+#rateDialog::backdrop{background:#102e435c}
+#rateDialog p{overflow-wrap:anywhere;margin:10px 0 16px}
+#rateDialog #rateHint{font-size:13px}
+#employees .rate-edit{padding:0 2px;text-align:right;cursor:pointer;color:#086597;text-decoration:underline dotted;text-underline-offset:3px}
+#employees .rate-edit.inherited{color:#536d80;font-style:italic}
 #employees th,#employees td{min-width:124px;max-width:255px;white-space:nowrap}
 #employees td.text,#employees .pinned,#employees thead th{white-space:normal;overflow-wrap:anywhere;text-align:left}
 #employees{--pin:225px}

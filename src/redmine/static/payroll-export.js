@@ -1,4 +1,4 @@
-import {overviewReport, staffReport} from "./payroll-report.js";
+import {centerReport, overviewReport, ROLE_LABELS, staffReport} from "./payroll-report.js";
 import {crc32} from "./payroll-xlsx.js";
 
 const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
@@ -87,9 +87,10 @@ function styles() {
     return `<xf numFmtId="${number}" fontId="${fontId}" fillId="${fillId}" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="${align}" vertical="center" wrapText="${wrap}"/></xf>`;
   }
   const formats = [xf(0,0),xf(1,2,0,"center"),xf(2,3,0,"center",1),xf(0,0,164,"right"),
-    xf(2,4,164,"right"),xf(1,5,164,"right"),xf(2,3),xf(0,6,164,"right"),xf(0,0,0,"right"),xf(1,5)];
+    xf(2,4,164,"right"),xf(1,5,164,"right"),xf(2,3),xf(0,6,164,"right"),xf(0,0,0,"right"),xf(1,5),
+    xf(0,0,165,"right"),xf(1,5,165,"right")];
   return `<styleSheet xmlns="${main}">
-    <numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.00;-#,##0.00;0.00"/></numFmts>
+    <numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0.00;-#,##0.00;0.00"/><numFmt numFmtId="165" formatCode="0.000"/></numFmts>
     <fonts count="3">${fonts.join("")}</fonts>
     <fills count="7"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${fills.join("")}</fills>
     <borders count="2"><border/><border><bottom style="thin"><color rgb="FFD5E4EB"/></bottom></border></borders>
@@ -123,7 +124,7 @@ function staffSheet(report, costCols) {
       return cell(i,n,value,style);
     })));
   }
-  data.push(line(rows.length+3,totals.map((v,i)=> cell(i,rows.length+3,v,i ? 5 : 9,
+  data.push(line(rows.length+3,totals.map((v,i)=> cell(i,rows.length+3,v,!i ? 9 : columns[i].key === "rate" ? 11 : 5,
     `SUM(${column(i)}3:${column(i)}${rows.length+2})`)),25));
   return sheet(columns.map(({key})=>widths[key] ?? 19),data,merges,2,
     rows.length ? `A2:${column(columns.length-1)}${rows.length+2}` : "");
@@ -151,6 +152,34 @@ function summarySheet(report, year, costCols, totalRow) {
   return sheet([25,...Array(14).fill(18),22],lines,["A1:P1"],2);
 }
 
+function centersSheet({titles,roles,rows,totals},year) {
+  const top = [cell(0,1,`Затраты на зарплату · ${year} год, ₽`,1)];
+  const labels = [...titles], widths = [36,...Array(16).fill(20)], merges = ["A1:Q1"];
+  for (const role of roles) {
+    const first = labels.length;
+    top.push(cell(first,1,`Роль на проекте · ${role}`,1));
+    labels.push(...ROLE_LABELS);
+    merges.push(`${column(first)}1:${column(labels.length-1)}1`);
+    widths.push(21,22,22);
+  }
+  const lines = [line(1,top,27),line(2,labels.map((v,i)=>cell(i,2,v,2)),36)];
+  for (const [r,values] of [...rows,totals].entries()) {
+    const n = r+3, last = r === rows.length;
+    lines.push(line(n,values.map((value,i) => {
+      if (!i) return cell(i,n,value,last ? 9 : 6);
+      const metric = i < titles.length ? -1 : (i-titles.length) % ROLE_LABELS.length;
+      let formula = "";
+      if (i === 14) formula = `SUM(C${n}:N${n})`;
+      else if (i === 16) formula = `SUM(B${n},O${n},P${n})`;
+      // The pooled median cannot be computed by adding center medians.
+      else if (last && metric !== 1 && rows.length) formula = `SUM(${column(i)}3:${column(i)}${n-1})`;
+      const style = metric === 2 ? (last ? 11 : 10) : last ? 5 : i === 14 || i === 16 ? 4 : 3;
+      return cell(i,n,value,style,formula);
+    }),last ? 25 : 21));
+  }
+  return sheet(widths,lines,merges,2);
+}
+
 export function payrollWorkbook(model,year,selected) {
   const staff = staffReport(model.people,year,selected,true);
   const costCols = {};
@@ -170,15 +199,19 @@ export function payrollWorkbook(model,year,selected) {
       <Override PartName="/xl/styles.xml" ContentType="${mime}.styles+xml"/>
       <Override PartName="/xl/worksheets/sheet1.xml" ContentType="${mime}.worksheet+xml"/>
       <Override PartName="/xl/worksheets/sheet2.xml" ContentType="${mime}.worksheet+xml"/>
+      <Override PartName="/xl/worksheets/sheet3.xml" ContentType="${mime}.worksheet+xml"/>
     </Types>`,
     "_rels/.rels":relationships([["officeDocument","xl/workbook.xml"]]),
     "xl/workbook.xml":`<workbook xmlns="${main}" xmlns:r="${rel}"><sheets>
       <sheet name="Сводка" sheetId="1" r:id="rId1"/>
       <sheet name="Сотрудники" sheetId="2" r:id="rId2"/>
+      <sheet name="Центры затрат" sheetId="3" r:id="rId3"/>
     </sheets><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`,
-    "xl/_rels/workbook.xml.rels":relationships([["worksheet","worksheets/sheet1.xml"],["worksheet","worksheets/sheet2.xml"],["styles","styles.xml"]]),
+    "xl/_rels/workbook.xml.rels":relationships([["worksheet","worksheets/sheet1.xml"],["worksheet","worksheets/sheet2.xml"],
+      ["worksheet","worksheets/sheet3.xml"],["styles","styles.xml"]]),
     "xl/styles.xml":styles(),
     "xl/worksheets/sheet1.xml":summarySheet(overviewReport(model,year),year,costCols,staff.rows.length+3),
     "xl/worksheets/sheet2.xml":staffSheet(staff,costCols),
+    "xl/worksheets/sheet3.xml":centersSheet(centerReport(model.people,year),year),
   });
 }

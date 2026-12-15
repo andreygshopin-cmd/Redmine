@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {calculate, chooseTransfers, prepareImport, workingHours, decimal, SOURCE, SUPPLEMENTS} from "../src/redmine/static/payroll-model.js";
+import {calculate, chooseTransfers, prepareImport, workingHours, decimal, setRate, SOURCE, SUPPLEMENTS} from "../src/redmine/static/payroll-model.js";
+import {calendarDate} from "../src/redmine/static/payroll-calendar.js";
 import {displayRubles} from "../src/redmine/static/payroll-tables.js";
 import {newKeyFile, readKeyFile, protect, reveal} from "../src/redmine/static/payroll-crypto.js";
-import {overviewReport, staffReport, overheadField} from "../src/redmine/static/payroll-report.js";
+import {centerReport, overviewReport, staffReport, overheadField} from "../src/redmine/static/payroll-report.js";
 
 test("annual costs include adjacent years once, overhead is separate and signed", () => {
   const slots = prepareImport(2027, {}, 1, [row("A",-125,-100,-120),row("B",-65,-110,-100)],()=>true);
@@ -25,11 +26,11 @@ test("annual costs include adjacent years once, overhead is separate and signed"
   assert.equal(values("combined")[14],-2297.5);
   for (const expanded of [true,false]) {
     const staff = staffReport(model.people,2027,1,expanded);
-    assert.equal(staff.columns.length,expanded ? 222 : 34);
+    assert.equal(staff.columns.length,expanded ? 233 : 34);
     const annual = staff.columns.findIndex(c=>c.key==="annual");
     const next = staff.columns.findIndex(c=>c.key==="next");
     assert.equal(staff.totals[annual],values("cost")[14]);
-    assert.equal(staff.totals[6],20);
+    assert.equal(staff.totals[5],20);
     assert.equal(staff.totals[next],-10);
     assert.equal(staff.totals[staff.columns.findIndex(c=>c.key==="cost")],-220);
     const filtered = staffReport(model.people,2027,1,expanded,"a");
@@ -168,6 +169,81 @@ test("declining both transfers leaves actuals in month, next roster stops old fo
   assert.equal(b.previous, null);
   assert.equal(b.months[11].cost, 5);
   assert.equal(b.months[12], undefined);
+});
+
+test("inclusive employment weekdays affect forecasts and FTE, never the monthly base or actuals", () => {
+  const person = {name:"A", monthly:-2300, actual:-44, start:"15.02.2027",end:"2027-03-05",rate:0.5,
+    center:"Центр",role:"Инженер"};
+  const slots = {1:{rows:[person]},2:{hours:100}};
+  const {people:[a]} = calculate(2027,slots);
+  assert.equal(a.months[1].cost,-44);
+  assert.equal(a.months[2].cost,-1150);
+  assert.equal(a.months[2].hourly,-23);
+  assert.equal(a.months[3].cost,-500);
+  assert.equal(a.months[4].cost,0);
+  assert.equal(a.months[4].monthly,-2300);
+  assert.deepEqual(a.calendar.slice(1,5).map(c=>c.worked),[0,10,5,0]);
+  const {totals} = centerReport([a],2027);
+  assert.equal(totals[14],-1694);
+  assert.equal(totals[17],-1694);
+  assert.equal(totals[18],-825);
+  assert.ok(Math.abs(totals[19] - (0.25 + 0.5*5/23)/12)<1e-10);
+  // A later actual absorbs the gap, including the prorated February forecast.
+  slots[3] = {rows:[{...person,actual:-1700}]};
+  assert.equal(calculate(2027,slots).people[0].months[3].cost,-506);
+});
+
+test("empty, one-sided, weekend-only and single-day intervals", () => {
+  const rows = [{},{start:"2027-03-01"},{end:"2027-01-31"},
+    {start:"06.02.2027",end:"07.02.2027"},{start:"1.2.2027",end:"1.2.2027"}]
+    .map((dates,i)=>({name:"A"+i,monthly:200,rate:1,...dates}));
+  const {people} = calculate(2027,{1:{rows}});
+  assert.deepEqual(people.map(p=>p.months[2].cost),[200,0,0,0,10]);
+  assert.deepEqual(people.map(p=>p.months[3].cost),[200,200,0,0,0]);
+  assert.ok(Number.isNaN(calendarDate("29.02.2027")));
+  assert.equal(calendarDate("29.02.2028"),Date.UTC(2028,1,29));
+});
+
+test("rates follow the previous filled month, backfill from first and respect zero and manual overrides",async ()=>{
+  const record = rate=>({name:"A",center:"X",role:"R",monthly:100,rate});
+  const base = {3:{rows:[record(null)]},4:{rows:[record(0.5)]},7:{rows:[record(0)]},9:{rows:[record(1)]}};
+  const read = slots=>calculate(2027,slots).people[0];
+  const rates = slots=>read(slots).calendar.slice(1).map(a=>a.rate);
+  assert.deepEqual(rates(base),[.5,.5,.5,.5,.5,.5,0,0,1,1,1,1]);
+  assert.equal(read(base).months[8].cost,100);
+  assert.equal(read(base).months[2],undefined);
+  assert.equal(read({3:base[3]}).calendar[1].fte,0);
+  assert.equal(read({3:base[3]}).calendar[1].rate,null);
+  const update = setRate(setRate(base,5,"a",.75),7,"a",.25);
+  assert.deepEqual(rates(update),[.5,.5,.5,.5,.75,.75,.25,.25,1,1,1,1]);
+  assert.deepEqual(setRate(setRate(update,7,"a",null),5,"a",null),base);
+  assert.throws(()=>setRate(base,1,"a",-1),RangeError);
+  const key = await readKeyFile(newKeyFile());
+  const months = await protect(update,key,1,2027,3);
+  const restored = await reveal({months,owner:1,year:2027,revision:3,keyId:key.id},key);
+  assert.deepEqual(rates(restored),rates(update));
+  const staff = staffReport([read(restored)],2027,3,true);
+  assert.deepEqual(staff.rows[0].filter((_,i)=>staff.columns[i].key==="rate"),rates(update));
+});
+
+test("centers split salary and transfers by assignment, pooling employee-month medians and weighted staffing",()=>{
+  const jan = {name:"A",center:"X",role:"R",rate:.5,actual:100,paid:120,monthly:120,bonusYtd:500};
+  const jul = {...jan,center:"Y",role:"S",rate:1,actual:840,paid:820,monthly:200};
+  const b = {name:"B",center:"Y",role:"R",rate:1,actual:50,monthly:50,end:"31.01.2027"};
+  const c = {name:"C",center:" x ",role:"r",rate:.25,actual:60,monthly:60,end:"31.01.2027"};
+  const slots = {1:{rows:[jan,b,c],takePrevious:true,overhead:900},7:{rows:[jul],takeNext:true}};
+  const model = calculate(2027,slots);
+  const {roles,rows:[x,y],totals} = centerReport(model.people,2027);
+  assert.deepEqual(roles,["R","S"]);
+  assert.deepEqual(x.slice(0,4),["X",-20,180,120]);
+  assert.deepEqual(x.slice(14,19),[780,null,760,780,120]);
+  assert.deepEqual(y.slice(14,19),[1150,40,1190,50,50]);
+  assert.deepEqual(y.slice(20),[1100,200,.5]);
+  assert.equal(totals[16],overviewReport(model,2027).rows.find(r=>r.key==="cost").values[14]);
+  assert.equal(totals[14],totals[17]+totals[20]);
+  assert.equal(totals[18],120);
+  assert.equal(totals[19],(.5*6+1+.25)/12);
+  assert.equal(totals[22],.5);
 });
 
 test("ciphertext is bound to the key, owner, year, revision and complete set of periods", async () => {
