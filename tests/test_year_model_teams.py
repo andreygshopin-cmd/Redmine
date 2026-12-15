@@ -10,6 +10,7 @@ from tests.test_year_model import environment, snapshot
 
 
 TRANSFER_NAMES = {"Сотрудники с других направлений", "Отдали другим направлениям"}
+DIRECTION_NAMES = TRANSFER_NAMES | {"Накладные и АХЧ"}
 COMPANY_NAMES = TRANSFER_NAMES | {"Накладные", "АХЧ", "Распределяем по другим направлениям"}
 
 
@@ -23,6 +24,13 @@ def edit_team(client, direction_id, name, **changes):
 
 def edit_cost(client, direction_id, name, amount, month=1, copy_forward=True):
     return edit_team(client, direction_id, name, monthly_cost=amount, cost_month=month, copy_forward=copy_forward)
+
+
+def allocated(direction):
+    row, = [team for team in direction["teams"] if team.get("team_role") == "direction_overhead"]
+    assert row["calculated"] and row["name"] == "Накладные и АХЧ"
+    assert row["previous_year_cost"] == row["next_year_cost"] == 0
+    return row
 
 
 def test_bulk_team_costs_convert_rubles_keep_metadata_and_record_one_version_per_team(environment):
@@ -73,7 +81,7 @@ def test_company_office_and_overhead_transfer_recalculates_distribution(environm
                "rubles": [-100000, -2000000, None] + [-2000000] * 10 + [200000]}
     payload = {"owner": 7, "teams": [edit, expense]}
     assert client.put(path, json=payload).json() == {"updated": 2}
-    after = snapshot(client)["directions"][-1]
+    alpha, beta, after = snapshot(client)["directions"]
     teams = {t["name"]: t for t in after["teams"]}
     assert teams["АХЧ"]["team_role"] == "company_achh"
     assert teams["АХЧ"]["monthly_costs"] == [-1.25] + [-0.4] * 11
@@ -81,7 +89,11 @@ def test_company_office_and_overhead_transfer_recalculates_distribution(environm
     distribution = teams["Распределяем по другим направлениям"]
     assert distribution["monthly_costs"] == [3.25] + [2.4] * 11
     assert (distribution["previous_year_cost"], distribution["next_year_cost"]) == (-0.2, 0.3)
-    assert after["summary"] == company["summary"]
+    assert allocated(alpha)["monthly_costs"] == [-2.708333] + [-2] * 11
+    assert allocated(beta)["monthly_costs"] == [-0.541667] + [-0.4] * 11
+    assert after["team_annual_cost"] == -101.65
+    assert after["summary"]["costs"] == [-109.65, 0, 0]
+    assert after["summary"]["balance"] == [-77.31, -62.31, -55.31]
 
 
 def test_overhead_is_independent_of_named_teams_and_checks_revision(environment):
@@ -114,8 +126,11 @@ def test_team_cost_batch_rejects_stale_ambiguous_and_invalid_edits_atomically(en
     def write(other):
         return client.put(path, json={"owner": 7, "teams": [row(first), other]})
     before = snapshot(client)
-    built_in = next(t for t in before["items"] if t.get("team_role") == "overhead_distribution")
-    for edit, expected in [(row(first), 409), (row(built_in), 409), (dict(row(second), revision=99), 409),
+    for role in ("overhead_distribution", "direction_overhead", "staff_given", "staff_received"):
+        built_in = next(t for t in before["items"] if t.get("team_role") == role)
+        assert write(row(built_in)).status_code == 409
+        assert snapshot(client) == before
+    for edit, expected in [(row(first), 409), (dict(row(second), revision=99), 409),
                            (dict(row(second), rubles=[0] * 13), 422), (dict(row(second), rubles=[1] * 14), 422),
                            (dict(row(second), rubles=[-0.1] * 14), 422), (dict(row(second), name="unexpected"), 422)]:
         assert write(edit).status_code == expected
@@ -202,7 +217,8 @@ def test_adjacent_years_distribution_and_validation(environment):
         assert edit_team(client, company["id"], "Накладные", **{key: "NaN"}).status_code == 422
     assert edit_team(client, company["id"], "Накладные", previous_year_cost="-1,3", next_year_cost="0,6").status_code == 200
     assert edit_team(client, company["id"], "АХЧ", previous_year_cost="-0,1", next_year_cost="-0,2").status_code == 200
-    current = snapshot(client)["directions"][-1]
+    alpha, beta, current = snapshot(client)["directions"]
+    assert allocated(alpha)["annual_cost"] == allocated(beta)["annual_cost"] == 0
     calculated = next(team for team in current["teams"] if team["calculated"])
     assert (calculated["previous_year_cost"], calculated["next_year_cost"]) == (1.4, -0.4)
     assert calculated["annual_cost"] == 1
@@ -214,15 +230,17 @@ def test_existing_and_new_directions_have_exact_required_rows(environment):
     client, _, _ = environment
     for direction in snapshot(client)["directions"]:
         defaults = [team for team in direction["teams"] if team.get("team_role")]
-        assert {team["name"] for team in defaults} == (COMPANY_NAMES if direction["company"] else TRANSFER_NAMES)
+        expected = COMPANY_NAMES if direction["company"] else DIRECTION_NAMES
+        assert {team["name"] for team in defaults} == expected
+        assert len(defaults) == len(expected)
         assert all(team["monthly_costs"] == [0] * 12 for team in defaults)
     response = client.post("/api/year-model/items", json={"year": 2028, "kind": "direction", "data": {"name": "New"}})
     assert response.status_code == 200
     data = snapshot(client, year=2028)
     assert len(data["directions"]) == 2
-    assert {team["name"] for team in data["directions"][0]["teams"]} == TRANSFER_NAMES
+    assert {team["name"] for team in data["directions"][0]["teams"]} == DIRECTION_NAMES
     assert {team["name"] for team in data["directions"][1]["teams"]} == COMPANY_NAMES
-    assert all(item["name"] != "Накладные и АХЧ" for item in data["items"])
+    assert sum(item.get("team_role") == "direction_overhead" for item in data["items"]) == 1
 
 
 @pytest.mark.parametrize("has_role", [True, False])
@@ -243,7 +261,8 @@ def test_company_office_rename_preserves_costs_and_history(environment, has_role
     current = snapshot(client)
     assert len(current["items"]) == len(plan["items"])
     company = current["directions"][-1]
-    assert company["summary"] == plan["directions"][-1]["summary"]
+    assert company["summary"]["costs"] == [-93, 0, 0]
+    assert company["monthly_costs"] == [-7] * 11 + [-8]
     renamed, = [team for team in company["teams"] if team["name"] == "АХЧ"]
     assert renamed["id"] == office["id"] and renamed["revision"] == 2
     assert renamed["attention"] and renamed["note"] == "Keep"
@@ -278,7 +297,7 @@ def test_backfill_preserves_existing_named_row_history_and_amounts(environment):
     historical = snapshot(client, as_of="2026-01-02")
     store._ready_engine = None
     migrated = snapshot(client)
-    assert len(migrated["items"]) == 20
+    assert len(migrated["items"]) == 22
     adopted = next(item for item in migrated["items"] if item["id"] == keep["id"])
     assert adopted["monthly_costs"] == ["-0.25"] * 12
     assert adopted["note"] == "Keep this comment" and adopted["attention"]
@@ -290,6 +309,35 @@ def test_backfill_preserves_existing_named_row_history_and_amounts(environment):
     assert len(client.get(f'/api/year-model/items/{keep["id"]}/history').json()["versions"]) == 2
 
 
+def test_existing_year_gets_allocation_once_without_changing_past_snapshots(environment):
+    client, _, engine = environment
+    alpha, beta, company = snapshot(client)["directions"]
+    assert edit_cost(client, company["id"], "Накладные", "-6").status_code == 200
+    existing_id, missing_id = allocated(alpha)["id"], allocated(beta)["id"]
+    # Simulate a previous release with a manually entered namesake in Alpha.
+    with engine.begin() as conn:
+        conn.execute(delete(store.versions).where(store.versions.c.entity_id == missing_id))
+        conn.execute(delete(store.entities).where(store.entities.c.id == missing_id))
+        conn.execute(update(store.versions).where(store.versions.c.entity_id == existing_id).values(data={
+            "direction_id": alpha["id"], "name": "Накладные и АХЧ", "monthly_cost": "-0.5",
+            "previous_year_cost": "2", "next_year_cost": "-3", "note": "Check", "attention": True,
+        }))
+        conn.execute(update(store.versions).values(recorded_at=datetime(2026, 1, 1, tzinfo=UTC)))
+    original = snapshot(client, as_of="2026-01-02")
+    store._ready_engine = None
+    migrated = snapshot(client)
+    a, b, c = migrated["directions"]
+    assert allocated(a)["id"] == existing_id and allocated(a)["revision"] == 2
+    assert allocated(a)["note"] == "Check" and allocated(a)["attention"]
+    assert allocated(a)["monthly_costs"] == [-5] * 12 and allocated(b)["monthly_costs"] == [-1] * 12
+    assert c["monthly_costs"] == [-12] * 12
+    assert snapshot(client, as_of="2026-01-02") == original
+    history = client.get(f"/api/year-model/items/{existing_id}/history").json()["versions"]
+    assert history[1]["monthly_cost"] == "-0.5" and history[1]["previous_year_cost"] == "2"
+    store._ready_engine = None
+    assert snapshot(client) == migrated
+
+
 def test_distribution_recalculates_each_month_with_opposite_sign_and_exports(environment):
     client, _, engine = environment
     company = snapshot(client)["directions"][-1]
@@ -298,16 +346,19 @@ def test_distribution_recalculates_each_month_with_opposite_sign_and_exports(env
     with engine.begin() as conn:
         conn.execute(update(store.versions).values(recorded_at=datetime(2026, 1, 1, tzinfo=UTC)))
     assert edit_cost(client, company["id"], "Накладные", "-0,5", month=7).status_code == 200
-    current = snapshot(client)["directions"][-1]
+    alpha, beta, current = snapshot(client)["directions"]
     rows = {team["name"]: team for team in current["teams"]}
     distributed = rows["Распределяем по другим направлениям"]
     assert distributed["calculated"] is True
     assert distributed["monthly_costs"] == [0.358023] * 6 + [0.734567] * 6
     assert distributed["annual_cost"] == 6.55554
     assert sum(rows[name]["annual_cost"] for name in ["Накладные", "АХЧ", "Распределяем по другим направлениям"]) == pytest.approx(0)
-    assert current["monthly_costs"] == [-6] * 12
-    assert current["summary"]["costs"] == [-80, 0, 0]
-    old = snapshot(client, as_of="2026-01-02")["directions"][-1]
+    assert allocated(alpha)["monthly_costs"] == [-0.298353] * 6 + [-0.612139] * 6
+    assert allocated(beta)["monthly_costs"] == [-0.059670] * 6 + [-0.122428] * 6
+    assert current["monthly_costs"] == [-6.358023] * 6 + [-6.734567] * 6
+    assert current["summary"]["costs"] == [-86.55554, 0, 0]
+    old_alpha, _, old = snapshot(client, as_of="2026-01-02")["directions"]
+    assert allocated(old_alpha)["monthly_costs"] == [-0.298353] * 12
     assert next(team for team in old["teams"] if team["calculated"])["monthly_costs"] == [0.358023] * 12
     filtered = snapshot(client, confidence="", without_crm=True)["directions"][-1]
     assert next(team for team in filtered["teams"] if team["calculated"])["monthly_costs"] == distributed["monthly_costs"]
@@ -315,6 +366,67 @@ def test_distribution_recalculates_each_month_with_opposite_sign_and_exports(env
     exported = next(row for row in book["Команды"].values if row[1] == "Распределяем по другим направлениям")
     assert list(exported[3:15]) == distributed["monthly_costs"]
     assert exported[16] == distributed["annual_cost"]
+    shares = [row for row in book["Команды"].values if row[1] == "Накладные и АХЧ"]
+    assert [row[0] for row in shares] == ["Alpha", "Beta"]
+    for direction, row in zip([alpha, beta], shares):
+        assert list(row[3:15]) == allocated(direction)["monthly_costs"]
+        assert row[16] == allocated(direction)["annual_cost"]
+    assert next(row[2] for row in book["Резюме"].values if row[:2] == ("Компания", "Затраты")) == -86.55554
+
+
+def test_salary_shares_follow_each_month_and_signed_transfers_only(environment):
+    client, _, _ = environment
+    alpha, beta, company = snapshot(client)["directions"]
+    assert edit_cost(client, company["id"], "Накладные", "-1").status_code == 200
+    assert edit_cost(client, company["id"], "АХЧ", "-0.2").status_code == 200
+    assert edit_cost(client, alpha["id"], "Отдали другим направлениям", "2", 2, False).status_code == 200
+    assert edit_cost(client, beta["id"], "Сотрудники с других направлений", "-2", 2, False).status_code == 200
+    assert edit_cost(client, alpha["id"], "Team 0", "0", 3, False).status_code == 200
+    assert edit_team(client, beta["id"], "Team 2", previous_year_cost="-50", next_year_cost="10").status_code == 200
+    assert client.post("/api/year-model/items", json={"year": 2027, "kind": "team",
+        "data": {"name": "Direct company cost", "direction_id": company["id"], "monthly_cost": "-8"}}).status_code == 200
+    assert client.post("/api/year-model/items", json={"year": 2027, "kind": "decision",
+        "data": {"name": "Cost", "direction_id": alpha["id"], "amount": "-30",
+                 "expected_date": "2027-01-01", "confidence": "high"}}).status_code == 200
+    a, b, consolidated = snapshot(client)["directions"]
+    assert allocated(a)["monthly_costs"] == [-1, -0.6, -0.9] + [-1] * 9
+    assert allocated(b)["monthly_costs"] == [-0.2, -0.6, -0.3] + [-0.2] * 9
+    assert allocated(a)["overhead_percent"][:3] == pytest.approx([100 * 5 / 6, 50, 75])
+    assert a["monthly_costs"][:3] == [-6, -3.6, -3.9]
+    assert a["summary"]["costs"] == [-97.5, 0, 0]
+    assert consolidated["monthly_costs"] == [-15.2, -15.2, -13.2] + [-15.2] * 9
+    filtered = snapshot(client, confidence="", without_crm=True)["directions"]
+    assert allocated(filtered[0]) == allocated(a)
+    assert allocated(filtered[1]) == allocated(b)
+
+
+def test_no_payroll_keeps_expense_in_company_without_negative_weights(environment):
+    client, _, _ = environment
+    alpha, beta, company = snapshot(client)["directions"]
+    assert edit_cost(client, company["id"], "АХЧ", "-1").status_code == 200
+    assert edit_cost(client, alpha["id"], "Отдали другим направлениям", "5", 1, False).status_code == 200
+    assert edit_cost(client, beta["id"], "Отдали другим направлениям", "1", 1, False).status_code == 200
+    assert edit_cost(client, alpha["id"], "Отдали другим направлениям", "6", 2, False).status_code == 200
+    a, b, c = snapshot(client)["directions"]
+    assert allocated(a)["monthly_costs"][:2] == [0, 0]
+    assert allocated(b)["monthly_costs"][:2] == [0, -1]
+    assert c["unallocated_months"] == [1]
+    assert next(t for t in c["teams"] if t["calculated"])["monthly_costs"] == [0] + [1] * 11
+    assert c["monthly_costs"] == [-1, -1] + [-7] * 10
+
+
+def test_allocation_comment_survives_recalculation_without_storing_amounts(environment):
+    client, _, _ = environment
+    alpha, _, company = snapshot(client)["directions"]
+    assert edit_team(client, alpha["id"], "Накладные и АХЧ", note="Review", attention=True).status_code == 200
+    assert edit_cost(client, company["id"], "Накладные", "-6").status_code == 200
+    model = snapshot(client)
+    team = allocated(model["directions"][0])
+    assert team["note"] == "Review" and team["attention"] and team["annual_cost"] == -60
+    raw = next(item for item in model["items"] if item["id"] == team["id"])
+    assert raw["revision"] == 2 and "monthly_costs" not in raw
+    assert client.post("/api/year-model/items", json={"year": 2027, "kind": "team",
+        "data": {"name": team["name"], "direction_id": alpha["id"]}}).status_code == 422
 
 
 @pytest.mark.parametrize("change", [
@@ -322,9 +434,10 @@ def test_distribution_recalculates_each_month_with_opposite_sign_and_exports(env
     {"previous_year_cost": "1"}, {"next_year_cost": "-1"},
     {"team_role": "staff_given"}, {"name": "Renamed"},
 ])
-def test_distribution_cannot_be_overridden_through_api(environment, change):
+@pytest.mark.parametrize("role", ["overhead_distribution", "direction_overhead"])
+def test_distribution_cannot_be_overridden_through_api(environment, change, role):
     client, _, _ = environment
-    item = next(item for item in snapshot(client)["items"] if item.get("team_role") == "overhead_distribution")
+    item = next(item for item in snapshot(client)["items"] if item.get("team_role") == role)
     payload = {"year": 2027, "kind": "team", "revision": item["revision"],
                "data": {"name": item["name"], "direction_id": item["direction_id"], **change}}
     path = f'/api/year-model/items/{item["id"]}'

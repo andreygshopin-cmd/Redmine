@@ -1,6 +1,6 @@
 """Annual company model: validation, scenario totals and protected HTTP routes."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
@@ -16,7 +16,7 @@ from src.redmine import year_model_store as store
 from src.redmine import year_model_crm
 from src.redmine.config import loadConfig
 from src.redmine.user_access import CFO_ROLE
-from src.redmine.year_model_teams import CALCULATED_ROLE, SIGNED_ROLES, TEAM_NAMES, team_sort_key
+from src.redmine.year_model_teams import CALCULATED_ROLES, SIGNED_ROLES, TEAM_NAMES, split_overhead, team_sort_key
 
 CONFIDENCE = {"none": "Нет", "low": "Низкая", "medium": "Средняя", "high": "Высокая", "fact": "Факт"}
 DEFAULT_CONFIDENCE = ["low", "medium", "high", "fact"]
@@ -117,7 +117,7 @@ def validate_item(kind, year, data, items, old, delete):
         if any(item["kind"] == "team" and item.get("team_role") and item["id"] != (old or {}).get("id")
                and item["direction_id"] == direction["id"] and item["name"].casefold() == name.casefold() for item in items):
             raise ValueError("Такая обязательная строка уже есть в направлении")
-        if role == CALCULATED_ROLE:
+        if role in CALCULATED_ROLES:
             if any(key in data for key in ("cost_month", "copy_forward", "monthly_cost", "monthly_costs", *YEAR_COST_KEYS)):
                 raise ValueError("Сумма рассчитывается автоматически из строк «Накладные» и «АХЧ»")
             return clean
@@ -171,27 +171,77 @@ def validate_item(kind, year, data, items, old, delete):
     return clean
 
 
+def allocate_team_costs(directions, teams):
+    """Calculate from the selected snapshot, before any summaries or event filters."""
+    periods = len(MONTHS) + len(YEAR_COST_KEYS)
+    costs = {}
+    recipients = []
+    payroll = {}
+    overhead = [Decimal(0)] * periods
+    distribution = None
+    for direction in directions:
+        salaries = [Decimal(0)] * len(MONTHS)
+        for team in teams[direction["id"]]:
+            role = team.get("team_role")
+            if role == "overhead_distribution":
+                distribution = team["id"]
+                continue
+            if role == "direction_overhead":
+                recipients.append(team)
+                costs[team["id"]] = [Decimal(0)] * periods
+                continue
+            values = team_period_costs(team)
+            costs[team["id"]] = values
+            if role in {"company_overhead", "company_achh"}:
+                overhead = [a + b for a, b in zip(overhead, values)]
+            elif not direction.get("company"):
+                # Ordinary teams and both signed staff transfers, January to December.
+                salaries = [a + b for a, b in zip(salaries, values[1:-1])]
+        payroll[direction["id"]] = [max(0, -int(value.scaleb(6))) for value in salaries]
+    if distribution:
+        # Preserve the existing offset for adjacent years and pre-allocation snapshots.
+        costs[distribution] = [-value for value in overhead]
+    percent = {team["id"]: [] for team in recipients}
+    unallocated = []
+    if not recipients and any(not d.get("company") for d in directions):
+        # A snapshot from before the direction rows were introduced.
+        return costs, percent, unallocated
+    for month, amount in enumerate(overhead[1:-1], 1):
+        weights = [payroll[team["direction_id"]][month - 1] for team in recipients]
+        total = sum(weights)
+        if not total and amount and distribution:
+            # Leave the expense in the company instead of cancelling it.
+            costs[distribution][month] = Decimal(0)
+            unallocated.append(month)
+        for team, weight, share in zip(recipients, weights, split_overhead(amount, weights)):
+            costs[team["id"]][month] = share
+            percent[team["id"]].append(100 * weight / total if total else 0)
+    return costs, percent, unallocated
+
+
 def summarize(items, confidence, without_crm=False):
     """Keep full precision; round only at the presentation boundary."""
     directions = sorted([dict(item) for item in items if item["kind"] == "direction"],
                         key=lambda item: (bool(item.get("company")), item.get("order", 0), item["name"]))
+    grouped = defaultdict(list)
+    for item in items:
+        if item["kind"] == "team":
+            grouped[item["direction_id"]].append(item)
+    amounts, percent, unallocated = allocate_team_costs(directions, grouped)
     zero = Decimal(0)
     for direction in directions:
         children = [item for item in items if item.get("direction_id") == direction["id"]]
         teams = []
         periods = [zero] * (len(MONTHS) + len(YEAR_COST_KEYS))
-        direction_teams = [item for item in children if item["kind"] == "team"]
-        for item in sorted(direction_teams, key=team_sort_key):
-            calculated = item.get("team_role") == CALCULATED_ROLE
-            if calculated:
-                sources = [team_period_costs(team) for team in direction_teams
-                           if team.get("team_role") in {"company_overhead", "company_achh"}]
-                values = [-sum((costs[i] for costs in sources), zero) for i in range(len(periods))]
-            else:
-                values = team_period_costs(item)
+        for item in sorted(grouped[direction["id"]], key=team_sort_key):
+            calculated = item.get("team_role") in CALCULATED_ROLES
+            values = amounts[item["id"]]
             periods = [a + b for a, b in zip(periods, values)]
-            teams.append({**item, "calculated": calculated, **period_fields(values),
-                          "annual_cost": float(sum(values, zero))})
+            team = {**item, "calculated": calculated, **period_fields(values),
+                    "annual_cost": float(sum(values, zero))}
+            if item["id"] in percent:
+                team["overhead_percent"] = percent[item["id"]]
+            teams.append(team)
         events = sorted([{**item, "has_crm": year_model_crm.has_crm_reference(item)}
                          for item in children if item["kind"] in {"topic", "decision"}
                          and item["confidence"] in confidence], key=lambda item: (item["expected_date"], item["name"]))
@@ -217,6 +267,7 @@ def summarize(items, confidence, without_crm=False):
                                   "costs": costs, "revenue": revenue, "decisions": decisions})
     company = next((direction for direction in directions if direction.get("company")), None)
     if company:
+        company["unallocated_months"] = unallocated
         for direction in directions:
             if direction is company:
                 continue

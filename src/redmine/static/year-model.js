@@ -20,6 +20,10 @@
   ];
   const periodLabel = period => period.month ? `${period.label} ${model.year}` : `${model.year + period.offset} год`;
   const periodCost = (team,period) => period.month ? teamCosts(team)[period.month-1] : team[period.key] ?? 0;
+  const costFormulas = {
+    direction_overhead: "С января по декабрь делим накладные и АХЧ пропорционально затратам на зарплату за месяц. В зарплату входят обычные команды и оба перевода сотрудников с их знаками. Суммы соседних лет не распределяются.",
+    overhead_distribution: "Строка компенсирует распределённые накладные и АХЧ. Если за месяц нет зарплатных затрат ни у одного направления, расходы остаются в «Компании». В соседних годах сумма равна −(«Накладные» + «АХЧ»).",
+  };
   let model = null, editing = null, controller = null, currentQuery = "", busy = false;
   let dateEdited = false, dayTimer = null, nextDayAt = 0;
   let collapsedDirections = new Set(), preferencesReady = false, savedYear = null;
@@ -208,7 +212,17 @@
       const value = fmt(periodCost(team,period));
       const label = `${esc(team.name)}, ${periodLabel(period)}`;
       if (team.company) return `<span class="team-cost company-total" title="Все команды · ${periodLabel(period)} · ${value} млн ₽">${value}</span>`;
-      if (team.calculated) return `<span class="team-cost" aria-label="${label}: ${value} млн ₽, расчет" title="Рассчитывается автоматически: −(Накладные + АХЧ)">${value}</span>`;
+      if (team.calculated) {
+        let formula = "−(Накладные + АХЧ)";
+        if (team.team_role === "direction_overhead") {
+          if (!period.month) return '<span class="team-cost" title="За соседние годы распределения нет"></span>';
+          formula = `Доля затрат на зарплату за месяц — ${fmt(team.overhead_percent[period.month-1])} %`;
+        } else if (period.month && model.directions.find(d=>d.company)?.unallocated_months?.includes(period.month)) {
+          formula = "Нет зарплатных затрат по направлениям. Расходы остаются в «Компании»";
+        }
+        const detail = `${label} · ${value} млн ₽ · ${formula}`;
+        return `<span class="team-cost" aria-label="${detail}" title="${detail}">${value}</span>`;
+      }
       return `<button type="button" class="team-cost" data-team-cost="${esc(team.id)}" data-period="${index}" aria-label="Затраты: ${label}" title="${label} · ${value} млн ₽">${value}</button>`;
     });
     return `<div class="team-costs ${team.calculated ? 'calculated-costs' : ''}">${cells.join("")}</div>`;
@@ -260,6 +274,10 @@
       $("overview").innerHTML = metrics.map(([label,value,note])=>`<div class="metric"><span class="metric-label">${label}</span><span class="metric-value">${fmt(value)}</span><small>${note}</small></div>`).join("");
     }
     const messages = [];
+    if (company?.unallocated_months?.length) {
+      const labels = company.unallocated_months.map(month => months[month-1].toLowerCase());
+      messages.push(`Накладные и АХЧ за ${labels.join(", ")} остались в «Компании», поскольку у направлений нет затрат на зарплату.`);
+    }
     if (isHistorical()) messages.push('Исторический срез доступен только для просмотра. <button id="openToday" class="button">Открыть на сегодня</button>');
     if (!model.directions.length) messages.push(`На выбранную дату данных за ${model.year} год нет. Предварительное заполнение находится в 2027 году.${model.year !== 2027 ? ' <button id="openSeedYear" class="button">Открыть 2027</button>' : ''}`);
     $("notice").hidden = !messages.length; $("notice").innerHTML = messages.join("<br>");
@@ -287,7 +305,7 @@
     return `<section class="crm-note-help full" aria-label="Форматы примечания CRM"><strong>Привязка темы к CRM</strong><p>Нажмите на формат, чтобы вставить его первой строкой. Затем укажите нужные значения.</p>${crmNoteTemplates.map(([template,description],index)=>`<div><button type="button" class="crm-note-template" data-crm-template="${index}" title="Вставить первой строкой">${esc(template)}</button><small>${esc(description)}</small></div>`).join("")}<p>Строк каждого формата может быть несколько. Все источники объединяются, повторы считаются один раз.</p></section>`;
   }
   function openEditor(kind, item=null, directionId="", defaults={}, costPeriod=null) {
-    if (!model || costPeriod && item?.team_role === "overhead_distribution") return;
+    if (!model || costPeriod && costFormulas[item?.team_role]) return;
     editing = {kind,item,costPeriod}; $("editError").textContent=""; $("history").hidden=true; $("history").innerHTML="";
     const d = item || defaults, historical = isHistorical();
     $("editorTitle").textContent = `${item ? '' : 'Новое: '}${kinds[kind]}${historical ? ' · просмотр' : ''}`;
@@ -298,7 +316,7 @@
       const directions = model.directions.filter(dir=>!d.team_role || dir.id === d.direction_id).map(dir=>[dir.id,dir.name]);
       fields += field("direction_id","Направление",d.direction_id || directionId,{required:true,full:true,choices:directions});
       if (kind === "team") {
-        if (d.team_role === "overhead_distribution") fields += '<p class="field-note full">В каждом столбце сумма равна −(«Накладные» + «АХЧ»). Все три строки входят в затраты и в сумме дают ноль. Для изменения суммы отредактируйте исходные строки.</p>';
+        if (costFormulas[d.team_role]) fields += `<p class="field-note full">${costFormulas[d.team_role]}</p>`;
         else if (item) fields += '<p class="field-note full">Чтобы изменить затраты, щёлкните сумму в столбце нужного месяца или года.</p>';
         else {
           fields += field("cost_month","Начиная с месяца",1,{choices:months.map((month,index)=>[index+1,month])});

@@ -53,7 +53,7 @@ def test_seed_and_company_consolidation(environment):
     client, _, engine = environment
     data = snapshot(client)
     assert len(data["directions"]) == 3
-    assert len([item for item in data["items"] if item["kind"] == "team"]) == 12
+    assert len([item for item in data["items"] if item["kind"] == "team"]) == 14
     assert len([item for item in data["items"] if item["kind"] == "topic"]) == 4
     company = data["directions"][-1]
     assert company["name"] == "Компания"
@@ -69,12 +69,12 @@ def test_seed_and_company_consolidation(environment):
     assert alpha["summary"]["costs"] == [-60, 0, 0]
     assert alpha["summary"]["revenue"] == [32.34, 15, 0]
     assert alpha["summary"]["revenue_total"] == [32.34, 47.34, 47.34]
-    assert [team["annual_cost"] for team in alpha["teams"]] == [-24, -36, 0, 0]
+    assert [team["annual_cost"] for team in alpha["teams"]] == [-24, -36, 0, 0, 0]
     # Restart and repeated reads never duplicate seeds, including edited/deleted seeds.
     store._ready_engine = None
-    assert len(snapshot(client)["items"]) == len(data["items"]) == 20
+    assert len(snapshot(client)["items"]) == len(data["items"]) == 22
     assert client.post("/api/year-model/import", json=sample_import()).json()["already_imported"] is True
-    assert len(snapshot(client)["items"]) == 20
+    assert len(snapshot(client)["items"]) == 22
 
 
 def test_reference_balance_and_decisions():
@@ -332,7 +332,7 @@ def test_defaults_empty_filters_and_export(environment):
     assert book.sheetnames == ["Резюме","Темы и решения","Команды","Направления"]
     assert book["Темы и решения"].max_row == 2
     assert book["Темы и решения"]["E2"].value == 12.34
-    assert book["Команды"].max_row == 13
+    assert book["Команды"].max_row == 15
     assert book["Резюме"].freeze_panes == "C3"
     assert list(book["Резюме"].values)[-1][2:] == (-59.66, -59.66, -59.66)
     summary_rows = list(book["Резюме"].values)[2:]

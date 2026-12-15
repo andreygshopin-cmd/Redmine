@@ -12,7 +12,7 @@ from sqlalchemy import (
 
 from src.redmine import db
 from src.redmine.dates import getSnapshotTimezone
-from src.redmine.year_model_teams import CALCULATED_ROLE, LEGACY_TEAM_NAMES, TEAM_NAMES, default_roles
+from src.redmine.year_model_teams import CALCULATED_ROLES, LEGACY_TEAM_NAMES, TEAM_NAMES, default_roles
 
 metadata = MetaData()
 entities = Table(
@@ -147,18 +147,17 @@ def _ensure_default_teams(conn, year, actor, now):
                 data = {key: value for key, value in existing.items()
                         if key not in {"id", "kind", "year", "revision", "recorded_at", "actor"}}
                 data.update(team_role=role, name=TEAM_NAMES[role])
-                if role == CALCULATED_ROLE:
-                    data.pop("monthly_cost", None)
-                    data.pop("monthly_costs", None)
+                if role in CALCULATED_ROLES:
+                    for field in ("monthly_cost", "monthly_costs", "previous_year_cost", "next_year_cost"):
+                        data.pop(field, None)
                 conn.execute(insert(versions).values(entity_id=existing["id"], revision=existing["revision"] + 1,
                                                      recorded_at=now, actor=actor, data=data))
                 existing["team_role"] = role
             else:
                 data = {"name": TEAM_NAMES[role], "direction_id": direction["id"], "team_role": role,
-                        "monthly_cost": "0", "monthly_costs": ["0"] * 12, "note": "", "attention": False}
-                if role == CALCULATED_ROLE:
-                    data.pop("monthly_cost")
-                    data.pop("monthly_costs")
+                        "note": "", "attention": False}
+                if role not in CALCULATED_ROLES:
+                    data.update(monthly_cost="0", monthly_costs=["0"] * 12)
                 _create(conn, year, "team", data, actor, now)
                 added += 1
     return added
