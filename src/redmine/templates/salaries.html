@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Зарплаты сотрудников · СМС</title>
   <link rel="stylesheet" href="/static/year-model.css?v=16">
-  <link rel="stylesheet" href="/static/salaries.css?v=5">
-  <script type="module" src="/static/salaries.js?v=5"></script>
+  <link rel="stylesheet" href="{{salary_assets}}/salaries.css">
+  <script type="module" src="{{salary_assets}}/payroll-start.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -22,7 +22,9 @@
   <main>
     <div class="line top-controls">
       <label class="inline">Год <input type="number" id="year" min="2000" max="2100" value="{{year}}" autocomplete="off"></label>
-      <span role="status" id="message">Проверяем доступ…</span>
+      <span role="status" id="message">Загружаем форму…</span>
+      <a class="button" id="retry" href="/salaries?year={{year}}">Повторить загрузку</a>
+      <noscript>Для открытия формы включите JavaScript.</noscript>
       <span id="state" hidden></span>
     </div>
     <section class="panel" id="gate">

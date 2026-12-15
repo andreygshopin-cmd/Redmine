@@ -3,12 +3,13 @@
 import base64
 import binascii
 from datetime import UTC, datetime
+from hashlib import sha256
 import json
 from pathlib import Path
 from threading import Lock
 
 from fastapi import Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from sqlalchemy import Column, DateTime, Integer, JSON, MetaData, String, Table, insert, select, text, update
 from starlette.concurrency import run_in_threadpool
 
@@ -18,6 +19,38 @@ from src.redmine.user_access import CFO_ROLE
 
 
 TEMPLATE = Path(__file__).with_name("templates") / "salaries.html"
+
+
+def _asset_root(assets):
+    # A query string on salaries.js is not inherited by its relative imports.
+    # Change the directory of the entire module graph whenever any file changes.
+    digest = sha256(TEMPLATE.read_bytes())
+    for name, content in sorted(assets.items()):
+        digest.update(name.encode())
+        digest.update(sha256(content).digest())
+    return f"/static/payroll/{digest.hexdigest()[:16]}"
+
+
+_STATIC = Path(__file__).with_name("static")
+_ASSETS = {
+    path.name: path.read_bytes()
+    for path in [_STATIC / "salaries.js", _STATIC / "salaries.css", *_STATIC.glob("payroll-*.js")]
+}
+ASSET_ROOT = _asset_root(_ASSETS)
+
+
+def register_salary_assets(app):
+    @app.api_route(f"{ASSET_ROOT}/{{name}}", methods=["GET", "HEAD"], include_in_schema=False)
+    async def salary_asset(name: str):
+        if name not in _ASSETS:
+            raise HTTPException(404)
+        media = "text/css" if name.endswith(".css") else "text/javascript"
+        return Response(_ASSETS[name], media_type=media, headers={
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+        })
+
+
 PRIVATE = {
     "Cache-Control": "private, no-store",
     "Referrer-Policy": "no-referrer",
@@ -157,7 +190,7 @@ def register_salaries(app, require_user, has_role):
         selected = year if year is not None and 2000 <= year <= 2100 else today.year
         month = today.month if selected == today.year else 1
         html = TEMPLATE.read_text(encoding="utf-8").replace("{{year}}", str(selected)).replace("{{month}}", str(month))
-        return HTMLResponse(html, headers=PRIVATE)
+        return HTMLResponse(html.replace("{{salary_assets}}", ASSET_ROOT), headers=PRIVATE)
 
     @app.get("/api/salaries/access")
     def check_access(user=Depends(access)):

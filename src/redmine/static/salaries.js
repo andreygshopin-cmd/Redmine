@@ -56,8 +56,8 @@ function lock() {
 async function request(url, options = {}) {
   const response = await fetch(url, {cache:"no-store", redirect:"error", ...options});
   if (response.status === 401 || response.status === 403) {
-    lock();
-    throw Error();
+    if (snapshot || master) lock();
+    throw Object.assign(new Error(), {status:response.status});
   }
   if (response.status === 409) throw new Error("Данные изменились в другой вкладке. Откройте год заново перед сохранением.");
   if ([413,422].includes(response.status)) throw new Error("Не удалось сохранить данные. Проверьте объём загрузки.");
@@ -355,23 +355,38 @@ async function cancel() {
   }
 }
 
-async function init() {
+export async function init() {
   if (!globalThis.crypto?.subtle || !globalThis.DecompressionStream) {
     message("Для работы с зарплатами нужен современный браузер с поддержкой Web Crypto и HTTPS.", true);
+    $("retry").hidden = false;
     return;
   }
   MONTHS.forEach((name, i) => $("month").add(new Option(name, i + 1)));
   installGrid();
   $("last").textContent = "К итогу за год";
   $("year").value = year;
+  message("Проверяем доступ…");
+  const ticket = generation;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
   try {
-    snapshot = await request(endpoint);
-    if (snapshot.year !== year || !Number.isInteger(snapshot.owner)) throw Error();
+    const data = await request(endpoint, {signal:controller.signal});
+    if (ticket !== generation) return;
+    if (data.year !== year || !Number.isInteger(data.owner) || !data.months || typeof data.months !== "object") throw Error();
+    snapshot = data;
     message("Для открытия данных требуется файл-ключ.");
     controls();
-  } catch {
+  } catch (error) {
+    if (ticket !== generation) return;
     snapshot = null;
-    message("Хранилище недоступно. Проверьте подключение и обновите страницу.", true);
+    controls();
+    $("retry").hidden = false;
+    if (controller.signal.aborted) message("Сервер не ответил за 20 секунд. Повторите загрузку.", true);
+    else if (error.status === 401) message("Сеанс завершён. Повторите загрузку и войдите на сайт.", true);
+    else if (error.status === 403) message("Не удалось подтвердить доступ CFO. Проверьте права учётной записи.", true);
+    else message("Хранилище недоступно. Проверьте подключение и повторите загрузку.", true);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -468,4 +483,3 @@ window.addEventListener("pagehide", clearPrivate);
 window.addEventListener("pageshow", event => { if (event.persisted) lock(); });
 setInterval(() => { if (master && Date.now() - lastAction >= TIMEOUT) lock(); }, 5000);
 setInterval(() => { if (master && !document.hidden) checkSession(); }, 60000);
-init();

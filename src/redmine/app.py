@@ -44,7 +44,7 @@ from src.redmine.bitrix_analysis import (
     buildBitrixSalesAnalysisReport,
 )
 from src.redmine.year_model import register_year_model
-from src.redmine.salaries import register_salaries
+from src.redmine.salaries import register_salaries, register_salary_assets
 from src.redmine.user_access import AccountAccessDenied, CFO_ROLE
 from src.redmine.sync_notifications import SyncReport, notify_sync, safe_error
 from src.redmine.config import loadConfig
@@ -126,6 +126,7 @@ config = loadConfig()
 app = FastAPI(title="Redmine Snapshot Viewer")
 _bitrixCaptureSessions: dict[str, dict[str, object]] = {}
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+register_salary_assets(app)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 SESSION_SECRET = config.sessionSecret or secrets.token_hex(32)
 APP_BUILD_ID = os.getenv("APP_BUILD_ID", "2026-04-28-verify-1")

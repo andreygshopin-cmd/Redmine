@@ -1,13 +1,15 @@
 """Exercise the actual session middleware and user routes, including role transitions."""
 
 from base64 import b64encode
+import re
+from urllib.parse import urljoin
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import StaticPool
 
-from src.redmine import app as web, db
+from src.redmine import app as web, db, salaries
 from src.redmine.user_access import INITIAL_CFO_LOGIN, provision_cfo
 
 LOGIN = {1: INITIAL_CFO_LOGIN, 2: "admin@example.test", 3: "finance@example.test",
@@ -89,6 +91,37 @@ def test_authentication_and_role_matrix(accounts):
     assert post_file(owner, **{"Sec-Fetch-Site": "cross-site"}).status_code == 403
     assert owner.get("/logout").status_code == 303
     assert post_file(owner).status_code == 401
+
+
+def test_payroll_imports_are_versioned_together(accounts):
+    client = browser(1)
+    page = client.get("/salaries?year=2027")
+    root = salaries.ASSET_ROOT
+    assert f'href="{root}/salaries.css"' in page.text
+    assert f'src="{root}/payroll-start.js"' in page.text
+    assert 'id="retry" href="/salaries?year=2027"' in page.text
+    assert "Проверяем доступ" not in page.text
+    assert client.get(f"{root}/salaries.css").headers["content-type"].startswith("text/css")
+    assert client.get(f"{root}/salaries.html").status_code == 404
+    # Follow the entry point, dynamic import and all static ES imports.
+    pending = {f"{root}/payroll-start.js"}
+    seen = set()
+    while pending:
+        path = pending.pop()
+        assert path.startswith(root + "/")
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/javascript")
+        assert "immutable" in response.headers["cache-control"]
+        seen.add(path)
+        for spec in re.findall(r'(?:from\s+|import\()["\x27]([^"\x27]+)', response.text):
+            target = urljoin(path, spec)
+            if target not in seen:
+                pending.add(target)
+    assert {f"{root}/{name}" for name in salaries._ASSETS if name.endswith(".js")} == seen
+    changed = salaries._ASSETS.copy()
+    changed["payroll-tables.js"] += b"// changed"
+    assert salaries._asset_root(changed) != root
 
 
 def test_admin_without_cfo_cannot_assign_or_take_over(accounts):
