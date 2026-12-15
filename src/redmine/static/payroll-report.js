@@ -93,7 +93,7 @@ export function staffReport(people, year, selected, expanded, search = "") {
 }
 
 export const ROLE_LABELS = ["Затраты за год, ₽","Медиана за месяц, ₽","Средняя численность"];
-export const CENTER_COLUMNS = {annual:14, allocated:15, next:16, salary:17};
+export const CENTER_COLUMNS = {annual:14, allocated:15, extra:16, bonus:17, premium:18, next:19, salary:20};
 
 function median(samples) {
   if (!samples.length) return null;
@@ -103,7 +103,7 @@ function median(samples) {
 }
 
 function bucket(name) {
-  return {name, previous:null, next:null, months:Array(12).fill(null), directSalary:0, roles:new Map()};
+  return {name, previous:null, next:null, months:Array(12).fill(null), directSalary:0, paid:{}, roles:new Map()};
 }
 
 function addMonth(group, month, role, amount, assignment) {
@@ -129,6 +129,14 @@ export function centerReport({people,periods},year) {
     return groups.get(key);
   }
   for (const person of people) {
+    // The three paid fields are independent year-to-date snapshots. A later
+    // blank does not supersede an earlier payment, but an explicit zero does.
+    for (const {paid} of SUPPLEMENTS) {
+      const month = person.history.findLastIndex(row => Number.isFinite(row?.[paid]));
+      if (month < 0) continue;
+      const group = centerOf(person.calendar[month]);
+      for (const row of [group,overall]) row.paid[paid] = (row.paid[paid] ?? 0) + person.history[month][paid];
+    }
     for (const side of ["previous","next"]) {
       const transfer = person[side];
       if (transfer == null) continue;
@@ -169,11 +177,13 @@ export function centerReport({people,periods},year) {
       const metric = group.roles.get(key);
       return metric ? [metric.cost,median(metric.samples),metric.fte/12] : [null,null,null];
     });
-    return [group.name,group.previous,...group.months,annual,withOverhead,group.next,all,...metrics];
+    const paid = SUPPLEMENTS.map(item => group.paid[item.paid] ?? null);
+    return [group.name,group.previous,...group.months,annual,withOverhead,...paid,group.next,all,...metrics];
   }
   return {
-    titles:["Центр затрат",String(year-1),...MONTHS,"Итого по году на зарплату",
-      "Итого по году с накладными",String(year+1),"Итого на зарплату"],
+    annualTitle:`Итого за ${year} год, ₽`, transferTitle:"С учётом переносов",
+    titles:["Центр затрат",String(year-1),...MONTHS,"Итого на зарплату","Итого с накладными",
+      "Дежурства и переработки","Бонусы","Премии",String(year+1),"Итого на зарплату"],
     roles:sortedRoles.map(([,label])=>label),
     rows:ordered.map((group,i)=>finish(group,group.directSalary + shared * (shares[i] ?? 0))),
     totals:finish(overall,base + shared - unallocated), unallocated, overhead, shares,

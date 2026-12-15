@@ -187,9 +187,9 @@ test("inclusive employment weekdays affect forecasts and FTE, never the monthly 
   const {totals} = centerReport(model,2027);
   assert.equal(totals[14],-1694);
   assert.equal(totals[15],-1694);
-  assert.equal(totals[18],-1694);
-  assert.equal(totals[19],-825);
-  assert.ok(Math.abs(totals[20] - (0.25 + 0.5*5/23)/12)<1e-10);
+  assert.equal(totals[21],-1694);
+  assert.equal(totals[22],-825);
+  assert.ok(Math.abs(totals[23] - (0.25 + 0.5*5/23)/12)<1e-10);
   // A later actual absorbs the gap, including the prorated February forecast.
   slots[3] = {rows:[{...person,actual:-1700}]};
   assert.equal(calculate(2027,slots).people[0].months[3].cost,-506);
@@ -238,17 +238,41 @@ test("centers split salary and transfers by assignment, pooling employee-month m
   const {roles,rows:[x,y],totals} = centerReport(model,2027);
   assert.deepEqual(roles,["R","S"]);
   assert.deepEqual(x.slice(0,4),["X",-20,180,120]);
-  assert.deepEqual(x.slice(14,18),[780,780+900*(780/1930),null,760]);
-  assert.deepEqual(y.slice(14,18),[1150,1150+900*(1150/1930),40,1190]);
-  assert.deepEqual(x.slice(18,20),[780,120]);
-  assert.deepEqual(y.slice(18,20),[50,50]);
-  assert.deepEqual(y.slice(21),[1100,200,.5]);
-  assert.equal(totals[17],overviewReport(model,2027).rows.find(r=>r.key==="cost").values[14]);
-  assert.equal(totals[14],totals[18]+totals[21]);
+  assert.deepEqual(x.slice(14,21),[780,780+900*(780/1930),null,null,null,null,760]);
+  assert.deepEqual(y.slice(14,21),[1150,1150+900*(1150/1930),null,null,null,40,1190]);
+  assert.deepEqual(x.slice(21,23),[780,120]);
+  assert.deepEqual(y.slice(21,23),[50,50]);
+  assert.deepEqual(y.slice(24),[1100,200,.5]);
+  assert.equal(totals[20],overviewReport(model,2027).rows.find(r=>r.key==="cost").values[14]);
+  assert.equal(totals[14],totals[21]+totals[24]);
   assert.equal(totals[15],2830);
-  assert.equal(totals[19],120);
-  assert.equal(totals[20],(.5*6+1+.25)/12);
-  assert.equal(totals[23],.5);
+  assert.equal(totals[22],120);
+  assert.equal(totals[23],(.5*6+1+.25)/12);
+  assert.equal(totals[26],.5);
+});
+
+test("centers take each employee's latest nonblank paid amount and its own center, once per field",()=>{
+  assert.equal(new Map(SOURCE).get("bonusYtd"),"Бонусы ЕСН_год");
+  const slots = {
+    1:{rows:[
+      {name:"A",center:"X",extra:-4,bonus:-6.25,premium:-3,bonusYtd:-900},
+      {name:"B",center:"X",extra:-1,bonus:-2,premium:-2.75,office:1},
+    ]},
+    4:{rows:[
+      {name:"A",center:"Y",extra:-10.5,bonus:null,premium:0,extraYtd:-800,premiumYtd:-700,monthly:-15},
+      {name:"C",center:"Y",extra:-3,bonus:-7.5,premium:null},
+    ]},
+    7:{rows:[{name:"A",center:"Z",extra:null,bonusYtd:-500,premium:null,monthly:-15}]},
+  };
+  const report = centerReport(calculate(2027,slots),2027);
+  assert.deepEqual(report.rows.map(r=>[r[0],...r.slice(16,19)]),[
+    ["X",-1,-8.25,-2.75],["Y",-13.5,-7.5,0],["Z",null,null,null],
+  ]);
+  assert.deepEqual(report.totals.slice(16,19),[-14.5,-15.75,-2.75]);
+  assert.equal(report.totals[14],report.totals[20]);
+  assert.equal(report.totals[15],report.totals[14]);
+  slots[4].rows[0].bonus = 0;
+  assert.equal(centerReport(calculate(2027,slots),2027).totals[17],-9.5);
 });
 
 test("annual overhead and АХЧ are allocated exactly once, excluding adjacent periods and bonuses",()=>{
@@ -263,13 +287,14 @@ test("annual overhead and АХЧ are allocated exactly once, excluding adjacent 
   const model = calculate(2027,slots);
   const report = centerReport(model,2027);
   const byName = new Map(report.rows.map(r=>[r[0],r]));
-  assert.deepEqual(report.titles.slice(13),["Декабрь","Итого по году на зарплату","Итого по году с накладными","2028","Итого на зарплату"]);
+  assert.deepEqual(report.titles.slice(13),["Декабрь","Итого на зарплату","Итого с накладными",
+    "Дежурства и переработки","Бонусы","Премии","2028","Итого на зарплату"]);
   assert.equal(byName.size,4);
-  assert.deepEqual(byName.get("АХЧ").slice(14,18),[-40,0,-10,-50]);
+  assert.deepEqual(byName.get("АХЧ").slice(14,21),[-40,0,null,null,null,-10,-50]);
   assert.equal(byName.get("X")[15],-115);
   assert.equal(byName.get("Y")[15],-345);
   assert.equal(byName.get("Z")[15],0);
-  assert.equal(report.totals[17],-470);
+  assert.equal(report.totals[20],-470);
   assert.equal(report.totals[15],-460);
   assert.equal(report.rows.reduce((sum,r)=>sum+r[15],0),report.totals[15]);
   assert.equal(report.unallocated,0);
@@ -287,11 +312,11 @@ test("the employee flag splits mixed centers independently of their names and ro
   ];
   const report = centerReport(calculate(2027,{1:{rows,overhead:-10}}),2027);
   const byName = new Map(report.rows.map(r=>[r[0],r]));
-  assert.deepEqual(byName.get("X").slice(14,19),[-100,-120,null,-100,-100]);
+  assert.deepEqual(byName.get("X").slice(14,22),[-100,-120,null,null,null,null,-100,-100]);
   assert.deepEqual(byName.get("АХЧ").slice(14,16),[-25,-40]);
   assert.deepEqual(byName.get("Y").slice(14,16),[-25,0]);
   assert.equal(report.totals[15],-160);
-  assert.equal(report.totals[18],-150);
+  assert.equal(report.totals[21],-150);
 });
 
 test("the monthly flag applies to subsequent forecasts until a new import and never changes earlier months",()=>{

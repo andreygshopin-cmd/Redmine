@@ -53,26 +53,36 @@ def test_browser_salary_workbook():
     assert summary["P9"].value == staff.cell(5,233).value == -2.25
     assert summary["P10"].value == -2377
     assert "0.00" in summary["P7"].number_format and "0.00" in staff["O3"].number_format
-    assert (centers.max_column, centers.max_row, centers.freeze_panes) == (21, 4, "B3")
+    assert [cell.value for cell in staff[2]].count("Бонусы ЕСН_год") == 12
+    assert (centers.max_column, centers.max_row, centers.freeze_panes) == (24, 4, "B3")
     assert centers["A3"].value == "A & B"
-    assert centers["O2"].value == "Итого по году на зарплату"
-    assert centers["P2"].value == "Итого по году с накладными"
-    assert centers["Q2"].value == "2028"
-    assert centers["R2"].value == "Итого на зарплату"
-    assert centers["S1"].value == "Роль на проекте · R"
-    assert centers["B3"].value == 20 and centers["Q3"].value == -10
-    assert centers["O3"].value == centers["S3"].value == -2310
-    assert centers["R4"].value == summary["P5"].value
+    assert {str(area) for area in centers.merged_cells.ranges} == {"A1:N1", "O1:S1", "T1:U1", "V1:X1"}
+    assert centers["O1"].value == "Итого за 2027 год, ₽"
+    assert centers.column_dimensions["P"].width == 16.8
+    assert [cell.value for cell in centers[2][14:21]] == [
+        "Итого на зарплату", "Итого с накладными", "Дежурства и переработки",
+        "Бонусы", "Премии", "2028", "Итого на зарплату",
+    ]
+    assert centers["T1"].value == "С учётом переносов"
+    assert centers["V1"].value == "Роль на проекте · R"
+    for row in (3, 4):
+        assert [cell.value for cell in centers[row][16:19]] == [-10, -15, -2.25]
+        assert all("0.00" in cell.number_format for cell in centers[row][16:19])
+    assert centers["B3"].value == 20 and centers["T3"].value == -10
+    assert centers["O3"].value == centers["V3"].value == -2310
+    assert centers["U4"].value == summary["P5"].value
     assert centers["P3"].value == centers["P4"].value == -2360
-    assert centers["T4"].value == -110 and centers["U4"].value == 1.5
-    assert centers["U4"].number_format == centers["U3"].number_format == "0.0"
+    assert centers["W4"].value == -110 and centers["X4"].value == 1.5
+    assert centers["X4"].number_format == centers["X3"].number_format == "0.0"
     assert staff["J5"].number_format == "0.000"
     formulas, people, report = load_workbook(BytesIO(binary), data_only=False).worksheets
     assert report["O3"].value == "=SUM(C3:N3)"
-    assert report["R4"].value == "=SUM(B4,O4,Q4)"
+    assert report["U4"].value == "=SUM(B4,O4,T4)"
+    for column in "QRS":
+        assert report[column + "4"].value == f"=SUM({column}3:{column}3)"
     assert report["P3"].value == "=(1)*(SUM($O$3:$O$3)+SUM('Сводка'!$C$6:$N$6))"
     assert report["P4"].value == "=SUM(P3:P3)"
-    assert report["T4"].data_type == "n"
+    assert report["W4"].data_type == "n"
     assert formulas["P5"].value == "=SUM(B5:O5)"
     assert formulas["C5"].value == "='Сотрудники'!N5"
     assert formulas["C7"].value == "='Сотрудники'!U5"
@@ -91,7 +101,7 @@ def test_standalone_centers_export_has_no_personal_rows_or_other_sheet_reference
         import {centersWorkbook} from './src/redmine/static/payroll-export.js';
         import {calculate} from './src/redmine/static/payroll-model.js';
         const rows = [
-            {name:'PRIVATE_1',center:'X',role:'Роль',actual:-20,rate:0,office:'1'},
+            {name:'PRIVATE_1',center:'X',role:'Роль',actual:-20,rate:0,office:'1',extra:-1.25,bonus:0,premium:-3},
             {name:'PRIVATE_2',center:'X',role:'Роль',actual:-100,rate:0.375},
             {name:'PRIVATE_3',center:'АХЧ',role:'Роль',actual:-300,rate:1,office:'0'},
             {name:'PRIVATE_4',center:'Y',role:'Роль',actual:-40,rate:1,office:1},
@@ -107,14 +117,16 @@ def test_standalone_centers_export_has_no_personal_rows_or_other_sheet_reference
     assert book.sheetnames == ["Центры затрат"]
     sheet = book.active
     assert sheet.freeze_panes == "B3"
-    assert sheet["O2"].value == "Итого по году на зарплату"
-    assert sheet["P2"].value == "Итого по году с накладными"
+    assert "O1:S1" in sheet.merged_cells
+    assert sheet["O2"].value == "Итого на зарплату"
+    assert sheet["P2"].value == "Итого с накладными"
     data = {row[0].value: row for row in sheet.iter_rows(min_row=3)}
     assert data["Y"][15].value == 0
     assert data["X"][14].value == -120
     assert data["X"][15].value == -120 and data["АХЧ"][15].value == -360
-    assert data["Итого"][15].value == -480 and data["Итого"][17].value == -460
-    assert data["X"][20].value == 0.375 and data["X"][20].number_format == "0.0"
+    assert data["Итого"][15].value == -480 and data["Итого"][20].value == -460
+    assert [c.value for c in data["Итого"][16:19]] == [-1.25, 0, -3]
+    assert data["X"][23].value == 0.375 and data["X"][23].number_format == "0.0"
     formulas = load_workbook(BytesIO(binary), data_only=False).active
     assert all("!" not in cell.value for row in formulas for cell in row if cell.data_type == "f")
     weights = {row[0].value: row[15].value for row in formulas.iter_rows(min_row=3, max_row=5)}

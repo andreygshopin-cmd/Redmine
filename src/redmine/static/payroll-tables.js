@@ -91,8 +91,11 @@ export function overview(model, year, selected) {
 }
 
 export function centers(model, year, {overheadOnly=false} = {}) {
-  const {titles,roles,rows,totals,unallocated} = centerReport(model,year);
+  const {titles,annualTitle,transferTitle,roles,rows,totals,unallocated} = centerReport(model,year);
   const table = $("centers"), select = $("centerJump");
+  function fitAmount(td,value) {
+    td.classList.toggle("large-amount",Math.round(Math.abs(value)) >= 100000000);
+  }
   const warning = $("allocationWarning");
   warning.hidden = !unallocated;
   warning.textContent = unallocated
@@ -101,10 +104,13 @@ export function centers(model, year, {overheadOnly=false} = {}) {
   if (overheadOnly) {
     // Keep the current role, scroll position and all other cells while typing.
     const index = CENTER_COLUMNS.allocated;
-    rows.forEach((values,r) => {
-      table.tBodies[0].rows[r].cells[index].textContent = compactRubles(values[index]);
-    });
-    if (table.tFoot) table.tFoot.rows[0].cells[index].textContent = compactRubles(totals[index]);
+    function update(row,values) {
+      const td = row.cells[index];
+      td.textContent = compactRubles(values[index]);
+      fitAmount(td,values[index]);
+    }
+    rows.forEach((values,r) => update(table.tBodies[0].rows[r],values));
+    if (table.tFoot) update(table.tFoot.rows[0],totals);
     return;
   }
   const previous = select.selectedIndex > 0 ? select.selectedOptions[0].textContent : null;
@@ -117,25 +123,26 @@ export function centers(model, year, {overheadOnly=false} = {}) {
   const groups = head.insertRow(), labels = head.insertRow();
   function single(i) {
     const th = cell(groups,"th",titles[i],style(i));
-    if (i === CENTER_COLUMNS.annual) th.id = "center-annual";
     th.rowSpan = 2;
     th.scope = "col";
   }
-  function group(title, columns, css) {
+  function group(title, columns, start, css = "") {
     const th = cell(groups,"th",title,css);
     th.colSpan = columns.length;
     th.scope = "colgroup";
     for (const [j,label] of columns.entries()) {
-      cell(labels,"th",label,j === 0 ? "boundary" : "").scope = "col";
+      cell(labels,"th",label,style(start+j)).scope = "col";
     }
     return th;
   }
   single(0);
   single(1);
-  group(`Затраты на зарплату · ${year} год, ₽`,titles.slice(2,CENTER_COLUMNS.annual),"boundary");
-  for (let i=CENTER_COLUMNS.annual; i<titles.length; i++) single(i);
+  const {annual,next} = CENTER_COLUMNS;
+  group(`Затраты на зарплату · ${year} год, ₽`,titles.slice(2,annual),2,"boundary");
+  group(annualTitle,titles.slice(annual,next),annual,"year-totals boundary").id = "center-annual";
+  group(transferTitle,titles.slice(next),next,"boundary");
   roles.forEach((role,i) => {
-    const th = group(role,ROLE_LABELS,"role boundary");
+    const th = group(role,ROLE_LABELS,titles.length+i*ROLE_LABELS.length,"role boundary");
     th.id = "center-role-" + i;
     select.add(new Option(role,th.id,false,role === previous));
   });
@@ -143,7 +150,10 @@ export function centers(model, year, {overheadOnly=false} = {}) {
     if (!i) return "pinned";
     if (i === CENTER_COLUMNS.annual || i === CENTER_COLUMNS.salary) return "annual boundary";
     if (i === CENTER_COLUMNS.allocated) return "allocated boundary";
-    if (i === 2 || (i >= titles.length && (i-titles.length)%ROLE_LABELS.length === 0)) return "boundary";
+    if (i === CENTER_COLUMNS.extra) return "supplement extra boundary";
+    if (i === CENTER_COLUMNS.bonus || i === CENTER_COLUMNS.premium) return "supplement";
+    if (i === 2 || i === CENTER_COLUMNS.next) return "boundary";
+    if (i >= titles.length) return (i-titles.length)%ROLE_LABELS.length === 0 ? "role-metric boundary" : "role-metric";
     return "";
   }
   function fill(row,values) {
@@ -151,9 +161,7 @@ export function centers(model, year, {overheadOnly=false} = {}) {
       const count = i >= titles.length && (i-titles.length)%ROLE_LABELS.length === 2;
       const label = !i ? value : count && value != null ? headcount.format(value) : compactRubles(value);
       const td = cell(row,i ? "td" : "th",label,style(i));
-      if (((i >= 1 && i < CENTER_COLUMNS.annual) || i === CENTER_COLUMNS.next) && Math.round(Math.abs(value)) >= 100000000) {
-        td.classList.add("large-amount");
-      }
+      if (i > 0 && i < titles.length) fitAmount(td,value);
     });
   }
   const body = table.createTBody();

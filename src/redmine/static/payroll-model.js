@@ -15,7 +15,7 @@ export const METRICS = [
   ["cost", "Затраты на зарплату"], ["hourly", "Затраты на зарплату в час"],
   ["office", "Относим к АХЧ"], ["center", "Центр затрат"], ["role", "Роль на проекте"],
   ["extra", "Дежур/Перер ЕСН"], ["extraYtd", "Дежур/Перер ЕСН_год"],
-  ["bonus", "Бонусы ЕСН"], ["bonusYtd", "Бонусы ЕСН26_год"],
+  ["bonus", "Бонусы ЕСН"], ["bonusYtd", "Бонусы ЕСН_год"],
   ["premium", "Премия ЕСН"], ["premiumYtd", "Премия ЕСН_год"],
 ];
 export const SOURCE = [...INFO, ...METRICS.filter(([field]) => !["cost", "hourly"].includes(field))];

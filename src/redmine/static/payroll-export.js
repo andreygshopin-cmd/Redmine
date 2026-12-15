@@ -152,9 +152,12 @@ function summarySheet(report, year, costCols, totalRow) {
   return sheet([25,...Array(14).fill(18),22],lines,["A1:P1"],2);
 }
 
-function centersSheet({titles,roles,rows,totals,unallocated,overhead,shares},year,standalone=false) {
-  const top = [cell(0,1,`Зарплаты и накладные · ${year} год, ₽`,1)];
-  const labels = [...titles], widths = [25.2,...Array(13).fill(18),24,24,18,18], merges = ["A1:R1"];
+function centersSheet({titles,annualTitle,transferTitle,roles,rows,totals,unallocated,overhead,shares},year,standalone=false) {
+  const {annual,next,salary} = CENTER_COLUMNS;
+  const top = [cell(0,1,`Затраты на зарплату · ${year} год, ₽`,1),
+    cell(annual,1,annualTitle,1),cell(next,1,transferTitle,1)];
+  const labels = [...titles], widths = [25.2,...Array(13).fill(18),24,16.8,23,18,18,18,18];
+  const merges = [`A1:${column(annual-1)}1`,`${column(annual)}1:${column(next-1)}1`,`${column(next)}1:${column(salary)}1`];
   for (const role of roles) {
     const first = labels.length;
     top.push(cell(first,1,`Роль на проекте · ${role}`,1));
@@ -175,14 +178,14 @@ function centersSheet({titles,roles,rows,totals,unallocated,overhead,shares},yea
       const metric = i < titles.length ? -1 : (i-titles.length) % ROLE_LABELS.length;
       let formula = "";
       if (i === CENTER_COLUMNS.annual) formula = `SUM(C${n}:N${n})`;
-      else if (i === CENTER_COLUMNS.salary) formula = `SUM(B${n},O${n},Q${n})`;
+      else if (i === salary) formula = `SUM(B${n},${column(annual)}${n},${column(next)}${n})`;
       else if (i === CENTER_COLUMNS.allocated && !last && shares[r] != null) {
         formula = `(${shares[r]})*(${annualTotal})`;
       }
       // The pooled median cannot be computed by adding center medians.
       else if (last && metric !== 1 && rows.length) formula = `SUM(${column(i)}3:${column(i)}${n-1})`;
-      const annual = i === CENTER_COLUMNS.annual || i === CENTER_COLUMNS.allocated || i === CENTER_COLUMNS.salary;
-      const style = metric === 2 ? (last ? 12 : 10) : last ? 5 : annual ? 4 : 3;
+      const salaryTotal = i === annual || i === CENTER_COLUMNS.allocated || i === salary;
+      const style = metric === 2 ? (last ? 12 : 10) : last ? 5 : salaryTotal ? 4 : 3;
       return cell(i,n,value,style,formula);
     }),last ? 25 : 21));
   }

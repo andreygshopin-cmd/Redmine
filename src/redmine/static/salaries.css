@@ -83,15 +83,17 @@ table button:hover{text-decoration:underline}
 #centers thead{top:0}
 #centers tfoot{bottom:0}
 #centers thead th{text-align:center}
-#centers thead tr:nth-child(2) th:nth-child(n+13),#centers tr>td:nth-child(n+19){min-width:108px;padding-inline:6px}
+#centers .role-metric{min-width:108px;padding-inline:6px}
 #centers thead tr:first-child th{background:#375d77;color:white;height:32px}
 #centers thead tr:first-child .role{background:#17625d;overflow-wrap:anywhere}
 #centers thead tr:first-child .pinned{text-align:left}
 #centers .boundary{border-left:2px solid #b2c9d6}
 #centers .annual{min-width:90px;max-width:90px;background:#e5f1fc;font-weight:600;color:#17436a}
-#centers thead tr:first-child .annual{background:#205776}
-#centers .allocated{min-width:116px;max-width:116px;background:#e5f3f1;font-weight:600;color:#165751}
-#centers thead tr:first-child .allocated{background:#17625d}
+#centers thead tr:first-child .year-totals{background:#205776}
+#centers .allocated{min-width:81.2px;max-width:81.2px;background:#e5f3f1;font-weight:600;color:#165751}
+#centers thead .allocated{font-size:11px;padding-inline:1px}
+#centers .supplement{min-width:84px;max-width:84px}
+#centers .extra{min-width:108px;max-width:108px}
 #centers tfoot tr>*{background:#dbeaf2;color:#123e5d;font-weight:600;border-top:2px solid #8daec2;font-size:10px;padding-inline:2px}
 #centers tfoot .annual{background:#205776;color:white}
 #centers tfoot .allocated{background:#17625d;color:white}
