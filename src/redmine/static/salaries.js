@@ -4,10 +4,13 @@ import {readWorkbook} from "./payroll-xlsx.js";
 import {overview, centers, employees, jumpTo, jumpToCenterColumn, installGrid} from "./payroll-tables.js";
 import {overheadField} from "./payroll-report.js";
 import {centersWorkbook, payrollWorkbook} from "./payroll-export.js";
+import {planTeamCosts, showTeamPlan, teamCostPayload} from "./payroll-teams.js";
 
 const $ = id => document.getElementById(id);
 const year = Number($("year").defaultValue);
 const endpoint = "/api/salaries/years/" + year;
+const teamEndpoint = "/api/year-model/team-costs?year=" + year;
+let teamPlan = null;
 let month = Number($("month").dataset.month);
 let snapshot, master, slots = {}, model;
 let dirty = false, editing = false, busy = false, generation = 0;
@@ -32,6 +35,8 @@ function controls() {
   for (const input of $("overview").querySelectorAll("input")) input.disabled = busy;
   $("export").disabled = busy || !master || !(saved || dirty);
   $("exportCenters").disabled = $("export").disabled || $("centersPanel").hidden;
+  $("fillTeams").disabled = $("exportCenters").disabled;
+  $("teamSkip").disabled = $("teamPublish").disabled = busy;
   $("transfers").disabled = busy;
 }
 
@@ -44,6 +49,7 @@ function clearPrivate() {
   $("gate").hidden = false;
   for (const id of ["key","file","hours","search"]) $(id).value = "";
   closeRate();
+  closeTeamPlan();
   for (const id of ["employees","overview","count","centers","centerJump","centerCount","allocationWarning"]) $(id).replaceChildren();
   message("");
   controls();
@@ -60,6 +66,7 @@ async function request(url, options = {}) {
     if (snapshot || master) lock();
     throw Object.assign(new Error(), {status:response.status});
   }
+  if (url === teamEndpoint && !response.ok) throw Object.assign(new Error(),{status:response.status});
   if (response.status === 409) throw new Error("Данные изменились в другой вкладке. Откройте год заново перед сохранением.");
   if ([413,422].includes(response.status)) throw new Error("Не удалось сохранить данные. Проверьте объём загрузки.");
   if (!response.ok) throw Error();
@@ -272,6 +279,56 @@ async function unlock() {
   }
 }
 
+function closeTeamPlan() {
+  teamPlan = null;
+  if ($("teamDialog").open) $("teamDialog").close();
+  for (const id of ["teamPreview","teamSkipped","teamTitle","teamSummary"]) $(id).replaceChildren();
+}
+
+async function offerTeamUpdate() {
+  if (busy || !master || !commitSettings()) return;
+  const ticket = generation;
+  busy = true;
+  controls();
+  try {
+    const data = await request(teamEndpoint,{signal:AbortSignal.timeout(20000)});
+    if (ticket !== generation || !master) return;
+    if (data.owner !== snapshot.owner || data.year !== year || Date.now() - lastAction >= TIMEOUT) return lock();
+    teamPlan = planTeamCosts(model,year,data.teams);
+  } catch {
+    if (ticket !== generation) return;
+    closeTeamPlan();
+    message("Не удалось получить команды. Данные зарплат остались в форме. Повторите через «Заполнить команды».",true);
+  } finally {
+    if (ticket === generation) { busy = false; controls(); }
+  }
+  if (ticket === generation && teamPlan) showTeamPlan(teamPlan,year);
+}
+
+async function publishTeams() {
+  if (!master || busy || !teamPlan?.changes.length) return;
+  if (Date.now() - lastAction >= TIMEOUT) return lock();
+  const ticket = generation, body = JSON.stringify(teamCostPayload(snapshot.owner,teamPlan));
+  busy = true;
+  controls();
+  try {
+    const result = await request(teamEndpoint,{
+      method:"PUT", headers:{"Content-Type":"application/json"}, body, signal:AbortSignal.timeout(30000),
+    });
+    if (ticket !== generation) return;
+    message(`Модель ${year} года обновлена. Команд — ${result.updated}.` +
+      (dirty ? " Для сохранения зарплат нажмите «Сохранить»." : ""));
+  } catch (error) {
+    if (ticket !== generation) return;
+    const reason = error.status === 409 ? "Команды изменились после проверки. Затраты не записаны."
+      : error.status === 422 ? "Затраты не записаны. Проверьте суммы."
+      : "Не удалось подтвердить запись в модель.";
+    message(reason + " Проверьте данные через «Заполнить команды».",true);
+  } finally {
+    if (ticket === generation) { closeTeamPlan(); busy = false; controls(); }
+  }
+}
+
 async function loadExcel() {
   const file = $("file").files[0];
   $("file").value = "";
@@ -297,10 +354,12 @@ async function loadExcel() {
     message(`${MONTHS[month-1]} ${year} · строк из Excel — ${rows.length}. Проверьте расчёт и нажмите «Сохранить».`);
   } catch (error) {
     if (ticket === generation) message(error.message || "Не удалось прочитать файл.", true);
+    return;
   } finally {
     busy = false;
     controls();
   }
+  if (ticket === generation) await offerTeamUpdate();
 }
 
 async function persist(remove = false) {
@@ -466,6 +525,13 @@ $("last").onclick = () => jumpTo(13);
 $("save").onclick = () => persist();
 $("export").onclick = () => downloadExcel(false);
 $("exportCenters").onclick = () => downloadExcel(true);
+$("fillTeams").onclick = offerTeamUpdate;
+$("teamSkip").onclick = closeTeamPlan;
+$("teamPublish").onclick = publishTeams;
+$("teamDialog").oncancel = event => {
+  event.preventDefault();
+  if (!busy) closeTeamPlan();
+};
 $("transfers").onclick = reviewTransfers;
 $("remove").onclick = () => persist(true);
 $("cancel").onclick = cancel;

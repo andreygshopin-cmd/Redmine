@@ -1,5 +1,6 @@
 """Annual company model: validation, scenario totals and protected HTTP routes."""
 
+from collections import Counter
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
@@ -8,7 +9,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from src.redmine.dates import getSnapshotBusinessDate
 from src.redmine import year_model_store as store
@@ -255,6 +256,43 @@ def query_model(year, as_of, confidence, without_crm=False):
             "unit": "млн ₽"}
 
 
+class TeamCosts(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=36)
+    revision: StrictInt = Field(ge=1)
+    # Previous year, January to December, next year. Null preserves a period.
+    rubles: list[StrictInt | None] = Field(min_length=14, max_length=14)
+
+
+class TeamCostBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    owner: StrictInt
+    teams: list[TeamCosts] = Field(min_length=1, max_length=5000)
+
+
+def payroll_teams(items):
+    return [item for item in items if item["kind"] == "team" and not item.get("team_role")]
+
+
+def prepare_team_costs(year, items, batch):
+    teams = {team["id"]: team for team in payroll_teams(items)}
+    counts = Counter(team["name"] for team in teams.values())
+    changes = []
+    for edit in batch:
+        team = teams.pop(edit.id, None)
+        if not team or team["revision"] != edit.revision or counts[team["name"]] != 1:
+            raise FileExistsError("Состав или затраты команд изменились. Проверьте совпадения заново.")
+        previous = team_period_costs(team)
+        costs = [old if amount is None else Decimal(amount).scaleb(-6)
+                 for amount, old in zip(edit.rubles, previous)]
+        if costs == previous:
+            continue
+        data = {"name": team["name"], "direction_id": team["direction_id"],
+                "previous_year_cost": costs[0], "monthly_costs": costs[1:-1], "next_year_cost": costs[-1]}
+        changes.append((team, validate_item("team", year, data, items, team, False)))
+    return changes
+
+
 class WritePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     year: int = Field(ge=2000, le=2100)
@@ -307,6 +345,37 @@ def register_year_model(app, require_user, has_roles, render_html):
     @app.get("/api/year-model", dependencies=[Depends(access)])
     def model(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None, without_crm: bool = False):
         return query_model(year, as_of, confidence, without_crm)
+
+    def cfo_access(request: Request, user=Depends(access)):
+        if user.get("must_change_password") or not has_roles(user, (CFO_ROLE,)):
+            raise HTTPException(403, "Для переноса затрат требуется право CFO.")
+        if request.headers.get("sec-fetch-site") == "cross-site":
+            raise HTTPException(403, "Недопустимый источник запроса")
+        return user
+
+    @app.get("/api/year-model/team-costs")
+    def team_costs_preview(year: int = Query(ge=2000, le=2100), user=Depends(cfo_access)):
+        items, _ = store.read_snapshot(year, getSnapshotBusinessDate())
+        directions = {item["id"]: item["name"] for item in items if item["kind"] == "direction"}
+        return {"owner": user["id"], "year": year, "teams": [
+            {"id": team["id"], "revision": team["revision"], "name": team["name"],
+             "direction": directions[team["direction_id"]],
+             "rubles": [int(amount * 1_000_000) for amount in team_period_costs(team)]}
+            for team in payroll_teams(items)
+        ]}
+
+    @app.put("/api/year-model/team-costs")
+    def publish_team_costs(payload: TeamCostBatch, year: int = Query(ge=2000, le=2100), user=Depends(cfo_access)):
+        if payload.owner != user["id"]:
+            raise HTTPException(403, "Учётная запись изменилась.")
+        try:
+            updated = store.update_team_costs(year, str(user["login"]),
+                lambda items: prepare_team_costs(year, items, payload.teams))
+            return {"updated": updated}
+        except FileExistsError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.get("/api/year-model/crm-check", dependencies=[Depends(access)])
     def crm_check(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None, without_crm: bool = False):

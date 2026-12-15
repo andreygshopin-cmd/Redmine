@@ -238,6 +238,22 @@ def read_history(entity_id, as_of):
         return [_serialize(row) for row in rows]
 
 
+def update_team_costs(year, actor, prepare):
+    """Validate all team revisions under the year lock before appending any changes."""
+    ensure_storage()
+    with get_engine().begin() as conn:
+        lock_year(conn, year)
+        changes = prepare(snapshot(conn, year))
+        if changes:
+            now = datetime.now(UTC)
+            conn.execute(insert(versions), [
+                {"entity_id": team["id"], "revision": team["revision"] + 1,
+                 "recorded_at": now, "actor": actor, "data": data}
+                for team, data in changes
+            ])
+        return len(changes)
+
+
 def save(year, kind, data, actor, validate, entity_id=None, revision=None, delete=False):
     ensure_storage()
     with get_engine().begin() as conn:

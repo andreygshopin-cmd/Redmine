@@ -110,8 +110,16 @@ function table(sheet, strings, legacyMac) {
   if (lines.length > 5001) throw new SheetError("На листе больше 5 000 строк. Уберите пустые строки и повторите загрузку.");
   for (const [index, row] of lines.entries()) {
     const line = Number(row.getAttribute("r")) || index + 1;
+    // An Excel table footer can consist solely of SUBTOTAL formulas with
+    // cached values. It is not a payroll row, even when the totals are zero.
+    const rowCells = parts(row,"c");
+    if (columns && index === lines.length-1) {
+      const populated = rowCells.filter(cell => cell.textContent.trim());
+      if (populated.length && populated.every(cell =>
+        /^\s*SUBTOTAL\s*\(/i.test(parts(cell,"f")[0]?.textContent ?? ""))) continue;
+    }
     const cells = new Map();
-    for (const cell of parts(row,"c")) {
+    for (const cell of rowCells) {
       const col = /^([A-Z]+)\d+$/.exec(cell.getAttribute("r"))?.[1];
       if (!col || cells.has(col)) throw Error();
       if (columns && !columns.has(col)) continue;

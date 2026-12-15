@@ -65,6 +65,9 @@ def test_initial_cfo_exact_match_and_no_regrant(accounts):
 
 def test_authentication_and_role_matrix(accounts):
     anonymous = browser()
+    team_costs = "/api/year-model/team-costs?year=2027"
+    assert anonymous.get(team_costs).status_code == 401
+    assert anonymous.put(team_costs, json={}).status_code == 401
     response = anonymous.get("/salaries?year=2027")
     assert response.status_code == 303 and response.headers["location"].startswith("/login")
     assert anonymous.get("/api/salaries/access").status_code == 401
@@ -74,6 +77,8 @@ def test_authentication_and_role_matrix(accounts):
         client = browser(uid)
         assert client.get("/salaries").status_code == 403
         assert client.get("/api/salaries/access").status_code == 403
+        assert client.get(team_costs).status_code == 403
+        assert client.put(team_costs, json={}).status_code == 403
         assert client.get("/api/salaries/years/2027").status_code == 403
         assert post_file(client).status_code == 403
         model = client.get("/year-model")
@@ -87,6 +92,9 @@ def test_authentication_and_role_matrix(accounts):
     assert response.status_code == 200 and 'value="2027"' in response.text
     assert "no-store" in response.headers["cache-control"]
     assert owner.get("/api/salaries/access").status_code == 200
+    assert owner.get(team_costs).json() == {"owner": 1, "year": 2027, "teams": []}
+    assert owner.put(team_costs, json={}, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert owner.put(team_costs, json={}, headers={"Origin": "https://other.example.test"}).status_code == 403
     assert post_file(owner, origin="https://other.example.test").status_code == 403
     assert post_file(owner, **{"Sec-Fetch-Site": "cross-site"}).status_code == 403
     assert owner.get("/logout").status_code == 303

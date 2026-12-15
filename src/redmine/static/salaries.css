@@ -70,7 +70,7 @@ table button:hover{text-decoration:underline}
 #overview .combined td:last-child{background:#17625d;color:white}
 #centerGrid{max-height:clamp(240px,48vh,640px);overscroll-behavior-x:contain}
 #centerJump{max-width:min(270px,45vw);font-size:13px}
-#exportCenters{padding:6px 10px;font-size:13px}
+#exportCenters,#fillTeams{padding:6px 10px;font-size:13px}
 .center-note{margin-top:8px;color:#536d80;font-size:12px}
 #allocationWarning{margin-top:6px;color:#924908;font-size:13px;font-weight:600}
 #centers{font-size:12px;width:auto}
@@ -98,6 +98,24 @@ table button:hover{text-decoration:underline}
 #centers tfoot .annual{background:#205776;color:white}
 #centers tfoot .allocated{background:#17625d;color:white}
 #centers tbody tr:hover>*{background:#ffefd9}
+#teamDialog{width:min(830px,96vw);font-size:14px}
+#teamDialog .dialog-heading{padding-bottom:8px}
+#teamBody{overflow:auto;padding:0 22px 14px}
+#teamBody p{margin:0 0 12px;font-size:14px}
+#teamBody #teamSummary{font-weight:600;color:#17436a}
+#teamTable caption{text-align:left;color:#536d80;padding:2px 0 8px}
+#teamTable thead th{background:#375d77;color:white;position:sticky;top:0}
+#teamTable tr>*:nth-child(-n+2){text-align:left;overflow-wrap:anywhere}
+#teamTable tr>*:nth-child(n+3){text-align:right;white-space:nowrap}
+#teamTable tbody td:last-child{color:#17625d;font-weight:600}
+#teamTable details{margin:0}
+#teamTable summary{color:#17436a}
+#teamTable details div{font-weight:400;padding-top:3px}
+#teamSkipped{padding-left:20px;color:#77470b;line-height:1.55;overflow-wrap:anywhere}
+#teamDisclosure{background:#fff4e5;color:#754411;padding:10px 12px;border-radius:6px;margin:0 22px 12px;font-size:13px;overflow:auto;flex-shrink:0;max-height:24dvh}
+#teamDialog .dialog-heading{max-height:24dvh;overflow:auto}
+#teamDialog .dialog-actions{justify-content:flex-end}
+#teamDialog .dialog-actions button{margin:0}
 #rateDialog{border:1px solid var(--line);border-radius:10px;width:min(460px,94vw);padding:22px;color:#17436a}
 #rateDialog::backdrop{background:#102e435c}
 #rateDialog p{overflow-wrap:anywhere;margin:10px 0 16px}
@@ -124,6 +142,7 @@ table button:hover{text-decoration:underline}
 #employees .active{background:#f1f7fc}
 #employees .boundary{border-left:2px solid #b2c9d6}
 #employees tbody th{background:#f7fafc;font-weight:500}
+#employees tbody th.department{font-weight:700}
 #employees tbody tr:hover>*{background:#ffefd9}
 @media(max-height:850px) and (min-width:901px){
   .topbar{padding:8px 20px}

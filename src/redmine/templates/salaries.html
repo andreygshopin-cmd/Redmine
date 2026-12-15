@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Зарплаты сотрудников · СМС</title>
-  <link rel="stylesheet" href="/static/year-model.css?v=16">
+  <link rel="stylesheet" href="/static/year-model.css?v=17">
   <link rel="stylesheet" href="{{salary_assets}}/salaries.css">
   <script type="module" src="{{salary_assets}}/payroll-start.js"></script>
 </head>
@@ -29,7 +29,7 @@
     </div>
     <section class="panel" id="gate">
       <h2>Доступ к зарплатам за {{year}} год</h2>
-      <p>Выберите персональный файл-ключ. Excel и ключ обрабатываются в браузере. На сервер передаются только зашифрованные данные и сведения о периоде.</p>
+      <p>Выберите персональный файл-ключ. Excel и ключ обрабатываются в браузере. Зарплаты сохраняются в зашифрованном виде. Только с вашего подтверждения итоги по командам можно перенести в общую «Модель года».</p>
       <div class="line">
         <button class="button primary" id="openKey" disabled>Выбрать файл-ключ</button>
         <input hidden type="file" id="key" accept=".key" autocomplete="off">
@@ -58,6 +58,9 @@
           <summary>Как заполняются месяцы и рассчитываются затраты</summary>
           <ul>
             <li>Выберите месяц и загрузите .xlsx до 5 МБ. На первом видимом листе должны быть заголовки образца. Сотрудники сопоставляются по ФИО. Пустые выплаты и фактические затраты остаются пустыми.</li>
+            <li>В таблице «Сотрудники» названия отделов выделены жирным. Это строки, где не заполнено «ФИО в Redmine».</li>
+            <li>После загрузки можно заполнить затраты команд за весь выбранный год, включая прогноз и оба переноса. Берём только зарплату по центрам затрат и округляем суммы до рублей. Нужна одна команда с точно таким же названием. При отсутствии совпадения или нескольких совпадениях центр пропускаем. Служебные строки модели не меняются.</li>
+            <li>Перенос в «Модель года» и сохранение зарплат выполняются отдельно. Чтобы повторить перенос после правок, нажмите «Заполнить команды» у таблицы центров затрат.</li>
             <li>Если модуль факта меньше модуля выплат, предложим отнести разницу на предыдущий год. Сумма равна факту минус выплаты.</li>
             <li>Если модуль факта за вычетом предыдущего года больше модуля выплат, предложим перенести на следующий год факт за вычетом предыдущего года и выплат. Каждый перенос действует только для подходящих строк.</li>
             <li>В выбранном месяце из факта вычитаются затраты предыдущего года, все предшествующие месяцы и затраты следующего года.</li>
@@ -79,6 +82,7 @@
       <section class="panel" id="centersPanel" hidden>
         <div class="line title">
           <h2>Зарплаты по центрам затрат <span id="centerCount"></span></h2>
+          <button type="button" class="button" id="fillTeams" disabled>Заполнить команды</button>
           <button type="button" class="button" id="exportCenters" aria-label="Выгрузить в Excel только центры затрат" disabled>Выгрузить в Excel</button>
           <div class="line jumps">
             <button type="button" class="button" id="centerMonths">К месяцам</button>
@@ -113,6 +117,24 @@
       </section>
     </div>
   </main>
+  <dialog id="teamDialog" aria-labelledby="teamTitle" aria-describedby="teamSummary">
+    <div class="dialog-heading"><h2 id="teamTitle"></h2></div>
+    <div id="teamBody">
+      <p id="teamSummary"></p>
+      <p>Переносим зарплату за январь–декабрь с прогнозом и суммы за оба соседних года. Накладные и дополнительные выплаты не включаем. Названия должны совпадать точно. Пустые ячейки сохраняют прежнюю сумму, явный ноль обнуляет её.</p>
+      <table id="teamTable">
+        <caption>Раскройте команду, чтобы увидеть изменения по периодам в рублях.</caption>
+        <thead><tr><th>Команда</th><th>Направление</th><th>Было, ₽</th><th>Станет, ₽</th></tr></thead>
+        <tbody id="teamPreview"></tbody>
+      </table>
+      <ul id="teamSkipped"></ul>
+    </div>
+    <p id="teamDisclosure">Итоги сразу увидят пользователи с правами Admin, Finance и CFO. В команде из одного человека итог может раскрыть его зарплату. ФИО и файл не передаются. Отмена правок зарплат не отменяет запись в модели.</p>
+    <div class="dialog-actions">
+      <button type="button" class="button" id="teamSkip" autofocus>Не заполнять</button>
+      <button type="button" class="button primary" id="teamPublish">Заполнить команды</button>
+    </div>
+  </dialog>
   <dialog id="rateDialog" aria-labelledby="rateTitle">
     <form id="rateForm">
       <h2 id="rateTitle"></h2>

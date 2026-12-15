@@ -37,6 +37,8 @@ def test_browser_salary_workbook():
     assert staff["P3"].value == staff["AH3"].value == "1"
     assert staff["A3"].value == "=1+1" and staff["A3"].data_type == "s"
     assert staff["B3"].value == "A & B <test>"
+    assert not staff["A3"].font.bold and staff["A4"].font.bold
+    assert not staff["B4"].font.bold
     assert staff["O3"].value == -1.25
     assert staff["F5"].value == summary["B5"].value == 20
     assert staff["N5"].value == summary["C5"].value == -220

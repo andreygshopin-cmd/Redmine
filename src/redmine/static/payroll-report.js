@@ -73,11 +73,12 @@ export function staffReport(people, year, selected, expanded, search = "") {
     fields.map(([key,label,component],i) => ({
       key,label,month,component:component ?? (month ? key : "cost"),boundary:i===0,
     })));
-  const rows = [], employees = [];
+  const rows = [], employees = [], departments = [];
   for (const person of people) {
     const info = person.calendar[selected].source;
     if (query && ![info.name, info.redmine, info.center, info.role, info.position].some(x => normalize(x).includes(query))) continue;
     employees.push(person);
+    departments.push(!normalize(info.redmine));
     rows.push(columns.map(({key,month,component}) => {
       if (key === "rate") return person.calendar[month].rate;
       if (month) return person.months[month]?.[key];
@@ -89,7 +90,7 @@ export function staffReport(people, year, selected, expanded, search = "") {
   }
   const totals = columns.map((_,i) => total(rows.map(row => row[i])));
   totals[0] = query ? "Итого по выборке" : "Итого";
-  return {groups,columns,rows,totals,employees};
+  return {groups,columns,rows,totals,employees,departments};
 }
 
 export const ROLE_LABELS = ["Затраты за год, ₽","Медиана за месяц, ₽","Средняя численность"];
@@ -119,13 +120,16 @@ function addMonth(group, month, role, amount, assignment) {
 
 // Role metrics use salary alone. The overall median is computed from all
 // worked employee-months, never from a median of individual center medians.
-export function centerReport({people,periods},year) {
+export function centerReport({people,periods},year,{exactNames=false} = {}) {
   const groups = new Map(), roles = new Map(), overall = bucket("Итого");
   let officeSalary = 0;
   const order = new Intl.Collator("ru",{numeric:true,sensitivity:"base"});
   function centerOf(assignment) {
-    const key = normalize(assignment.center);
-    if (!groups.has(key)) groups.set(key,bucket(assignment.center.trim() || "Без центра"));
+    const name = assignment.center.trim();
+    const key = exactNames ? name : normalize(name);
+    if (!groups.has(key)) {
+      groups.set(key,{...bucket(name || "Без центра"),centerName:name});
+    }
     return groups.get(key);
   }
   for (const person of people) {
@@ -185,6 +189,7 @@ export function centerReport({people,periods},year) {
     titles:["Центр затрат",String(year-1),...MONTHS,"Итого на зарплату","Итого с накладными",
       "Дежурства и переработки","Бонусы","Премии",String(year+1),"Итого на зарплату"],
     roles:sortedRoles.map(([,label])=>label),
+    centerNames:ordered.map(group=>group.centerName),
     rows:ordered.map((group,i)=>finish(group,group.directSalary + shared * (shares[i] ?? 0))),
     totals:finish(overall,base + shared - unallocated), unallocated, overhead, shares,
   };

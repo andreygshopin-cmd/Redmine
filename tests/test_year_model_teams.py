@@ -25,6 +25,60 @@ def edit_cost(client, direction_id, name, amount, month=1, copy_forward=True):
     return edit_team(client, direction_id, name, monthly_cost=amount, cost_month=month, copy_forward=copy_forward)
 
 
+def test_bulk_team_costs_convert_rubles_keep_metadata_and_record_one_version_per_team(environment):
+    client, user, _ = environment
+    user.update(roles=["CFO"], id=7)
+    path = "/api/year-model/team-costs?year=2027"
+    alpha = snapshot(client)["directions"][0]
+    assert edit_team(client, alpha["id"], "Team 0", note="Keep", attention=True).status_code == 200
+    result = client.get(path)
+    assert "no-store" in result.headers["cache-control"]
+    teams = {t["name"]: t for t in result.json()["teams"]}
+    assert set(teams) == {"Team 0", "Team 1", "Team 2"}
+    assert teams["Team 0"]["rubles"] == [0] + [-2000000] * 12 + [0]
+    assert "note" not in teams["Team 0"]
+    change = {"id": teams["Team 0"]["id"], "revision": 2,
+              "rubles": [123, 0, -1234567] + [None] * 9 + [-123, -1]}
+    payload = {"owner": 7, "teams": [change]}
+    assert client.put(path, json=dict(payload, owner=9)).status_code == 403
+    assert client.put(path, json=dict(payload, employees=[])).status_code == 422
+    assert client.put(path, json=payload).json() == {"updated": 1}
+    saved = next(t for t in snapshot(client)["directions"][0]["teams"] if t["id"] == change["id"])
+    assert saved["revision"] == 3 and saved["note"] == "Keep" and saved["attention"]
+    assert saved["monthly_costs"] == [0, -1.234567] + [-2] * 9 + [-0.000123]
+    assert saved["previous_year_cost"] == 0.000123 and saved["next_year_cost"] == -0.000001
+    assert client.put(path, json=payload).status_code == 409
+    change["revision"] = 3
+    assert client.put(path, json=payload).json() == {"updated": 0}
+    history = client.get(f"/api/year-model/items/{change['id']}/history").json()["versions"]
+    assert [v["revision"] for v in history] == [3, 2, 1]
+    assert client.get("/api/year-model/team-costs?year=2028").json()["teams"] == []
+
+
+def test_team_cost_batch_rejects_stale_ambiguous_and_invalid_edits_atomically(environment):
+    client, user, _ = environment
+    user.update(roles=["CFO"], id=7)
+    path = "/api/year-model/team-costs?year=2027"
+    first, second = client.get(path).json()["teams"][:2]
+    def row(team):
+        return {"id": team["id"], "revision": team["revision"], "rubles": [-100] * 14}
+    def write(other):
+        return client.put(path, json={"owner": 7, "teams": [row(first), other]})
+    before = snapshot(client)
+    built_in = next(t for t in before["items"] if t.get("team_role") == "company_overhead")
+    for edit, expected in [(row(first), 409), (row(built_in), 409), (dict(row(second), revision=99), 409),
+                           (dict(row(second), rubles=[0] * 13), 422), (dict(row(second), rubles=[1] * 14), 422),
+                           (dict(row(second), rubles=[-0.1] * 14), 422), (dict(row(second), name="unexpected"), 422)]:
+        assert write(edit).status_code == expected
+        assert snapshot(client) == before
+    company = before["directions"][-1]
+    assert client.post("/api/year-model/items", json={"year": 2027, "kind": "team",
+        "data": {"name": second["name"], "direction_id": company["id"]}}).status_code == 200
+    assert write(row(second)).status_code == 409
+    assert edit_team(client, company["id"], second["name"], note="unchanged").status_code == 200
+    assert next(t for t in snapshot(client)["items"] if t["id"] == first["id"])["revision"] == 1
+
+
 def test_company_team_saved_after_midnight_is_only_in_current_plan(environment, monkeypatch):
     client, _, engine = environment
     with engine.begin() as conn:

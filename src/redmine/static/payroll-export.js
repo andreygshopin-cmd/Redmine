@@ -101,7 +101,7 @@ function styles() {
 }
 
 function staffSheet(report, costCols) {
-  const {groups,columns,rows,totals} = report;
+  const {groups,columns,rows,totals,departments} = report;
   const titles = [], merges = [];
   let index = 0;
   for (const group of groups) {
@@ -115,6 +115,7 @@ function staffSheet(report, costCols) {
     const n = r+3;
     data.push(line(n,values.map((value,i) => {
       const {key,month,component} = columns[i];
+      if (key === "name" && departments[r]) return cell(i,n,value,6);
       if (key === "annual") return cell(i,n,value,4,`SUM(${costCols[component].map(c=>c+n).join(",")})`);
       if (key === "hourly") {
         const monthly = column(columns.findIndex(c=>c.month===month && c.key==="monthly"));

@@ -5,6 +5,46 @@ import {calendarDate} from "../src/redmine/static/payroll-calendar.js";
 import {displayRubles} from "../src/redmine/static/payroll-tables.js";
 import {newKeyFile, readKeyFile, protect, reveal} from "../src/redmine/static/payroll-crypto.js";
 import {centerReport, overviewReport, staffReport, overheadField} from "../src/redmine/static/payroll-report.js";
+import {planTeamCosts, teamCostPayload} from "../src/redmine/static/payroll-teams.js";
+
+test("department styling follows the displayed Redmine name, month, and search",()=>{
+  const rows = [{name:"Отдел",redmine:"  "},{name:"A",redmine:"Alice"}];
+  const {people} = calculate(2027,{1:{rows},3:{rows:[{name:"A",redmine:""}]}});
+  assert.deepEqual(staffReport(people,2027,1,false).departments,[true,false]);
+  assert.deepEqual(staffReport(people,2027,2,true,"alice").departments,[false]);
+  assert.deepEqual(staffReport(people,2027,3,false,"A").departments,[true]);
+});
+
+test("publish only salary totals including signed transfers and forecasts, rounded per center",()=>{
+  const data = [
+    {name:"Private 1",center:"X",actual:-90.6,paid:-100.6,monthly:-12.25,bonus:-500,bonusYtd:-900},
+    {name:"Private 2",center:"X",actual:-110.6,paid:-100.6,monthly:-20.25,office:1,extraYtd:-100},
+  ];
+  const slots = prepareImport(2027,{1:{overhead:-8000,previousOverhead:45}},1,data,()=>true);
+  const model = calculate(2027,slots);
+  const team = {id:"T",name:"X",direction:"Direction",revision:7,rubles:Array(14).fill(0)};
+  const plan = planTeamCosts(model,2027,[team]);
+  const expected = [10,-201,...Array(11).fill(-33),-10];
+  assert.deepEqual(teamCostPayload(12,plan),{owner:12,teams:[{id:"T",revision:7,rubles:expected}]});
+  assert.deepEqual(planTeamCosts(model,2027,[{...team,rubles:expected}]),{changes:[],skipped:[],unchanged:1});
+});
+
+test("blank centers, partial matches, duplicate teams and positive monthly costs are never published",()=>{
+  const rows = ["","X","x","XX","Y","Z"].map((center,i)=>({name:"P"+i,center,actual:center==="Z"?5:-100}));
+  const teams = ["Без центра","X","Y","Y","Z"].map((name,i)=>({id:String(i),revision:1,name,rubles:Array(14).fill(0)}));
+  const plan = planTeamCosts(calculate(2027,{1:{rows}}),2027,teams);
+  assert.equal(plan.skipped.length,5);
+  assert.equal(plan.changes.length,1);
+  assert.equal(plan.changes[0].team.name,"X");
+  assert.equal(plan.changes[0].changed[1],-100);
+});
+
+test("no amount preserves the plan but an explicit zero resets a monthly cost",()=>{
+  const model = calculate(2027,{11:{rows:[{name:"A",center:"X",actual:0,monthly:-15.25}]}});
+  const team = {id:"T",revision:1,name:"X",rubles:Array(14).fill(-500)};
+  const result = teamCostPayload(9,planTeamCosts(model,2027,[team]));
+  assert.deepEqual(result.teams[0].rubles,[...Array(11).fill(null),0,-15,null]);
+});
 
 test("annual costs include adjacent years once, overhead is separate and signed", () => {
   const slots = prepareImport(2027, {}, 1, [row("A",-125,-100,-120),row("B",-65,-110,-100)],()=>true);

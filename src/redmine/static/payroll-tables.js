@@ -191,7 +191,7 @@ export function employees(people, year, selected) {
   const table = $("employees");
   const query = normalize($("search").value);
   const expanded = $("expand").checked;
-  const {groups,columns,rows,totals,employees:visible} = staffReport(people,year,selected,expanded,query);
+  const {groups,columns,rows,totals,employees:visible,departments} = staffReport(people,year,selected,expanded,query);
   const layout = `${selected}:${expanded}`;
   if (!table.tHead || table.dataset.layout !== layout) {
     const head = document.createElement("thead");
@@ -236,7 +236,11 @@ export function employees(people, year, selected) {
     });
   }
   const body = document.createElement("tbody");
-  rows.forEach((values,i) => fill(body.insertRow(),values,visible[i]));
+  rows.forEach((values,i) => {
+    const row = body.insertRow();
+    fill(row,values,visible[i]);
+    if (departments[i]) row.cells[0].classList.add("department");
+  });
   const foot = document.createElement("tfoot");
   fill(foot.insertRow(),totals);
   table.tBodies[0]?.remove();
