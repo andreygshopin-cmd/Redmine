@@ -17,7 +17,7 @@ def test_browser_salary_workbook():
         import {payrollWorkbook} from './src/redmine/static/payroll-export.js';
         import {calculate,prepareImport} from './src/redmine/static/payroll-model.js';
         const rows = [
-            {name:'=1+1',redmine:'A & B <test>',monthly:-125,actual:-100,paid:-120,center:'A & B',role:'R',rate:0.5,
+            {name:'=1+1',redmine:'A & B <test>',monthly:-125,actual:-100,paid:-120,center:'A & B',role:'R',rate:0.5,office:'1',
              extra:-10,extraYtd:-9.75,bonus:-15,bonusYtd:-17.5,premium:-2.25,premiumYtd:-2.25},
             {name:'Другой сотрудник',monthly:-65,actual:-110,paid:-100,center:'A & B',role:'R',rate:1},
         ];
@@ -34,6 +34,7 @@ def test_browser_salary_workbook():
     assert (staff.max_column, staff.max_row, staff.freeze_panes) == (233, 5, "B3")
     assert staff["J2"].value == staff["AB2"].value == "Ставка"
     assert staff["J3"].value == staff["AB3"].value == 0.5
+    assert staff["P3"].value == staff["AH3"].value == "1"
     assert staff["A3"].value == "=1+1" and staff["A3"].data_type == "s"
     assert staff["B3"].value == "A & B <test>"
     assert staff["O3"].value == -1.25
@@ -69,8 +70,7 @@ def test_browser_salary_workbook():
     formulas, people, report = load_workbook(BytesIO(binary), data_only=False).worksheets
     assert report["O3"].value == "=SUM(C3:N3)"
     assert report["R4"].value == "=SUM(B4,O4,Q4)"
-    assert report["P3"].value.startswith('=IF(A3="АХЧ",0,IF(SUMIF(')
-    assert "SUM('Сводка'!$C$6:$N$6)" in report["P3"].value
+    assert report["P3"].value == "=(1)*(SUM($O$3:$O$3)+SUM('Сводка'!$C$6:$N$6))"
     assert report["P4"].value == "=SUM(P3:P3)"
     assert report["T4"].data_type == "n"
     assert formulas["P5"].value == "=SUM(B5:O5)"
@@ -91,9 +91,10 @@ def test_standalone_centers_export_has_no_personal_rows_or_other_sheet_reference
         import {centersWorkbook} from './src/redmine/static/payroll-export.js';
         import {calculate} from './src/redmine/static/payroll-model.js';
         const rows = [
-            {name:'PRIVATE_1',center:'АХЧ',role:'Роль',actual:-20,rate:1},
+            {name:'PRIVATE_1',center:'X',role:'Роль',actual:-20,rate:0,office:'1'},
             {name:'PRIVATE_2',center:'X',role:'Роль',actual:-100,rate:0.375},
-            {name:'PRIVATE_3',center:'Y',role:'Роль',actual:-300,rate:1},
+            {name:'PRIVATE_3',center:'АХЧ',role:'Роль',actual:-300,rate:1,office:'0'},
+            {name:'PRIVATE_4',center:'Y',role:'Роль',actual:-40,rate:1,office:1},
         ];
         const model = calculate(2027,{1:{rows,overhead:-7.25,previousOverhead:150},12:{overhead:-12.75,nextOverhead:-800}});
         const file = centersWorkbook(model,2027);
@@ -109,11 +110,15 @@ def test_standalone_centers_export_has_no_personal_rows_or_other_sheet_reference
     assert sheet["O2"].value == "Итого по году на зарплату"
     assert sheet["P2"].value == "Итого по году с накладными"
     data = {row[0].value: row for row in sheet.iter_rows(min_row=3)}
-    assert data["АХЧ"][15].value == 0
-    assert data["X"][15].value == -110 and data["Y"][15].value == -330
-    assert data["Итого"][15].value == -440 and data["Итого"][17].value == -420
+    assert data["Y"][15].value == 0
+    assert data["X"][14].value == -120
+    assert data["X"][15].value == -120 and data["АХЧ"][15].value == -360
+    assert data["Итого"][15].value == -480 and data["Итого"][17].value == -460
     assert data["X"][20].value == 0.375 and data["X"][20].number_format == "0.0"
     formulas = load_workbook(BytesIO(binary), data_only=False).active
     assert all("!" not in cell.value for row in formulas for cell in row if cell.data_type == "f")
-    assert "(-20)" in formulas["P3"].value
+    weights = {row[0].value: row[15].value for row in formulas.iter_rows(min_row=3, max_row=5)}
+    assert weights["X"] == "=(0.25)*(SUM($O$3:$O$5)+(-20))"
+    assert weights["АХЧ"] == "=(0.75)*(SUM($O$3:$O$5)+(-20))"
+    assert weights["Y"] == "=(0)*(SUM($O$3:$O$5)+(-20))"
     assert formulas["P6"].value == "=SUM(P3:P5)"

@@ -1,4 +1,4 @@
-import {MONTHS, INFO, METRICS, SUPPLEMENTS, normalize} from "./payroll-model.js";
+import {MONTHS, INFO, METRICS, SUPPLEMENTS, decimal, normalize} from "./payroll-model.js";
 
 function total(values) {
   let sum = null;
@@ -103,7 +103,7 @@ function median(samples) {
 }
 
 function bucket(name) {
-  return {name, previous:null, next:null, months:Array(12).fill(null), roles:new Map()};
+  return {name, previous:null, next:null, months:Array(12).fill(null), directSalary:0, roles:new Map()};
 }
 
 function addMonth(group, month, role, amount, assignment) {
@@ -121,6 +121,7 @@ function addMonth(group, month, role, amount, assignment) {
 // worked employee-months, never from a median of individual center medians.
 export function centerReport({people,periods},year) {
   const groups = new Map(), roles = new Map(), overall = bucket("Итого");
+  let officeSalary = 0;
   const order = new Intl.Collator("ru",{numeric:true,sensitivity:"base"});
   function centerOf(assignment) {
     const key = normalize(assignment.center);
@@ -136,9 +137,16 @@ export function centerReport({people,periods},year) {
     }
     for (let m=1; m<=12; m++) {
       const assignment = person.calendar[m];
-      const amount = person.months[m]?.cost;
+      const entry = person.months[m];
+      const amount = entry?.cost;
       if (!assignment.center && !assignment.role && !assignment.fte && !amount) continue;
       const group = centerOf(assignment);
+      // The flag belongs to the employee-month, even within a mixed center.
+      // The import preserves it as text. Empty and non-unit values are direct.
+      if (amount != null) {
+        if (decimal(entry.office) === 1) officeSalary += amount;
+        else group.directSalary += amount;
+      }
       const role = normalize(assignment.role);
       if (!roles.has(role)) roles.set(role,assignment.role.trim() || "Без роли");
       addMonth(group,m,role,amount,assignment);
@@ -148,32 +156,26 @@ export function centerReport({people,periods},year) {
   const sortedRoles = [...roles].sort((a,b)=>order.compare(a[1],b[1]));
   // Only the 12 calendar months participate, including for overhead and АХЧ.
   // Keep the original salary, transfers and role metrics intact.
-  const office = groups.get("ахч");
   const ordered = [...groups.values()].sort((a,b)=>order.compare(a.name,b.name));
   const overhead = total(MONTHS.map((_,i)=>periods[i+1].overhead)) ?? 0;
-  const shared = (office ? total(office.months) ?? 0 : 0) + overhead;
-  const base = total(ordered.filter(group=>group !== office).map(group=>total(group.months))) ?? 0;
+  const shared = officeSalary + overhead;
+  const base = total(ordered.map(group=>group.directSalary)) ?? 0;
   const unallocated = base === 0 ? shared : 0;
-  function withOverhead(group,annual) {
-    if (group === office) return 0;
-    if (group === overall) return (annual ?? 0) + overhead - unallocated;
-    if (!annual || !base) return annual ?? 0;
-    return annual + shared * (annual / base);
-  }
-  function finish(group) {
+  const shares = ordered.map(group=>base === 0 ? null : group.directSalary / base);
+  function finish(group,withOverhead) {
     const annual = total(group.months);
     const all = total([group.previous,annual,group.next]);
     const metrics = sortedRoles.flatMap(([key]) => {
       const metric = group.roles.get(key);
       return metric ? [metric.cost,median(metric.samples),metric.fte/12] : [null,null,null];
     });
-    return [group.name,group.previous,...group.months,annual,withOverhead(group,annual),group.next,all,...metrics];
+    return [group.name,group.previous,...group.months,annual,withOverhead,group.next,all,...metrics];
   }
   return {
     titles:["Центр затрат",String(year-1),...MONTHS,"Итого по году на зарплату",
       "Итого по году с накладными",String(year+1),"Итого на зарплату"],
     roles:sortedRoles.map(([,label])=>label),
-    rows:ordered.map(finish),
-    totals:finish(overall), unallocated, overhead,
+    rows:ordered.map((group,i)=>finish(group,group.directSalary + shared * (shares[i] ?? 0))),
+    totals:finish(overall,base + shared - unallocated), unallocated, overhead, shares,
   };
 }

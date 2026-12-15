@@ -134,7 +134,7 @@ export function calculate(year, slots, through = 12) {
       } else if (!slot.rows && person.forecast != null) {
         const {rate,center,role,fraction} = assignment;
         // The imported monthly amount already reflects the employment rate.
-        person.months[m] = {monthly:person.forecast,rate,center,role,
+        person.months[m] = {monthly:person.forecast,rate,center,role,office:assignment.source.office,
           cost:fraction === 0 ? 0 : person.forecast * fraction};
       }
       const entry = person.months[m];

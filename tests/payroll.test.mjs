@@ -255,8 +255,8 @@ test("annual overhead and АХЧ are allocated exactly once, excluding adjacent 
   const rows = [
     {name:"A",center:"X",actual:-90,paid:-100},
     {name:"B",center:"Y",actual:-330,paid:-300},
-    {name:"C",center:" АХЧ ",actual:-40,paid:-30,bonusYtd:-77},
-    {name:"D",center:"ахч",actual:-10},
+    {name:"C",center:" АХЧ ",office:1,actual:-40,paid:-30,bonusYtd:-77},
+    {name:"D",center:"ахч",office:"1",actual:-10},
     {name:"E",center:"Z",actual:0},
   ];
   const slots = prepareImport(2027,{1:{overhead:-6.25,previousOverhead:600},12:{overhead:-13.75,nextOverhead:-800}},1,rows,()=>true);
@@ -277,9 +277,42 @@ test("annual overhead and АХЧ are allocated exactly once, excluding adjacent 
   assert.equal(centerReport(model,2027).rows.find(r=>r[0]==="X")[15],-115.25);
 });
 
-test("zero allocation base preserves the undistributed amount without assigning costs to АХЧ",()=>{
+test("the employee flag splits mixed centers independently of their names and roles",()=>{
+  const rows = [
+    {name:"A",center:"X",role:"R",office:" 1 ",actual:-25},
+    {name:"B",center:"X",role:"R",office:0,actual:-50},
+    {name:"C",center:"X",role:"R",office:2,actual:-25},
+    {name:"D",center:"АХЧ",role:"R",office:"",actual:-25},
+    {name:"E",center:"Y",role:"R",office:"1,0",actual:-25},
+  ];
+  const report = centerReport(calculate(2027,{1:{rows,overhead:-10}}),2027);
+  const byName = new Map(report.rows.map(r=>[r[0],r]));
+  assert.deepEqual(byName.get("X").slice(14,19),[-100,-120,null,-100,-100]);
+  assert.deepEqual(byName.get("АХЧ").slice(14,16),[-25,-40]);
+  assert.deepEqual(byName.get("Y").slice(14,16),[-25,0]);
+  assert.equal(report.totals[15],-160);
+  assert.equal(report.totals[18],-150);
+});
+
+test("the monthly flag applies to subsequent forecasts until a new import and never changes earlier months",()=>{
+  const a = {name:"A",center:"X",office:"1",actual:-30,monthly:-30};
+  const b = {name:"B",center:"Y",actual:-10,monthly:-10};
+  const slots = {9:{rows:[a,b]},12:{overhead:-20}};
+  const prior = centerReport(calculate(2027,slots),2027);
+  assert.deepEqual(prior.rows.map(r=>r[15]),[0,-180]);
+  slots[11] = {rows:[{...a,office:"",actual:-90},{...b,actual:-30}]};
+  const model = calculate(2027,slots);
+  assert.deepEqual(model.people[0].months.slice(9).map(m=>m.office),["1","1","",""]);
+  const report = centerReport(model,2027);
+  assert.deepEqual(report.rows.map(r=>r[14]),[-120,-40]);
+  assert.deepEqual(report.rows.map(r=>r[15]),[-108,-72]);
+  assert.equal(report.totals[15],-180);
+  assert.equal(report.unallocated,0);
+});
+
+test("zero allocation base preserves the undistributed amount without assigning costs to flagged staff",()=>{
   const model = calculate(2027,{1:{overhead:-20,rows:[
-    {name:"office",center:"АХЧ",actual:-100},
+    {name:"office",center:"Y",office:1,actual:-100},
     {name:"staff",center:"X",actual:0},
   ]}});
   const report = centerReport(model,2027);

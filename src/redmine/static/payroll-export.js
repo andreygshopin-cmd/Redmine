@@ -152,7 +152,7 @@ function summarySheet(report, year, costCols, totalRow) {
   return sheet([25,...Array(14).fill(18),22],lines,["A1:P1"],2);
 }
 
-function centersSheet({titles,roles,rows,totals,unallocated,overhead},year,standalone=false) {
+function centersSheet({titles,roles,rows,totals,unallocated,overhead,shares},year,standalone=false) {
   const top = [cell(0,1,`Зарплаты и накладные · ${year} год, ₽`,1)];
   const labels = [...titles], widths = [25.2,...Array(13).fill(18),24,24,18,18], merges = ["A1:R1"];
   for (const role of roles) {
@@ -163,11 +163,11 @@ function centersSheet({titles,roles,rows,totals,unallocated,overhead},year,stand
     widths.push(21,22,22);
   }
   const lines = [line(1,top,27),line(2,labels.map((v,i)=>cell(i,2,v,2)),36)];
-  const names = `$A$3:$A$${rows.length+2}`, salaries = `$O$3:$O$${rows.length+2}`;
-  const base = `SUMIF(${names},"<>АХЧ",${salaries})`;
-  // The standalone workbook does not include a summary or any employee data.
+  // Use only aggregate weights from the monthly flags in both workbooks.
+  // Each center's share of all salary plus overhead equals its direct salary
+  // plus its share of flagged salary and overhead.
   const overheadTerm = standalone ? `(${overhead})` : "SUM('Сводка'!$C$6:$N$6)";
-  const shared = `SUMIF(${names},"АХЧ",${salaries})+${overheadTerm}`;
+  const annualTotal = `SUM($O$3:$O$${rows.length+2})+${overheadTerm}`;
   for (const [r,values] of [...rows,totals].entries()) {
     const n = r+3, last = r === rows.length;
     lines.push(line(n,values.map((value,i) => {
@@ -176,8 +176,8 @@ function centersSheet({titles,roles,rows,totals,unallocated,overhead},year,stand
       let formula = "";
       if (i === CENTER_COLUMNS.annual) formula = `SUM(C${n}:N${n})`;
       else if (i === CENTER_COLUMNS.salary) formula = `SUM(B${n},O${n},Q${n})`;
-      else if (i === CENTER_COLUMNS.allocated && !last) {
-        formula = `IF(A${n}="АХЧ",0,IF(${base}=0,O${n},O${n}+(${shared})*(O${n}/${base})))`;
+      else if (i === CENTER_COLUMNS.allocated && !last && shares[r] != null) {
+        formula = `(${shares[r]})*(${annualTotal})`;
       }
       // The pooled median cannot be computed by adding center medians.
       else if (last && metric !== 1 && rows.length) formula = `SUM(${column(i)}3:${column(i)}${n-1})`;
