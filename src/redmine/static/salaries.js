@@ -3,7 +3,7 @@ import {newKeyFile, readKeyFile, protect, reveal} from "./payroll-crypto.js";
 import {readWorkbook} from "./payroll-xlsx.js";
 import {overview, centers, employees, jumpTo, jumpToCenterColumn, installGrid} from "./payroll-tables.js";
 import {overheadField} from "./payroll-report.js";
-import {payrollWorkbook} from "./payroll-export.js";
+import {centersWorkbook, payrollWorkbook} from "./payroll-export.js";
 
 const $ = id => document.getElementById(id);
 const year = Number($("year").defaultValue);
@@ -31,6 +31,7 @@ function controls() {
   for (const id of ["year","create","upload","month","hours","file","key"]) $(id).disabled = busy;
   for (const input of $("overview").querySelectorAll("input")) input.disabled = busy;
   $("export").disabled = busy || !master || !(saved || dirty);
+  $("exportCenters").disabled = $("export").disabled || $("centersPanel").hidden;
   $("transfers").disabled = busy;
 }
 
@@ -175,9 +176,10 @@ function editOverhead(input) {
   message("Накладные пересчитаны. Нажмите «Сохранить», чтобы записать изменения.");
 }
 
-async function downloadExcel() {
+async function downloadExcel(centersOnly) {
   if (busy || !master || !commitSettings()) return;
-  if (!confirm(`Выгрузить сводку, всех сотрудников и центры затрат за ${year} год с текущими правками?\n\nФайл Excel содержит зарплаты без шифрования. Сохраните его в защищённом месте.`)) return;
+  const contents = centersOnly ? "только центры затрат и показатели по ролям" : "сводку, всех сотрудников и центры затрат";
+  if (!confirm(`Выгрузить ${contents} за ${year} год с текущими правками?\n\nФайл Excel содержит сведения о зарплатах без шифрования. Сохраните его в защищённом месте.`)) return;
   const ticket = generation;
   busy = true;
   controls();
@@ -186,8 +188,8 @@ async function downloadExcel() {
     if (ticket !== generation || !master) return;
     if (current.owner !== snapshot.owner || Date.now() - lastAction >= TIMEOUT) return lock();
     const link = document.createElement("a");
-    link.download = `Зарплаты-${year}.xlsx`;
-    link.href = URL.createObjectURL(payrollWorkbook(model,year,month));
+    link.download = centersOnly ? `Центры затрат-${year}.xlsx` : `Зарплаты-${year}.xlsx`;
+    link.href = URL.createObjectURL(centersOnly ? centersWorkbook(model,year) : payrollWorkbook(model,year,month));
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 5000);
     message("Выгрузка подготовлена в браузере. Файл Excel не зашифрован.");
@@ -462,7 +464,8 @@ $("first").onclick = () => jumpTo(0);
 $("jump").onclick = () => jumpTo(month);
 $("last").onclick = () => jumpTo(13);
 $("save").onclick = () => persist();
-$("export").onclick = downloadExcel;
+$("export").onclick = () => downloadExcel(false);
+$("exportCenters").onclick = () => downloadExcel(true);
 $("transfers").onclick = reviewTransfers;
 $("remove").onclick = () => persist(true);
 $("cancel").onclick = cancel;

@@ -93,6 +93,7 @@ export function staffReport(people, year, selected, expanded, search = "") {
 }
 
 export const ROLE_LABELS = ["Затраты за год, ₽","Медиана за месяц, ₽","Средняя численность"];
+export const CENTER_COLUMNS = {annual:14, allocated:15, next:16, salary:17};
 
 function median(samples) {
   if (!samples.length) return null;
@@ -166,13 +167,13 @@ export function centerReport({people,periods},year) {
       const metric = group.roles.get(key);
       return metric ? [metric.cost,median(metric.samples),metric.fte/12] : [null,null,null];
     });
-    return [group.name,group.previous,...group.months,annual,group.next,all,withOverhead(group,annual),...metrics];
+    return [group.name,group.previous,...group.months,annual,withOverhead(group,annual),group.next,all,...metrics];
   }
   return {
-    titles:["Центр затрат",String(year-1),...MONTHS,"Итого по году",String(year+1),
-      "Итого на зарплату","Итого по году с накладными"],
+    titles:["Центр затрат",String(year-1),...MONTHS,"Итого по году на зарплату",
+      "Итого по году с накладными",String(year+1),"Итого на зарплату"],
     roles:sortedRoles.map(([,label])=>label),
     rows:ordered.map(finish),
-    totals:finish(overall), unallocated,
+    totals:finish(overall), unallocated, overhead,
   };
 }

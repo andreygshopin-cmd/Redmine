@@ -1,10 +1,10 @@
 import {MONTHS, SUPPLEMENTS, TEXT_FIELDS, normalize} from "./payroll-model.js";
-import {centerReport, overviewReport, ROLE_LABELS, staffReport} from "./payroll-report.js";
+import {CENTER_COLUMNS, centerReport, overviewReport, ROLE_LABELS, staffReport} from "./payroll-report.js";
 
 const $ = id => document.getElementById(id);
 const numbers = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:0});
 const rate = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:4});
-const headcount = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:3});
+const headcount = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:1});
 export const displayRubles = x => x == null ? "" : numbers.format(Math.abs(x) < 0.5 ? 0 : x);
 const compactRubles = value => displayRubles(value).replaceAll("\u00a0","\u202f");
 const calculated = new Set(["cost","hourly","previous","next",...SUPPLEMENTS.map(item=>item.key)]);
@@ -100,7 +100,7 @@ export function centers(model, year, {overheadOnly=false} = {}) {
     : "";
   if (overheadOnly) {
     // Keep the current role, scroll position and all other cells while typing.
-    const index = titles.length - 1;
+    const index = CENTER_COLUMNS.allocated;
     rows.forEach((values,r) => {
       table.tBodies[0].rows[r].cells[index].textContent = compactRubles(values[index]);
     });
@@ -117,7 +117,7 @@ export function centers(model, year, {overheadOnly=false} = {}) {
   const groups = head.insertRow(), labels = head.insertRow();
   function single(i) {
     const th = cell(groups,"th",titles[i],style(i));
-    if (i === 14) th.id = "center-annual";
+    if (i === CENTER_COLUMNS.annual) th.id = "center-annual";
     th.rowSpan = 2;
     th.scope = "col";
   }
@@ -132,11 +132,8 @@ export function centers(model, year, {overheadOnly=false} = {}) {
   }
   single(0);
   single(1);
-  group(`Затраты на зарплату · ${year} год, ₽`,titles.slice(2,14),"boundary");
-  single(14);
-  single(15);
-  single(16);
-  single(17);
+  group(`Затраты на зарплату · ${year} год, ₽`,titles.slice(2,CENTER_COLUMNS.annual),"boundary");
+  for (let i=CENTER_COLUMNS.annual; i<titles.length; i++) single(i);
   roles.forEach((role,i) => {
     const th = group(role,ROLE_LABELS,"role boundary");
     th.id = "center-role-" + i;
@@ -144,8 +141,8 @@ export function centers(model, year, {overheadOnly=false} = {}) {
   });
   function style(i) {
     if (!i) return "pinned";
-    if (i === 14 || i === 16) return "annual boundary";
-    if (i === 17) return "allocated boundary";
+    if (i === CENTER_COLUMNS.annual || i === CENTER_COLUMNS.salary) return "annual boundary";
+    if (i === CENTER_COLUMNS.allocated) return "allocated boundary";
     if (i === 2 || (i >= titles.length && (i-titles.length)%ROLE_LABELS.length === 0)) return "boundary";
     return "";
   }
@@ -154,7 +151,7 @@ export function centers(model, year, {overheadOnly=false} = {}) {
       const count = i >= titles.length && (i-titles.length)%ROLE_LABELS.length === 2;
       const label = !i ? value : count && value != null ? headcount.format(value) : compactRubles(value);
       const td = cell(row,i ? "td" : "th",label,style(i));
-      if (((i >= 1 && i <= 13) || i === 15) && Math.round(Math.abs(value)) >= 100000000) {
+      if (((i >= 1 && i < CENTER_COLUMNS.annual) || i === CENTER_COLUMNS.next) && Math.round(Math.abs(value)) >= 100000000) {
         td.classList.add("large-amount");
       }
     });

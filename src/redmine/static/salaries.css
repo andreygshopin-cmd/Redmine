@@ -70,6 +70,7 @@ table button:hover{text-decoration:underline}
 #overview .combined td:last-child{background:#17625d;color:white}
 #centerGrid{max-height:clamp(240px,48vh,640px);overscroll-behavior-x:contain}
 #centerJump{max-width:min(270px,45vw);font-size:13px}
+#exportCenters{padding:6px 10px;font-size:13px}
 .center-note{margin-top:8px;color:#536d80;font-size:12px}
 #allocationWarning{margin-top:6px;color:#924908;font-size:13px;font-weight:600}
 #centers{font-size:12px;width:auto}

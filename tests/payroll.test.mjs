@@ -186,7 +186,7 @@ test("inclusive employment weekdays affect forecasts and FTE, never the monthly 
   assert.deepEqual(a.calendar.slice(1,5).map(c=>c.worked),[0,10,5,0]);
   const {totals} = centerReport(model,2027);
   assert.equal(totals[14],-1694);
-  assert.equal(totals[17],-1694);
+  assert.equal(totals[15],-1694);
   assert.equal(totals[18],-1694);
   assert.equal(totals[19],-825);
   assert.ok(Math.abs(totals[20] - (0.25 + 0.5*5/23)/12)<1e-10);
@@ -238,16 +238,14 @@ test("centers split salary and transfers by assignment, pooling employee-month m
   const {roles,rows:[x,y],totals} = centerReport(model,2027);
   assert.deepEqual(roles,["R","S"]);
   assert.deepEqual(x.slice(0,4),["X",-20,180,120]);
-  assert.deepEqual(x.slice(14,17),[780,null,760]);
-  assert.deepEqual(y.slice(14,17),[1150,40,1190]);
-  assert.equal(x[17],780+900*(780/1930));
-  assert.equal(y[17],1150+900*(1150/1930));
+  assert.deepEqual(x.slice(14,18),[780,780+900*(780/1930),null,760]);
+  assert.deepEqual(y.slice(14,18),[1150,1150+900*(1150/1930),40,1190]);
   assert.deepEqual(x.slice(18,20),[780,120]);
   assert.deepEqual(y.slice(18,20),[50,50]);
   assert.deepEqual(y.slice(21),[1100,200,.5]);
-  assert.equal(totals[16],overviewReport(model,2027).rows.find(r=>r.key==="cost").values[14]);
+  assert.equal(totals[17],overviewReport(model,2027).rows.find(r=>r.key==="cost").values[14]);
   assert.equal(totals[14],totals[18]+totals[21]);
-  assert.equal(totals[17],2830);
+  assert.equal(totals[15],2830);
   assert.equal(totals[19],120);
   assert.equal(totals[20],(.5*6+1+.25)/12);
   assert.equal(totals[23],.5);
@@ -265,18 +263,18 @@ test("annual overhead and АХЧ are allocated exactly once, excluding adjacent 
   const model = calculate(2027,slots);
   const report = centerReport(model,2027);
   const byName = new Map(report.rows.map(r=>[r[0],r]));
-  assert.deepEqual(report.titles.slice(16),["Итого на зарплату","Итого по году с накладными"]);
+  assert.deepEqual(report.titles.slice(13),["Декабрь","Итого по году на зарплату","Итого по году с накладными","2028","Итого на зарплату"]);
   assert.equal(byName.size,4);
-  assert.deepEqual(byName.get("АХЧ").slice(14,18),[-40,-10,-50,0]);
-  assert.equal(byName.get("X")[17],-115);
-  assert.equal(byName.get("Y")[17],-345);
-  assert.equal(byName.get("Z")[17],0);
-  assert.equal(report.totals[16],-470);
-  assert.equal(report.totals[17],-460);
-  assert.equal(report.rows.reduce((sum,r)=>sum+r[17],0),report.totals[17]);
+  assert.deepEqual(byName.get("АХЧ").slice(14,18),[-40,0,-10,-50]);
+  assert.equal(byName.get("X")[15],-115);
+  assert.equal(byName.get("Y")[15],-345);
+  assert.equal(byName.get("Z")[15],0);
+  assert.equal(report.totals[17],-470);
+  assert.equal(report.totals[15],-460);
+  assert.equal(report.rows.reduce((sum,r)=>sum+r[15],0),report.totals[15]);
   assert.equal(report.unallocated,0);
   model.periods[6].overhead = -1;
-  assert.equal(centerReport(model,2027).rows.find(r=>r[0]==="X")[17],-115.25);
+  assert.equal(centerReport(model,2027).rows.find(r=>r[0]==="X")[15],-115.25);
 });
 
 test("zero allocation base preserves the undistributed amount without assigning costs to АХЧ",()=>{
@@ -285,8 +283,8 @@ test("zero allocation base preserves the undistributed amount without assigning 
     {name:"staff",center:"X",actual:0},
   ]}});
   const report = centerReport(model,2027);
-  assert.deepEqual(report.rows.map(r=>r[17]),[0,0]);
-  assert.equal(report.totals[17],0);
+  assert.deepEqual(report.rows.map(r=>r[15]),[0,0]);
+  assert.equal(report.totals[15],0);
   assert.equal(report.unallocated,-120);
 });
 
