@@ -15,7 +15,9 @@ test("department styling follows the displayed Redmine name, month, and search",
   assert.deepEqual(staffReport(people,2027,3,false,"A").departments,[true]);
 });
 
-test("publish only salary totals including signed transfers and forecasts, rounded per center",()=>{
+const overheadTeam = {id:"H",name:"Накладные",direction:"Компания",revision:4,rubles:Array(14).fill(0)};
+
+test("publish salary totals and separate overhead, including signed transfers and forecasts",()=>{
   const data = [
     {name:"Private 1",center:"X",actual:-90.6,paid:-100.6,monthly:-12.25,bonus:-500,bonusYtd:-900},
     {name:"Private 2",center:"X",actual:-110.6,paid:-100.6,monthly:-20.25,office:1,extraYtd:-100},
@@ -23,10 +25,41 @@ test("publish only salary totals including signed transfers and forecasts, round
   const slots = prepareImport(2027,{1:{overhead:-8000,previousOverhead:45}},1,data,()=>true);
   const model = calculate(2027,slots);
   const team = {id:"T",name:"X",direction:"Direction",revision:7,rubles:Array(14).fill(0)};
-  const plan = planTeamCosts(model,2027,[team]);
+  const plan = planTeamCosts(model,2027,[team],overheadTeam);
   const expected = [10,-201,...Array(11).fill(-33),-10];
-  assert.deepEqual(teamCostPayload(12,plan),{owner:12,teams:[{id:"T",revision:7,rubles:expected}]});
-  assert.deepEqual(planTeamCosts(model,2027,[{...team,rubles:expected}]),{changes:[],skipped:[],unchanged:1});
+  assert.deepEqual(teamCostPayload(12,plan),{owner:12,teams:[
+    {id:"T",revision:7,rubles:expected},
+    {id:"H",revision:4,rubles:[45,-8000,...Array(12).fill(null)]},
+  ]});
+  const updated = {...overheadTeam,rubles:[45,-8000,...Array(12).fill(0)]};
+  assert.deepEqual(planTeamCosts(model,2027,[{...team,rubles:expected}],updated),{changes:[],skipped:[],unchanged:2});
+});
+
+test("overhead alone uses the built-in company team, preserves blanks and transfers zero",()=>{
+  const model = calculate(2027,{
+    1:{previousOverhead:100.5,overhead:-1234.56},2:{overhead:0},12:{overhead:-10,nextOverhead:-25.5},
+  });
+  const other = {...overheadTeam,id:"other",direction:"Alpha"};
+  const company = {...overheadTeam,rubles:Array(14).fill(-10)};
+  const plan = planTeamCosts(model,2027,[other],company);
+  assert.deepEqual(teamCostPayload(1,plan).teams,[
+    {id:"H",revision:4,rubles:[101,-1235,0,...Array(10).fill(null),-26]},
+  ]);
+  const missing = planTeamCosts(model,2027,[other]);
+  assert.equal(missing.changes.length,0);
+  assert.equal(missing.skipped[0].name,"Накладные");
+  assert.deepEqual(planTeamCosts(calculate(2027,{}),2027,[],company),{changes:[],skipped:[],unchanged:0});
+  const positive = planTeamCosts(calculate(2027,{4:{overhead:1}}),2027,[],company);
+  assert.equal(positive.changes.length,0);
+  assert.match(positive.skipped[0].reason,/положительные/);
+});
+
+test("a payroll center named Накладные cannot replace the overhead row",()=>{
+  const model = calculate(2027,{1:{rows:[{name:"A",center:"Накладные",actual:-100}],overhead:-300}});
+  const plan = planTeamCosts(model,2027,[],overheadTeam);
+  assert.equal(plan.skipped.length,1);
+  assert.equal(plan.changes.length,1);
+  assert.equal(plan.changes[0].changed[1],-300);
 });
 
 test("blank centers, partial matches, duplicate teams and positive monthly costs are never published",()=>{
@@ -49,7 +82,7 @@ test("no amount preserves the plan but an explicit zero resets a monthly cost",(
 test("company АХЧ only receives the exactly matching center, once",()=>{
   const rows = ["АХЧ","АЧХ","ахч","АХЧ 2"].map((center,i)=>({name:"P"+i,center,actual:-100,office:1}));
   const team = {id:"office",name:"АХЧ",direction:"Компания",revision:2,rubles:Array(14).fill(0)};
-  const model = calculate(2027,{1:{rows,overhead:-800}});
+  const model = calculate(2027,{1:{rows}});
   const plan = planTeamCosts(model,2027,[team]);
   assert.equal(plan.skipped.length,3);
   assert.equal(plan.changes.length,1);

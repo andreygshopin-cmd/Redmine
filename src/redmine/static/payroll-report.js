@@ -8,11 +8,14 @@ function total(values) {
   return sum;
 }
 
+export function overheadPeriods(periods) {
+  return [periods[1].previousOverhead, ...MONTHS.map((_, i) => periods[i+1].overhead),
+    periods[12].nextOverhead];
+}
+
 export function overviewReport({people, periods}, year) {
   const costs = [total(people.map(person => person.previous)),
     ...MONTHS.map((_, i) => periods[i+1].cost), total(people.map(person => person.next))];
-  const overhead = [periods[1].previousOverhead, ...MONTHS.map((_, i) => periods[i+1].overhead),
-    periods[12].nextOverhead];
   const hours = [null, ...MONTHS.map((_, i) => periods[i+1].hours), null];
   const source = [null, ...MONTHS.map((_, i) => {
     const p = periods[i+1];
@@ -23,7 +26,7 @@ export function overviewReport({people, periods}, year) {
   }
   const expenses = [
     line("cost", "Зарплаты, ₽", costs),
-    line("overhead", "Накладные, ₽", overhead),
+    line("overhead", "Накладные, ₽", overheadPeriods(periods)),
     ...SUPPLEMENTS.map(({key,label}) => line(key, label, [
       total(people.map(person => person.supplements[key].previous)),
       ...MONTHS.map((_,i) => periods[i+1][key]),

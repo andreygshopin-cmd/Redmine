@@ -271,18 +271,24 @@ class TeamCostBatch(BaseModel):
 
 
 def payroll_teams(items):
-    # АХЧ is the only built-in team that accepts a matching payroll center.
-    return [item for item in items if item["kind"] == "team"
-            and item.get("team_role") in (None, "company_achh")]
+    # Keep overhead out of name matching, including for previously opened forms.
+    by_name = [item for item in items if item["kind"] == "team"
+               and item.get("team_role") in (None, "company_achh")]
+    overhead = next((item for item in items if item["kind"] == "team"
+                     and item.get("team_role") == "company_overhead"), None)
+    return by_name, overhead
 
 
 def prepare_team_costs(year, items, batch):
-    teams = {team["id"]: team for team in payroll_teams(items)}
-    counts = Counter(team["name"] for team in teams.values())
+    by_name, overhead = payroll_teams(items)
+    counts = Counter(team["name"] for team in by_name)
+    teams = {team["id"]: team for team in by_name if counts[team["name"]] == 1}
+    if overhead:
+        teams[overhead["id"]] = overhead
     changes = []
     for edit in batch:
         team = teams.pop(edit.id, None)
-        if not team or team["revision"] != edit.revision or counts[team["name"]] != 1:
+        if not team or team["revision"] != edit.revision:
             raise FileExistsError("Состав или затраты команд изменились. Проверьте совпадения заново.")
         previous = team_period_costs(team)
         costs = [old if amount is None else Decimal(amount).scaleb(-6)
@@ -359,12 +365,17 @@ def register_year_model(app, require_user, has_roles, render_html):
     def team_costs_preview(year: int = Query(ge=2000, le=2100), user=Depends(cfo_access)):
         items, _ = store.read_snapshot(year, getSnapshotBusinessDate())
         directions = {item["id"]: item["name"] for item in items if item["kind"] == "direction"}
-        return {"owner": user["id"], "year": year, "teams": [
-            {"id": team["id"], "revision": team["revision"], "name": team["name"],
-             "direction": directions[team["direction_id"]],
-             "rubles": [int(amount * 1_000_000) for amount in team_period_costs(team)]}
-            for team in payroll_teams(items)
-        ]}
+        by_name, overhead = payroll_teams(items)
+
+        def preview(team):
+            return {"id": team["id"], "revision": team["revision"], "name": team["name"],
+                    "direction": directions[team["direction_id"]],
+                    "rubles": [int(amount * 1_000_000) for amount in team_period_costs(team)]}
+
+        result = {"owner": user["id"], "year": year, "teams": [preview(team) for team in by_name]}
+        if overhead:
+            result["overhead_team"] = preview(overhead)
+        return result
 
     @app.put("/api/year-model/team-costs")
     def publish_team_costs(payload: TeamCostBatch, year: int = Query(ge=2000, le=2100), user=Depends(cfo_access)):

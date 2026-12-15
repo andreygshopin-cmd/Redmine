@@ -1,5 +1,5 @@
 import {MONTHS} from "./payroll-model.js";
-import {CENTER_COLUMNS, centerReport} from "./payroll-report.js";
+import {CENTER_COLUMNS, centerReport, overheadPeriods} from "./payroll-report.js";
 
 // Model costs have six decimal places in millions of rubles. Round only
 // after summing each center and period, to the nearest whole ruble.
@@ -8,7 +8,7 @@ function rubles(value) {
   return Math.abs(value) < 0.5 ? 0 : Math.sign(value) * Math.round(Math.abs(value));
 }
 
-export function planTeamCosts(model, year, teams) {
+export function planTeamCosts(model, year, teams, overheadTeam) {
   const index = new Map();
   for (const team of teams) {
     if (!index.has(team.name)) index.set(team.name,[]);
@@ -16,6 +16,28 @@ export function planTeamCosts(model, year, teams) {
   }
   const changes = [], skipped = [];
   let unchanged = 0;
+  function propose(team,values) {
+    const {name} = team;
+    const amounts = values.map(rubles);
+    if (amounts.every(value => value === null)) {
+      skipped.push({name,reason:"Нет сумм за год"});
+      return;
+    }
+    if (amounts.some(value => value !== null && (!Number.isSafeInteger(value) || Math.abs(value) > 1e15))) {
+      skipped.push({name,reason:"Сумма вне допустимого диапазона модели"});
+      return;
+    }
+    if (amounts.slice(1,13).some(value => value > 0)) {
+      skipped.push({name,reason:"В одном из месяцев затраты положительные"});
+      return;
+    }
+    const changed = amounts.map((value,j) => value === team.rubles[j] ? null : value);
+    if (changed.every(value => value === null)) {
+      unchanged++;
+      return;
+    }
+    changes.push({team,changed});
+  }
   const {rows,centerNames} = centerReport(model,year,{exactNames:true});
   for (const [i,row] of rows.entries()) {
     const name = centerNames[i];
@@ -25,26 +47,12 @@ export function planTeamCosts(model, year, teams) {
         candidates.length ? "Несколько команд с таким названием" : "Нет команды с таким названием"});
       continue;
     }
-    const [team] = candidates;
-    const amounts = [...row.slice(1,CENTER_COLUMNS.annual),row[CENTER_COLUMNS.next]].map(rubles);
-    if (amounts.every(value => value === null)) {
-      skipped.push({name,reason:"Нет сумм за год"});
-      continue;
-    }
-    if (amounts.some(value => value !== null && (!Number.isSafeInteger(value) || Math.abs(value) > 1e15))) {
-      skipped.push({name,reason:"Сумма вне допустимого диапазона модели"});
-      continue;
-    }
-    if (amounts.slice(1,13).some(value => value > 0)) {
-      skipped.push({name,reason:"В одном из месяцев затраты положительные"});
-      continue;
-    }
-    const changed = amounts.map((value,j) => value === team.rubles[j] ? null : value);
-    if (changed.every(value => value === null)) {
-      unchanged++;
-      continue;
-    }
-    changes.push({team,changed});
+    propose(candidates[0],[...row.slice(1,CENTER_COLUMNS.annual),row[CENTER_COLUMNS.next]]);
+  }
+  const overhead = overheadPeriods(model.periods);
+  if (overhead.some(value => value != null)) {
+    if (overheadTeam) propose(overheadTeam,overhead);
+    else skipped.push({name:"Накладные",reason:"В «Компании» нет команды «Накладные» за выбранный год"});
   }
   return {changes,skipped,unchanged};
 }

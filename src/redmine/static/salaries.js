@@ -2,7 +2,7 @@ import {MONTHS, SOURCE, SUPPLEMENTS, calculate, chooseTransfers, decimal, prepar
 import {newKeyFile, readKeyFile, protect, reveal} from "./payroll-crypto.js";
 import {readWorkbook} from "./payroll-xlsx.js";
 import {overview, centers, employees, jumpTo, jumpToCenterColumn, installGrid} from "./payroll-tables.js";
-import {overheadField} from "./payroll-report.js";
+import {overheadField, overheadPeriods} from "./payroll-report.js";
 import {centersWorkbook, payrollWorkbook} from "./payroll-export.js";
 import {planTeamCosts, showTeamPlan, teamCostPayload} from "./payroll-teams.js";
 
@@ -36,6 +36,8 @@ function controls() {
   $("export").disabled = busy || !master || !(saved || dirty);
   $("exportCenters").disabled = $("export").disabled || $("centersPanel").hidden;
   $("fillTeams").disabled = $("exportCenters").disabled;
+  $("fillOverhead").hidden = !$("centersPanel").hidden || !model || !overheadPeriods(model.periods).some(v => v != null);
+  $("fillOverhead").disabled = busy || !master;
   $("teamSkip").disabled = $("teamPublish").disabled = busy;
   $("transfers").disabled = busy;
 }
@@ -168,8 +170,8 @@ function editOverhead(input) {
   if (busy || !master || !input.matches("input[data-period]")) return;
   const amount = decimal(input.value);
   dirty = true;
-  controls();
   if (Number.isNaN(amount)) {
+    controls();
     input.setAttribute("aria-invalid","true");
     message("Введите сумму накладных в рублях или оставьте поле пустым.", true);
     return;
@@ -178,6 +180,7 @@ function editOverhead(input) {
   const [period,field] = overheadField(Number(input.dataset.period));
   slots[period] = {...slots[period], [field]:amount};
   model.periods[period][field] = amount;
+  controls();
   overview(model,year,month);
   if (field === "overhead") centers(model,year,{overheadOnly:true});
   message("Накладные пересчитаны. Нажмите «Сохранить», чтобы записать изменения.");
@@ -294,11 +297,11 @@ async function offerTeamUpdate() {
     const data = await request(teamEndpoint,{signal:AbortSignal.timeout(20000)});
     if (ticket !== generation || !master) return;
     if (data.owner !== snapshot.owner || data.year !== year || Date.now() - lastAction >= TIMEOUT) return lock();
-    teamPlan = planTeamCosts(model,year,data.teams);
+    teamPlan = planTeamCosts(model,year,data.teams,data.overhead_team);
   } catch {
     if (ticket !== generation) return;
     closeTeamPlan();
-    message("Не удалось получить команды. Данные зарплат остались в форме. Повторите через «Заполнить команды».",true);
+    message("Не удалось получить команды. Данные остались в форме. Повторите перенос.",true);
   } finally {
     if (ticket === generation) { busy = false; controls(); }
   }
@@ -323,7 +326,7 @@ async function publishTeams() {
     const reason = error.status === 409 ? "Команды изменились после проверки. Затраты не записаны."
       : error.status === 422 ? "Затраты не записаны. Проверьте суммы."
       : "Не удалось подтвердить запись в модель.";
-    message(reason + " Проверьте данные через «Заполнить команды».",true);
+    message(reason + " Повторите перенос и проверьте суммы перед подтверждением.",true);
   } finally {
     if (ticket === generation) { closeTeamPlan(); busy = false; controls(); }
   }
@@ -525,7 +528,7 @@ $("last").onclick = () => jumpTo(13);
 $("save").onclick = () => persist();
 $("export").onclick = () => downloadExcel(false);
 $("exportCenters").onclick = () => downloadExcel(true);
-$("fillTeams").onclick = offerTeamUpdate;
+$("fillTeams").onclick = $("fillOverhead").onclick = offerTeamUpdate;
 $("teamSkip").onclick = closeTeamPlan;
 $("teamPublish").onclick = publishTeams;
 $("teamDialog").oncancel = event => {
