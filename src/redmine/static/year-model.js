@@ -21,6 +21,7 @@
   const periodLabel = period => period.month ? `${period.label} ${model.year}` : `${model.year + period.offset} год`;
   const periodCost = (team,period) => period.month ? teamCosts(team)[period.month-1] : team[period.key] ?? 0;
   let model = null, editing = null, controller = null, currentQuery = "", busy = false;
+  let dateEdited = false, dayTimer = null, nextDayAt = 0;
   let collapsedDirections = new Set(), preferencesReady = false, savedYear = null;
   let preferenceQueue = Promise.resolve(), preferenceRequest = 0;
   let crmController = null, crmReport = null, deviationSaveTimer = null;
@@ -104,17 +105,43 @@
     }
     return response;
   }
-  function queryFromControls() {
+  function modelQuery(year, asOf, confidence, withoutCrm) {
     const params = new URLSearchParams();
-    if ($("year").value) params.set("year", $("year").value);
-    if ($("asOf").value) params.set("as_of", $("asOf").value);
-    params.set("confidence", selectedConfidence().join(","));
-    if ($("withoutCrm").checked) params.set("without_crm", "true");
+    if (year) params.set("year",year);
+    if (asOf) params.set("as_of",asOf);
+    params.set("confidence",confidence.join(","));
+    if (withoutCrm) params.set("without_crm","true");
     return params.toString();
   }
-  async function load() {
-    if (deviationThreshold() === null) { $("deviationPercent").reportValidity(); return; }
-    if (!$('year').checkValidity() || !$('asOf').checkValidity()) {
+  function queryFromControls() {
+    // The displayed default is a moving date. Let the server resolve it on every
+    // reload, especially when a save crosses midnight or a tab is restored.
+    const asOf = $("asOf").value;
+    const dateFilter = !dateEdited && asOf === model?.today ? "" : asOf;
+    return modelQuery($("year").value,dateFilter,selectedConfidence(),$("withoutCrm").checked);
+  }
+  function refreshOnNewDay() {
+    if (!nextDayAt || Date.now() < nextDayAt || document.hidden || $("editor").open ||
+        busy || $("apply").disabled || queryFromControls() !== currentQuery) return;
+    load();
+  }
+  function scheduleNewDay(response) {
+    clearTimeout(dayTimer);
+    nextDayAt = 0;
+    if (model.as_of !== model.today || !model.next_day_at) return;
+    // Use the server's business day even when the browser is in another time zone.
+    const serverTime = Date.parse(response.headers.get("Date")) || Date.now();
+    const delay = Math.max(1000, Date.parse(model.next_day_at) - serverTime + 1000);
+    nextDayAt = Date.now() + delay;
+    dayTimer = setTimeout(refreshOnNewDay,delay);
+  }
+  function openToday() {
+    $("asOf").value = "";
+    load();
+  }
+  async function load({afterWrite=false} = {}) {
+    if (!afterWrite && deviationThreshold() === null) { $("deviationPercent").reportValidity(); return; }
+    if (!afterWrite && (!$('year').checkValidity() || !$('asOf').checkValidity())) {
       $('year').reportValidity(); $('asOf').reportValidity(); return;
     }
     controller?.abort();
@@ -122,16 +149,21 @@
     $("crmDuplicates").hidden=true; $("crmDuplicates").innerHTML="";
     $("crmCheckRows").innerHTML=""; $("crmCheckStatus").textContent="Ожидаем загрузку модели…"; $("refreshCrm").disabled=true;
     const active = new AbortController(); controller = active;
-    const query = queryFromControls();
+    const query = afterWrite ? currentQuery : queryFromControls();
     $("status").className = ""; $("status").textContent = "Загружаем модель…";
     $("board").classList.add("loading"); $("apply").disabled = true;
     try {
-      const result = await (await api(`/api/year-model?${query}`, {signal:active.signal})).json();
+      const response = await api(`/api/year-model?${query}`, {signal:active.signal});
+      const result = await response.json();
       if (controller !== active) return;
-      model = result; currentQuery = query;
+      model = result;
+      dateEdited = false;
       $("year").value = model.year; $("asOf").value = model.as_of;
+      currentQuery = modelQuery(model.year,model.as_of === model.today ? "" : model.as_of,
+        model.confidence,model.without_crm);
+      scheduleNewDay(response);
       $("years").innerHTML = model.years.map(year => `<option value="${year}"></option>`).join("");
-      const url = new URL(location.href); url.search = queryFromControls(); history.replaceState(null,"",url);
+      const url = new URL(location.href); url.search = currentQuery; history.replaceState(null,"",url);
       render(); $("status").textContent = "";
       loadCrmCheck();
       if (model.year !== savedYear) saveView({selected_year:model.year});
@@ -184,7 +216,9 @@
   function lane(direction) {
     const layout = eventLayout(direction.events, model.year);
     const title = direction.company ? "Сводка по всем направлениям" : `${direction.teams.length} команд · ${direction.events.length} событий`;
-    const disabled = isHistorical() ? "disabled" : "";
+    const actions = isHistorical()
+      ? '<button data-today title="Исторический срез доступен только для просмотра">Открыть на сегодня</button>'
+      : `<button data-add="topic" data-direction="${direction.id}">+ Тема</button><button data-add="decision" data-direction="${direction.id}">+ Решение</button><button data-add="team" data-direction="${direction.id}">+ Команда</button>`;
     const teamLabels = direction.teams.map(team => `<button class="team-name ${team.attention ? 'needs-attention' : ''}" data-edit="${esc(team.id)}" title="${esc(team.name)} · ${fmt(team.annual_cost)} млн ₽/год${team.attention ? ' · Обратить внимание' : ''}"><span>${esc(team.name)}</span></button>`).join("");
     const costs = direction.teams.map(teamRow).join("");
     const teamTotal = (value,name) => `<div class="team-total-row" title="${esc(name)} · затраты за год с учётом обоих соседних лет, млн ₽"><span>${fmt(value)}</span></div>`;
@@ -203,7 +237,7 @@
       <div class="lane-label"><div class="direction-label"><div class="direction-heading">
         <button class="lane-toggle" data-toggle="${direction.id}" aria-expanded="${!collapsed}" aria-controls="timeline-${direction.id}" aria-label="${collapsed ? 'Развернуть' : 'Свернуть'} направление ${esc(direction.name)}"><span aria-hidden="true">${collapsed ? '+' : '−'}</span></button>
         <button class="direction-name ${direction.attention ? 'needs-attention' : ''}" data-edit="${esc(direction.id)}" title="${esc(direction.name)}${direction.attention ? ' · Обратить внимание' : ''}">${esc(direction.name)}</button></div>
-        <div class="direction-meta">${title}</div><div class="lane-actions"><button data-add="topic" data-direction="${direction.id}" ${disabled}>+ Тема</button><button data-add="decision" data-direction="${direction.id}" ${disabled}>+ Решение</button><button data-add="team" data-direction="${direction.id}" ${disabled}>+ Команда</button></div></div>
+        <div class="direction-meta">${title}</div><div class="lane-actions">${actions}</div></div>
         ${teamLabels}${direction.company ? '<div class="team-name company-total">Затраты всех команд</div>' : ''}</div>
       <div class="timeline"><div class="lane-detail" id="timeline-${direction.id}" ${collapsed ? 'hidden' : ''}><div class="events">${monthActions}${cards}</div>${costs}${direction.company ? teamRow(direction) : ''}</div><div class="mini-months" ${collapsed ? '' : 'hidden'}>${miniMonths}</div></div>
       <div class="lane-summary"><div class="direction-summary">${summaryTable(direction.summary)}</div>${teamTotals}${direction.company ? teamTotal(direction.team_annual_cost,'Все команды') : ''}</div></section>`;
@@ -226,10 +260,11 @@
       $("overview").innerHTML = metrics.map(([label,value,note])=>`<div class="metric"><span class="metric-label">${label}</span><span class="metric-value">${fmt(value)}</span><small>${note}</small></div>`).join("");
     }
     const messages = [];
-    if (isHistorical()) messages.push("Исторический срез: доступен просмотр и история. Для изменений выберите сегодняшнюю дату.");
+    if (isHistorical()) messages.push('Исторический срез доступен только для просмотра. <button id="openToday" class="button">Открыть на сегодня</button>');
     if (!model.directions.length) messages.push(`На выбранную дату данных за ${model.year} год нет. Предварительное заполнение находится в 2027 году.${model.year !== 2027 ? ' <button id="openSeedYear" class="button">Открыть 2027</button>' : ''}`);
     $("notice").hidden = !messages.length; $("notice").innerHTML = messages.join("<br>");
-    $("openSeedYear")?.addEventListener("click",()=>{$("year").value=2027;$("asOf").value=model.today;load();});
+    $("openToday")?.addEventListener("click",openToday);
+    $("openSeedYear")?.addEventListener("click",()=>{$("year").value=2027;openToday();});
     $("addDirection").disabled = isHistorical();
     $("importLabel").hidden = !!model.directions.length || isHistorical();
     renderLanes();
@@ -325,7 +360,7 @@
         method:deleted ? "DELETE" : item ? "PUT" : "POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({year:model.year,kind,data,revision:item?.revision ?? null}),
       });
-      $("editor").close(); await load();
+      $("editor").close(); await load({afterWrite:true});
     } catch(error) { $("editError").textContent=error.message; }
     finally {busy=false;$("saveItem").disabled=false;$("deleteItem").disabled=false;}
   }
@@ -353,6 +388,7 @@
     } catch(error) {$("history").textContent=error.message;}
   }
   $("board").addEventListener("click",event=>{
+    if (event.target.closest("[data-today]")) { openToday(); return; }
     const toggle=event.target.closest("[data-toggle]");
     if (toggle) {
       const id=toggle.dataset.toggle;
@@ -386,6 +422,10 @@
       event.preventDefault(); createTopicInMonth(event);
     }
   });
+  $("asOf").addEventListener("input",()=>{dateEdited=true;});
+  document.addEventListener("visibilitychange",refreshOnNewDay);
+  window.addEventListener("pageshow",refreshOnNewDay);
+  $("editor").addEventListener("close",refreshOnNewDay);
   $("apply").addEventListener("click",load);
   $("withoutCrm").addEventListener("change",load);
   $("deviationPercent").addEventListener("input",()=>{
@@ -416,7 +456,7 @@
       const payload=JSON.parse(await file.text());
       if(payload.year !== model.year)throw new Error(`Сначала выберите год ${payload.year}, указанный в плане`);
       await api("/api/year-model/import",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
-      await load();
+      await load({afterWrite:true});
     } catch(error){$("status").className="error";$("status").textContent=`Не удалось загрузить план: ${error.message}`;}
     finally{event.target.value="";}
   });

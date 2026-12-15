@@ -1,11 +1,11 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from io import BytesIO
 
 import pytest
 from openpyxl import load_workbook
 from sqlalchemy import delete, select, update
 
-from src.redmine import year_model_store as store
+from src.redmine import year_model, year_model_store as store
 from tests.test_year_model import environment, snapshot
 
 
@@ -23,6 +23,39 @@ def edit_team(client, direction_id, name, **changes):
 
 def edit_cost(client, direction_id, name, amount, month=1, copy_forward=True):
     return edit_team(client, direction_id, name, monthly_cost=amount, cost_month=month, copy_forward=copy_forward)
+
+
+def test_company_team_saved_after_midnight_is_only_in_current_plan(environment, monkeypatch):
+    client, _, engine = environment
+    with engine.begin() as conn:
+        conn.execute(update(store.versions).values(recorded_at=datetime(2026, 12, 14, 12, tzinfo=UTC)))
+    yesterday = date(2026, 12, 14)
+    today = date(2026, 12, 15)
+    midnight = store.cutoff_for(yesterday)
+    monkeypatch.setattr(year_model, "getSnapshotBusinessDate", lambda: yesterday)
+    original = snapshot(client)
+    assert original["next_day_at"] == midnight.isoformat()
+    company = original["directions"][-1]
+
+    monkeypatch.setattr(year_model, "getSnapshotBusinessDate", lambda: today)
+    response = client.post("/api/year-model/items", json={"year": 2027, "kind": "team", "data": {
+        "direction_id": company["id"], "name": "Поддержка продаж", "monthly_cost": "-1",
+        "cost_month": "1", "copy_forward": True,
+    }})
+    assert response.status_code == 200
+    team_id = response.json()["id"]
+    with engine.begin() as conn:
+        conn.execute(update(store.versions).where(store.versions.c.entity_id == team_id).values(recorded_at=midnight))
+
+    current = snapshot(client)
+    assert current["as_of"] == current["today"] == today.isoformat()
+    assert current["next_day_at"] == store.cutoff_for(today).isoformat()
+    teams = current["directions"][-1]["teams"]
+    assert [team["name"] for team in teams if team["id"] == team_id] == ["Поддержка продаж"]
+    assert current["directions"][-1]["team_annual_cost"] == company["team_annual_cost"] - 12
+    historical = snapshot(client, as_of=original["as_of"])
+    assert historical["as_of"] < historical["today"]
+    assert historical["directions"][-1] == company
 
 
 def test_adjacent_years_are_signed_independent_and_versioned(environment):

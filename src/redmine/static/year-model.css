@@ -5,7 +5,8 @@ body{margin:0;background:#f5f8fa;color:var(--text);font:16px/1.45 "Golos","Segoe
 button,input,select,textarea{font:inherit;color:inherit}
 button,a,input,select,textarea{touch-action:manipulation}
 button{cursor:pointer}
-button:disabled{cursor:wait;opacity:.55}
+button:disabled{cursor:not-allowed;opacity:.55}
+#apply:disabled,#refreshCrm:disabled,#export:disabled,#saveItem:disabled{cursor:wait}
 a{color:var(--blue)}
 button:focus-visible,a:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #52cee6;outline-offset:2px}
 [hidden]{display:none!important}
@@ -123,7 +124,8 @@ main{padding:22px 24px 36px}
 .direction-meta{font-size:13px;color:var(--muted);margin:6px 0 12px}
 .lane-actions{display:flex;gap:5px;flex-wrap:wrap}
 .lane-actions button{border:1px solid var(--line);border-radius:4px;font-size:13px;padding:3px 7px;background:#f8fafb}
-.lane-actions button:hover{background:#e6f1f6}
+.lane-actions button:hover:enabled{background:#e6f1f6}
+.lane-actions [data-today]{background:#fff6e9;border-color:#eed5af;color:#80480a}
 .team-name{width:100%;text-align:left;display:flex;align-items:center;border:0;border-top:1px solid #edf1f4;background:#f9fbfc;padding:4px 14px;height:40px;font-size:13px;overflow:hidden}
 .team-name span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.2}
 .team-name:hover{background:#eaf3f8}

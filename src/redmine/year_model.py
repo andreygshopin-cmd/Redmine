@@ -249,6 +249,7 @@ def query_model(year, as_of, confidence, without_crm=False):
         raise HTTPException(422, "Неизвестное значение уверенности")
     items, years = store.read_snapshot(year, as_of)
     return {"year": year, "as_of": as_of.isoformat(), "today": today.isoformat(), "confidence": selected,
+            "next_day_at": store.cutoff_for(today).isoformat(),
             "years": sorted(set(years + [year, today.year, today.year + 1])),
             "directions": summarize(items, selected, without_crm), "items": items, "without_crm": without_crm,
             "unit": "млн ₽"}
