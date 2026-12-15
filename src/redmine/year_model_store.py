@@ -12,7 +12,7 @@ from sqlalchemy import (
 
 from src.redmine import db
 from src.redmine.dates import getSnapshotTimezone
-from src.redmine.year_model_teams import CALCULATED_ROLE, TEAM_NAMES, default_roles
+from src.redmine.year_model_teams import CALCULATED_ROLE, LEGACY_TEAM_NAMES, TEAM_NAMES, default_roles
 
 metadata = MetaData()
 entities = Table(
@@ -136,14 +136,17 @@ def _ensure_default_teams(conn, year, actor, now):
     for direction in (item for item in current if item["kind"] == "direction"):
         children = [item for item in current if item["kind"] == "team" and item["direction_id"] == direction["id"]]
         for role in default_roles(direction):
-            if any(item.get("team_role") == role for item in children):
+            existing = next((item for item in children if item.get("team_role") == role), None)
+            if existing and existing["name"] != LEGACY_TEAM_NAMES.get(role):
                 continue
-            # If a row with this exact name already exists, preserve its amounts and history.
-            existing = next((item for item in children if not item.get("team_role") and item["name"] == TEAM_NAMES[role]), None)
+            # Keep the original entity and append one revision for a renamed role.
+            if not existing:
+                names = (TEAM_NAMES[role], LEGACY_TEAM_NAMES.get(role))
+                existing = next((item for item in children if not item.get("team_role") and item["name"] in names), None)
             if existing:
                 data = {key: value for key, value in existing.items()
                         if key not in {"id", "kind", "year", "revision", "recorded_at", "actor"}}
-                data["team_role"] = role
+                data.update(team_role=role, name=TEAM_NAMES[role])
                 if role == CALCULATED_ROLE:
                     data.pop("monthly_cost", None)
                     data.pop("monthly_costs", None)

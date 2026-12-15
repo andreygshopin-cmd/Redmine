@@ -119,7 +119,7 @@ def validate_item(kind, year, data, items, old, delete):
             raise ValueError("Такая обязательная строка уже есть в направлении")
         if role == CALCULATED_ROLE:
             if any(key in data for key in ("cost_month", "copy_forward", "monthly_cost", "monthly_costs", *YEAR_COST_KEYS)):
-                raise ValueError("Сумма рассчитывается автоматически из строк «Накладные» и «АЧХ»")
+                raise ValueError("Сумма рассчитывается автоматически из строк «Накладные» и «АХЧ»")
             return clean
         if "cost_month" in data:
             if str(data["cost_month"]) not in {str(month) for month in range(1, 13)}:

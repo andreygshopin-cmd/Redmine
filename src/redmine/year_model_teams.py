@@ -4,9 +4,10 @@ TEAM_NAMES = {
     "staff_received": "Сотрудники с других направлений",
     "staff_given": "Отдали другим направлениям",
     "company_overhead": "Накладные",
-    "company_achh": "АЧХ",
+    "company_achh": "АХЧ",
     "overhead_distribution": "Распределяем по другим направлениям",
 }
+LEGACY_TEAM_NAMES = {"company_achh": "АЧХ"}
 TRANSFER_ROLES = ("staff_received", "staff_given")
 DIRECTION_ROLES = TRANSFER_ROLES
 COMPANY_ROLES = (*TRANSFER_ROLES, "company_overhead", "company_achh", "overhead_distribution")

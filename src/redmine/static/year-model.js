@@ -208,7 +208,7 @@
       const value = fmt(periodCost(team,period));
       const label = `${esc(team.name)}, ${periodLabel(period)}`;
       if (team.company) return `<span class="team-cost company-total" title="Все команды · ${periodLabel(period)} · ${value} млн ₽">${value}</span>`;
-      if (team.calculated) return `<span class="team-cost" aria-label="${label}: ${value} млн ₽, расчет" title="Рассчитывается автоматически: −(Накладные + АЧХ)">${value}</span>`;
+      if (team.calculated) return `<span class="team-cost" aria-label="${label}: ${value} млн ₽, расчет" title="Рассчитывается автоматически: −(Накладные + АХЧ)">${value}</span>`;
       return `<button type="button" class="team-cost" data-team-cost="${esc(team.id)}" data-period="${index}" aria-label="Затраты: ${label}" title="${label} · ${value} млн ₽">${value}</button>`;
     });
     return `<div class="team-costs ${team.calculated ? 'calculated-costs' : ''}">${cells.join("")}</div>`;
@@ -298,7 +298,7 @@
       const directions = model.directions.filter(dir=>!d.team_role || dir.id === d.direction_id).map(dir=>[dir.id,dir.name]);
       fields += field("direction_id","Направление",d.direction_id || directionId,{required:true,full:true,choices:directions});
       if (kind === "team") {
-        if (d.team_role === "overhead_distribution") fields += '<p class="field-note full">В каждом столбце сумма равна −(«Накладные» + «АЧХ»). Все три строки входят в затраты и в сумме дают ноль. Для изменения суммы отредактируйте исходные строки.</p>';
+        if (d.team_role === "overhead_distribution") fields += '<p class="field-note full">В каждом столбце сумма равна −(«Накладные» + «АХЧ»). Все три строки входят в затраты и в сумме дают ноль. Для изменения суммы отредактируйте исходные строки.</p>';
         else if (item) fields += '<p class="field-note full">Чтобы изменить затраты, щёлкните сумму в столбце нужного месяца или года.</p>';
         else {
           fields += field("cost_month","Начиная с месяца",1,{choices:months.map((month,index)=>[index+1,month])});
