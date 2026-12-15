@@ -52,18 +52,24 @@ def test_browser_salary_workbook():
     assert summary["P9"].value == staff.cell(5,233).value == -2.25
     assert summary["P10"].value == -2377
     assert "0.00" in summary["P7"].number_format and "0.00" in staff["O3"].number_format
-    assert (centers.max_column, centers.max_row, centers.freeze_panes) == (20, 4, "B3")
+    assert (centers.max_column, centers.max_row, centers.freeze_panes) == (21, 4, "B3")
     assert centers["A3"].value == "A & B"
-    assert centers["R1"].value == "Роль на проекте · R"
+    assert centers["Q2"].value == "Итого на зарплату"
+    assert centers["R2"].value == "Итого по году с накладными"
+    assert centers["S1"].value == "Роль на проекте · R"
     assert centers["B3"].value == 20 and centers["P3"].value == -10
-    assert centers["O3"].value == centers["R3"].value == -2310
+    assert centers["O3"].value == centers["S3"].value == -2310
     assert centers["Q4"].value == summary["P5"].value
-    assert centers["S4"].value == -110 and centers["T4"].value == 1.5
-    assert centers["T4"].number_format == "0.000"
+    assert centers["R3"].value == centers["R4"].value == -2360
+    assert centers["T4"].value == -110 and centers["U4"].value == 1.5
+    assert centers["U4"].number_format == "0.000"
     formulas, people, report = load_workbook(BytesIO(binary), data_only=False).worksheets
     assert report["O3"].value == "=SUM(C3:N3)"
     assert report["Q4"].value == "=SUM(B4,O4,P4)"
-    assert report["S4"].data_type == "n"
+    assert report["R3"].value.startswith('=IF(A3="АХЧ",0,IF(SUMIF(')
+    assert "SUM('Сводка'!$C$6:$N$6)" in report["R3"].value
+    assert report["R4"].value == "=SUM(R3:R3)"
+    assert report["T4"].data_type == "n"
     assert formulas["P5"].value == "=SUM(B5:O5)"
     assert formulas["C5"].value == "='Сотрудники'!N5"
     assert formulas["C7"].value == "='Сотрудники'!U5"

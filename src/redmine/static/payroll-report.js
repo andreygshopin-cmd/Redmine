@@ -116,9 +116,9 @@ function addMonth(group, month, role, amount, assignment) {
   if (assignment.worked > 0 && assignment.rate !== 0) metrics.samples.push(amount);
 }
 
-// Only salary is allocated. The overall median is computed from all worked
-// employee-months, never from a median of the individual center medians.
-export function centerReport(people,year) {
+// Role metrics use salary alone. The overall median is computed from all
+// worked employee-months, never from a median of individual center medians.
+export function centerReport({people,periods},year) {
   const groups = new Map(), roles = new Map(), overall = bucket("Итого");
   const order = new Intl.Collator("ru",{numeric:true,sensitivity:"base"});
   function centerOf(assignment) {
@@ -145,6 +145,20 @@ export function centerReport(people,year) {
     }
   }
   const sortedRoles = [...roles].sort((a,b)=>order.compare(a[1],b[1]));
+  // Only the 12 calendar months participate, including for overhead and АХЧ.
+  // Keep the original salary, transfers and role metrics intact.
+  const office = groups.get("ахч");
+  const ordered = [...groups.values()].sort((a,b)=>order.compare(a.name,b.name));
+  const overhead = total(MONTHS.map((_,i)=>periods[i+1].overhead)) ?? 0;
+  const shared = (office ? total(office.months) ?? 0 : 0) + overhead;
+  const base = total(ordered.filter(group=>group !== office).map(group=>total(group.months))) ?? 0;
+  const unallocated = base === 0 ? shared : 0;
+  function withOverhead(group,annual) {
+    if (group === office) return 0;
+    if (group === overall) return (annual ?? 0) + overhead - unallocated;
+    if (!annual || !base) return annual ?? 0;
+    return annual + shared * (annual / base);
+  }
   function finish(group) {
     const annual = total(group.months);
     const all = total([group.previous,annual,group.next]);
@@ -152,12 +166,13 @@ export function centerReport(people,year) {
       const metric = group.roles.get(key);
       return metric ? [metric.cost,median(metric.samples),metric.fte/12] : [null,null,null];
     });
-    return [group.name,group.previous,...group.months,annual,group.next,all,...metrics];
+    return [group.name,group.previous,...group.months,annual,group.next,all,withOverhead(group,annual),...metrics];
   }
   return {
-    titles:["Центр затрат",String(year-1),...MONTHS,"Итого по году",String(year+1),"Итого"],
+    titles:["Центр затрат",String(year-1),...MONTHS,"Итого по году",String(year+1),
+      "Итого на зарплату","Итого по году с накладными"],
     roles:sortedRoles.map(([,label])=>label),
-    rows:[...groups.values()].sort((a,b)=>order.compare(a.name,b.name)).map(finish),
-    totals:finish(overall),
+    rows:ordered.map(finish),
+    totals:finish(overall), unallocated,
   };
 }

@@ -152,9 +152,9 @@ function summarySheet(report, year, costCols, totalRow) {
   return sheet([25,...Array(14).fill(18),22],lines,["A1:P1"],2);
 }
 
-function centersSheet({titles,roles,rows,totals},year) {
-  const top = [cell(0,1,`Затраты на зарплату · ${year} год, ₽`,1)];
-  const labels = [...titles], widths = [36,...Array(16).fill(20)], merges = ["A1:Q1"];
+function centersSheet({titles,roles,rows,totals,unallocated},year) {
+  const top = [cell(0,1,`Зарплаты и накладные · ${year} год, ₽`,1)];
+  const labels = [...titles], widths = [25.2,...Array(16).fill(18),24], merges = ["A1:R1"];
   for (const role of roles) {
     const first = labels.length;
     top.push(cell(first,1,`Роль на проекте · ${role}`,1));
@@ -163,6 +163,9 @@ function centersSheet({titles,roles,rows,totals},year) {
     widths.push(21,22,22);
   }
   const lines = [line(1,top,27),line(2,labels.map((v,i)=>cell(i,2,v,2)),36)];
+  const names = `$A$3:$A$${rows.length+2}`, salaries = `$O$3:$O$${rows.length+2}`;
+  const base = `SUMIF(${names},"<>АХЧ",${salaries})`;
+  const shared = `SUMIF(${names},"АХЧ",${salaries})+SUM('Сводка'!$C$6:$N$6)`;
   for (const [r,values] of [...rows,totals].entries()) {
     const n = r+3, last = r === rows.length;
     lines.push(line(n,values.map((value,i) => {
@@ -171,11 +174,19 @@ function centersSheet({titles,roles,rows,totals},year) {
       let formula = "";
       if (i === 14) formula = `SUM(C${n}:N${n})`;
       else if (i === 16) formula = `SUM(B${n},O${n},P${n})`;
+      else if (i === 17 && !last) {
+        formula = `IF(A${n}="АХЧ",0,IF(${base}=0,O${n},O${n}+(${shared})*(O${n}/${base})))`;
+      }
       // The pooled median cannot be computed by adding center medians.
       else if (last && metric !== 1 && rows.length) formula = `SUM(${column(i)}3:${column(i)}${n-1})`;
-      const style = metric === 2 ? (last ? 11 : 10) : last ? 5 : i === 14 || i === 16 ? 4 : 3;
+      const style = metric === 2 ? (last ? 11 : 10) : last ? 5 : [14,16,17].includes(i) ? 4 : 3;
       return cell(i,n,value,style,formula);
     }),last ? 25 : 21));
+  }
+  if (unallocated) {
+    const n = rows.length+4;
+    merges.push(`A${n}:Q${n}`);
+    lines.push(line(n,[cell(0,n,"Не распределено из-за нулевой суммы зарплат без АХЧ",6),cell(17,n,unallocated,7)]));
   }
   return sheet(widths,lines,merges,2);
 }
@@ -212,6 +223,6 @@ export function payrollWorkbook(model,year,selected) {
     "xl/styles.xml":styles(),
     "xl/worksheets/sheet1.xml":summarySheet(overviewReport(model,year),year,costCols,staff.rows.length+3),
     "xl/worksheets/sheet2.xml":staffSheet(staff,costCols),
-    "xl/worksheets/sheet3.xml":centersSheet(centerReport(model.people,year),year),
+    "xl/worksheets/sheet3.xml":centersSheet(centerReport(model,year),year),
   });
 }

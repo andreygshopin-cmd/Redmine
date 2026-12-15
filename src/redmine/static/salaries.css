@@ -71,24 +71,29 @@ table button:hover{text-decoration:underline}
 #centerGrid{max-height:clamp(240px,48vh,640px);overscroll-behavior-x:contain}
 #centerJump{max-width:min(270px,45vw);font-size:13px}
 .center-note{margin-top:8px;color:#536d80;font-size:12px}
-#centers{font-size:12px}
-#centers th,#centers td{padding:6px;min-width:84px}
+#allocationWarning{margin-top:6px;color:#924908;font-size:13px;font-weight:600}
+#centers{font-size:12px;width:auto}
+#centers th,#centers td{padding:6px 3px;min-width:75.6px}
 #centers td{white-space:nowrap}
-#centers .pinned{position:sticky;left:0;min-width:clamp(132px,15vw,230px);max-width:260px;overflow-wrap:anywhere;z-index:1;box-shadow:2px 0 3px #18365012}
+#centers .large-amount{font-size:10px;padding-inline:2px}
+#centers .pinned{--width:clamp(92.4px,10.5vw,161px);position:sticky;left:0;min-width:var(--width);max-width:var(--width);padding-inline:6px;overflow-wrap:anywhere;z-index:1;box-shadow:2px 0 3px #18365012}
 #centers tbody th{background:#f7fafc;font-weight:500}
 #centers thead,#centers tfoot{position:sticky;z-index:2}
 #centers thead{top:0}
 #centers tfoot{bottom:0}
 #centers thead th{text-align:center}
-#centers thead tr:nth-child(2) th:nth-child(n+13){min-width:108px}
+#centers thead tr:nth-child(2) th:nth-child(n+13),#centers tr>td:nth-child(n+19){min-width:108px;padding-inline:6px}
 #centers thead tr:first-child th{background:#375d77;color:white;height:32px}
 #centers thead tr:first-child .role{background:#17625d;overflow-wrap:anywhere}
 #centers thead tr:first-child .pinned{text-align:left}
 #centers .boundary{border-left:2px solid #b2c9d6}
-#centers .annual{min-width:100px;background:#e5f1fc;font-weight:600;color:#17436a}
+#centers .annual{min-width:90px;max-width:90px;background:#e5f1fc;font-weight:600;color:#17436a}
 #centers thead tr:first-child .annual{background:#205776}
-#centers tfoot tr>*{background:#dbeaf2;color:#123e5d;font-weight:600;border-top:2px solid #8daec2}
+#centers .allocated{min-width:116px;max-width:116px;background:#e5f3f1;font-weight:600;color:#165751}
+#centers thead tr:first-child .allocated{background:#17625d}
+#centers tfoot tr>*{background:#dbeaf2;color:#123e5d;font-weight:600;border-top:2px solid #8daec2;font-size:10px;padding-inline:2px}
 #centers tfoot .annual{background:#205776;color:white}
+#centers tfoot .allocated{background:#17625d;color:white}
 #centers tbody tr:hover>*{background:#ffefd9}
 #rateDialog{border:1px solid var(--line);border-radius:10px;width:min(460px,94vw);padding:22px;color:#17436a}
 #rateDialog::backdrop{background:#102e435c}

@@ -90,9 +90,23 @@ export function overview(model, year, selected) {
   });
 }
 
-export function centers(people, year) {
-  const {titles,roles,rows,totals} = centerReport(people,year);
+export function centers(model, year, {overheadOnly=false} = {}) {
+  const {titles,roles,rows,totals,unallocated} = centerReport(model,year);
   const table = $("centers"), select = $("centerJump");
+  const warning = $("allocationWarning");
+  warning.hidden = !unallocated;
+  warning.textContent = unallocated
+    ? "Не распределено " + displayRubles(unallocated) + " ₽. Сумма годовых зарплат центров без АХЧ равна нулю."
+    : "";
+  if (overheadOnly) {
+    // Keep the current role, scroll position and all other cells while typing.
+    const index = titles.length - 1;
+    rows.forEach((values,r) => {
+      table.tBodies[0].rows[r].cells[index].textContent = compactRubles(values[index]);
+    });
+    if (table.tFoot) table.tFoot.rows[0].cells[index].textContent = compactRubles(totals[index]);
+    return;
+  }
   const previous = select.selectedIndex > 0 ? select.selectedOptions[0].textContent : null;
   select.replaceChildren(new Option("Перейти к роли…",""));
   table.replaceChildren();
@@ -122,6 +136,7 @@ export function centers(people, year) {
   single(14);
   single(15);
   single(16);
+  single(17);
   roles.forEach((role,i) => {
     const th = group(role,ROLE_LABELS,"role boundary");
     th.id = "center-role-" + i;
@@ -130,6 +145,7 @@ export function centers(people, year) {
   function style(i) {
     if (!i) return "pinned";
     if (i === 14 || i === 16) return "annual boundary";
+    if (i === 17) return "allocated boundary";
     if (i === 2 || (i >= titles.length && (i-titles.length)%ROLE_LABELS.length === 0)) return "boundary";
     return "";
   }
@@ -137,7 +153,10 @@ export function centers(people, year) {
     values.forEach((value,i) => {
       const count = i >= titles.length && (i-titles.length)%ROLE_LABELS.length === 2;
       const label = !i ? value : count && value != null ? headcount.format(value) : compactRubles(value);
-      cell(row,i ? "td" : "th",label,style(i));
+      const td = cell(row,i ? "td" : "th",label,style(i));
+      if (((i >= 1 && i <= 13) || i === 15) && Math.round(Math.abs(value)) >= 100000000) {
+        td.classList.add("large-amount");
+      }
     });
   }
   const body = table.createTBody();

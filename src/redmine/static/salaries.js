@@ -43,7 +43,7 @@ function clearPrivate() {
   $("gate").hidden = false;
   for (const id of ["key","file","hours","search"]) $(id).value = "";
   closeRate();
-  for (const id of ["employees","overview","count","centers","centerJump","centerCount"]) $(id).replaceChildren();
+  for (const id of ["employees","overview","count","centers","centerJump","centerCount","allocationWarning"]) $(id).replaceChildren();
   message("");
   controls();
 }
@@ -93,7 +93,7 @@ function render(focus = false) {
   $("transfers").hidden = !canTransfer;
   $("transfers").textContent = slots[month]?.transfers ? "Изменить переносы выплат" : "Проверить переносы выплат";
   overview(model, year, month);
-  centers(model.people, year);
+  centers(model, year);
   employees(model.people, year, month);
   if (focus) jumpTo(month);
   controls();
@@ -171,6 +171,7 @@ function editOverhead(input) {
   slots[period] = {...slots[period], [field]:amount};
   model.periods[period][field] = amount;
   overview(model,year,month);
+  if (field === "overhead") centers(model,year,{overheadOnly:true});
   message("Накладные пересчитаны. Нажмите «Сохранить», чтобы записать изменения.");
 }
 
