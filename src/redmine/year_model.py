@@ -271,7 +271,9 @@ class TeamCostBatch(BaseModel):
 
 
 def payroll_teams(items):
-    return [item for item in items if item["kind"] == "team" and not item.get("team_role")]
+    # АХЧ is the only built-in team that accepts a matching payroll center.
+    return [item for item in items if item["kind"] == "team"
+            and item.get("team_role") in (None, "company_achh")]
 
 
 def prepare_team_costs(year, items, batch):

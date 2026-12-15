@@ -46,6 +46,18 @@ test("no amount preserves the plan but an explicit zero resets a monthly cost",(
   assert.deepEqual(result.teams[0].rubles,[...Array(11).fill(null),0,-15,null]);
 });
 
+test("company АХЧ only receives the exactly matching center, once",()=>{
+  const rows = ["АХЧ","АЧХ","ахч","АХЧ 2"].map((center,i)=>({name:"P"+i,center,actual:-100,office:1}));
+  const team = {id:"office",name:"АХЧ",direction:"Компания",revision:2,rubles:Array(14).fill(0)};
+  const model = calculate(2027,{1:{rows,overhead:-800}});
+  const plan = planTeamCosts(model,2027,[team]);
+  assert.equal(plan.skipped.length,3);
+  assert.equal(plan.changes.length,1);
+  assert.equal(plan.changes[0].changed[1],-100);
+  const duplicate = planTeamCosts(model,2027,[team,{...team,id:"other",direction:"Alpha"}]);
+  assert.equal(duplicate.changes.length,0);
+});
+
 test("annual costs include adjacent years once, overhead is separate and signed", () => {
   const slots = prepareImport(2027, {}, 1, [row("A",-125,-100,-120),row("B",-65,-110,-100)],()=>true);
   for (const [i,value] of [[0,25],[1,-10],[2,0],[12,-5.5],[13,-7]]) {

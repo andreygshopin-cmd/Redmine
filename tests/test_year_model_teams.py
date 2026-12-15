@@ -34,7 +34,7 @@ def test_bulk_team_costs_convert_rubles_keep_metadata_and_record_one_version_per
     result = client.get(path)
     assert "no-store" in result.headers["cache-control"]
     teams = {t["name"]: t for t in result.json()["teams"]}
-    assert set(teams) == {"Team 0", "Team 1", "Team 2"}
+    assert set(teams) == {"Team 0", "Team 1", "Team 2", "АХЧ"}
     assert teams["Team 0"]["rubles"] == [0] + [-2000000] * 12 + [0]
     assert "note" not in teams["Team 0"]
     change = {"id": teams["Team 0"]["id"], "revision": 2,
@@ -55,11 +55,34 @@ def test_bulk_team_costs_convert_rubles_keep_metadata_and_record_one_version_per
     assert client.get("/api/year-model/team-costs?year=2028").json()["teams"] == []
 
 
+def test_company_office_payroll_transfer_recalculates_distribution(environment):
+    client, user, _ = environment
+    user.update(roles=["CFO"], id=7)
+    path = "/api/year-model/team-costs?year=2027"
+    company = snapshot(client)["directions"][-1]
+    assert edit_cost(client, company["id"], "Накладные", "-2").status_code == 200
+    preview = client.get(path).json()["teams"]
+    office, = [team for team in preview if team["direction"] == "Компания"]
+    assert office["name"] == "АХЧ" and office["rubles"] == [0] * 14
+    edit = {"id": office["id"], "revision": office["revision"],
+            "rubles": [300000, -1250000] + [-400000] * 11 + [-500000]}
+    assert client.put(path, json={"owner": 7, "teams": [edit]}).json() == {"updated": 1}
+    after = snapshot(client)["directions"][-1]
+    teams = {t["name"]: t for t in after["teams"]}
+    assert teams["АХЧ"]["team_role"] == "company_achh"
+    assert teams["АХЧ"]["monthly_costs"] == [-1.25] + [-0.4] * 11
+    assert teams["Накладные"]["monthly_costs"] == [-2] * 12
+    distribution = teams["Распределяем по другим направлениям"]
+    assert distribution["monthly_costs"] == [3.25] + [2.4] * 11
+    assert (distribution["previous_year_cost"], distribution["next_year_cost"]) == (-0.3, 0.5)
+    assert after["summary"] == company["summary"]
+
+
 def test_team_cost_batch_rejects_stale_ambiguous_and_invalid_edits_atomically(environment):
     client, user, _ = environment
     user.update(roles=["CFO"], id=7)
     path = "/api/year-model/team-costs?year=2027"
-    first, second = client.get(path).json()["teams"][:2]
+    first, second = [t for t in client.get(path).json()["teams"] if t["direction"] == "Alpha"]
     def row(team):
         return {"id": team["id"], "revision": team["revision"], "rubles": [-100] * 14}
     def write(other):
