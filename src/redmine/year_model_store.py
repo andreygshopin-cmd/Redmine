@@ -50,6 +50,17 @@ _schema_lock = Lock()
 _ready_engine = None
 
 
+def merge_crm_note(note, url):
+    note = str(note or "")
+    url = str(url or "").strip()
+    if not url:
+        return note
+    # Move only an identical active link, never a commented or excluded line.
+    lines = note.splitlines(keepends=True)
+    remainder = "".join(line for line in lines if line.strip() != url)
+    return url + ("\n" + remainder if remainder else "")
+
+
 def get_engine():
     if db.engine is None:
         raise RuntimeError("DATABASE_URL is not set")
@@ -75,6 +86,7 @@ def ensure_storage():
             for year in conn.execute(select(entities.c.year).distinct().order_by(entities.c.year)).scalars().all():
                 lock_year(conn, year)
                 _ensure_default_teams(conn, year, "system:year-model-teams", datetime.now(UTC))
+                _migrate_crm_links(conn, year)
         _ready_engine = engine
 
 
@@ -82,6 +94,25 @@ def lock_year(conn, year):
     # Serializes parent/child edits as well as first-time year creation across workers.
     if conn.dialect.name == "postgresql":
         conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": 7260000 + year})
+
+
+def _topic_with_crm_note(item):
+    if item["kind"] != "topic" or "url" not in item:
+        return item
+    result = dict(item)
+    result["note"] = merge_crm_note(result.get("note"), result.pop("url"))
+    return result
+
+
+def _migrate_crm_links(conn, year):
+    now = datetime.now(UTC)
+    for item in snapshot(conn, year):
+        if item["kind"] != "topic" or not str(item.get("url") or "").strip():
+            continue
+        data = {key: value for key, value in _topic_with_crm_note(item).items()
+                if key not in {"id", "kind", "year", "revision", "recorded_at", "actor"}}
+        conn.execute(insert(versions).values(entity_id=item["id"], revision=item["revision"] + 1,
+                                             recorded_at=now, actor="system:year-model-crm-note", data=data))
 
 
 def read_view_settings(login):
@@ -226,7 +257,7 @@ def read_snapshot(year, as_of):
     with get_engine().connect() as conn:
         items = snapshot(conn, year, cutoff_for(as_of))
         years = list(conn.execute(select(entities.c.year).distinct().order_by(entities.c.year)).scalars())
-    return items, years
+    return [_topic_with_crm_note(item) for item in items], years
 
 
 def read_history(entity_id, as_of):

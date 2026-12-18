@@ -159,7 +159,7 @@ def test_decisions_change_only_selected_totals(environment, confidence, bucket, 
     assert next(row[2:] for row in rows if row[:2] == ("Компания", "Затраты")) == tuple(
         None if index and value == 0 else value for index, value in enumerate(after["directions"][-1]["summary"]["costs"]))
     assert next(row[2:] for row in rows if row[:2] == ("Компания", "Выручка")) == tuple(after["directions"][-1]["summary"]["revenue"])
-    assert next(row[9] for row in book["Темы и решения"].values if row[2] == "Revenue adjustment") == ("Да" if adjust_revenue else "Нет")
+    assert next(row[8] for row in book["Темы и решения"].values if row[2] == "Revenue adjustment") == ("Да" if adjust_revenue else "Нет")
 
 
 @pytest.mark.parametrize("confidence,revenue,balance", [
@@ -424,6 +424,62 @@ def test_initial_import_accepts_events_outside_plan_year(environment):
     assert all(item["year"] == 2029 and item["expected_date"].startswith("2027-") for item in events)
 
 
+def test_legacy_crm_links_are_migrated_once_without_rewriting_history(environment):
+    client, _, engine = environment
+    link = "https://sms-it.bitrix24.ru/crm/deal/details/35355/"
+    note = "Existing note\n//" + link + "\n-" + link
+    item = next(item for item in snapshot(client)["items"] if item["kind"] == "topic")
+    meta = {"id", "kind", "year", "revision", "recorded_at", "actor"}
+    legacy = {key: value for key, value in item.items() if key not in meta}
+    legacy.update(url=link, note=note)
+    with engine.begin() as conn:
+        conn.execute(update(store.versions).where(store.versions.c.entity_id == item["id"]).values(
+            data=legacy, recorded_at=datetime(2026, 1, 1, tzinfo=UTC)))
+    store._ready_engine = None
+    migrated = next(row for row in snapshot(client)["items"] if row["id"] == item["id"])
+    assert migrated["note"] == link + "\n" + note
+    assert "url" not in migrated
+    assert migrated["revision"] == item["revision"] + 1
+    historical = next(row for row in snapshot(client, as_of="2026-01-02")["items"] if row["id"] == item["id"])
+    assert historical["note"] == migrated["note"]
+    history = client.get(f'/api/year-model/items/{item["id"]}/history').json()["versions"]
+    assert history[1]["note"] == note and history[1]["url"] == link
+    assert history[0]["actor"] == "system:year-model-crm-note"
+    store._ready_engine = None
+    assert next(row for row in snapshot(client)["items"] if row["id"] == item["id"]) == migrated
+    assert len(client.get(f'/api/year-model/items/{item["id"]}/history').json()["versions"]) == 2
+    response = client.put(f'/api/year-model/items/{item["id"]}', json={
+        "year": 2027, "kind": "topic", "revision": migrated["revision"],
+        "data": {**migrated, "note": "Removed source"}})
+    assert response.status_code == 200
+    assert next(row for row in snapshot(client)["items"] if row["id"] == item["id"])["note"] == "Removed source"
+
+
+def test_legacy_url_write_moves_link_to_first_line_without_duplicate(environment):
+    from openpyxl import load_workbook
+
+    client, _, _ = environment
+    direction = snapshot(client)["directions"][0]
+    link = "https://sms-it.bitrix24.ru/crm/deal/details/35355/"
+    data = {"name": "Legacy client", "direction_id": direction["id"], "confidence": "high", "amount": "1",
+            "expected_date": "2027-01-01", "url": link, "note": "Text\n" + link + "\n-" + link}
+    response = client.post("/api/year-model/items", json={"year": 2027, "kind": "topic", "data": data})
+    assert response.status_code == 200
+    item = next(row for row in snapshot(client)["items"] if row["id"] == response.json()["id"])
+    assert item["note"] == link + "\nText\n-" + link
+    assert "url" not in item
+    workbook = load_workbook(BytesIO(client.get("/api/year-model/export?year=2027").content))
+    rows = list(workbook["Темы и решения"].values)
+    assert "CRM" not in rows[0]
+    assert next(row[6] for row in rows[1:] if row[2] == data["name"]) == item["note"]
+
+
+def test_link_migration_preserves_full_length_note():
+    link = "https://sms-it.bitrix24.ru/crm/deal/details/35355/"
+    note = "x" * 10000
+    assert store.merge_crm_note(note, link) == link + "\n" + note
+
+
 def test_view_settings_survive_reopening_and_are_private_per_user(environment):
     client, user, _ = environment
     ids = [direction["id"] for direction in snapshot(client)["directions"]]
@@ -563,8 +619,8 @@ def test_decision_revenue_flag_default_toggle_history_and_export(environment):
     assert snapshot(client)["directions"][-1]["summary"] == original["directions"][-1]["summary"]
     assert [row["adjust_revenue"] for row in client.get(url + "/history").json()["versions"]] == [False, True, True, False]
     book = load_workbook(BytesIO(client.get("/api/year-model/export?year=2027").content))
-    assert next(row[9] for row in book["Темы и решения"].values if row[2] == item["name"]) == "Нет"
-    assert all(row[9] is None for row in book["Темы и решения"].values if row[1] == "Тема")
+    assert next(row[8] for row in book["Темы и решения"].values if row[2] == item["name"]) == "Нет"
+    assert all(row[8] is None for row in book["Темы и решения"].values if row[1] == "Тема")
     payload.update(revision=4, data={**item, "adjust_revenue": "false"})
     assert client.put(url, json=payload).status_code == 422
     assert len(client.get(url + "/history").json()["versions"]) == 4
@@ -580,7 +636,7 @@ def test_attention_default_toggle_history_and_export(environment, kind):
     payload = {"year": 2027, "kind": kind, "revision": 1, "data": {**item, "attention": True}}
     assert client.put(url, json=payload).status_code == 200
     book = load_workbook(BytesIO(client.get("/api/year-model/export?year=2027").content))
-    assert next(row[8] for row in book["Темы и решения"].values if row[2] == item["name"]) == "Да"
+    assert next(row[7] for row in book["Темы и решения"].values if row[2] == item["name"]) == "Да"
     payload["revision"] = 2
     payload["data"]["attention"] = False
     assert client.put(url, json=payload).status_code == 200

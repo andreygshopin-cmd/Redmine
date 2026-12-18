@@ -326,7 +326,7 @@
   async function showCrmDeals() {
     if (!model || editing?.kind !== "topic" || crmDealsController) return;
     const fields = $("editForm").elements;
-    const payload = {year:model.year, note:fields.note.value, url:fields.url.value};
+    const payload = {year:model.year, note:fields.note.value};
     const active = new AbortController(); crmDealsController = active;
     $("crmDealsTitle").textContent = `Сделки CRM · ${fields.name.value || "Новая тема"}`;
     $("crmDealsStatus").textContent = "Получаем сделки по текущему примечанию…";
@@ -338,8 +338,11 @@
       })).json();
       if (crmDealsController !== active) return;
       const deals = result.deals || [], problems = result.problems || [];
-      $("crmDealsStatus").textContent = `Год: ${result.year}. ${problems.length ? "Получено сделок (список может быть неполным)" : "Сделок"}: ${deals.length}.`;
-      $("crmDealsBody").innerHTML = `${problems.length ? `<p class="error" role="alert">${problems.map(esc).join("; ")}</p>` : ""}${deals.length ? `<table><thead><tr><th>ID</th><th>Название сделки</th></tr></thead><tbody>${deals.map(deal=>`<tr><td><a href="${esc(deal.url)}" target="_blank" rel="noopener noreferrer">${esc(deal.id)}</a></td><td>${esc(deal.title)}</td></tr>`).join("")}</tbody></table>` : problems.length ? "" : "<p>По текущим условиям сделки не найдены.</p>"}`;
+      $("crmDealsStatus").textContent = `Год: ${result.year}. Сделок: ${deals.length}. ${problems.length ? "Проверьте предупреждения; данные могут быть неполными." : ""}`;
+      const amount = value => value == null ? "—" : fmt(value);
+      const dealRows = deals.map(deal=>`<tr><td><a href="${esc(deal.url)}" target="_blank" rel="noopener noreferrer">${esc(deal.id)}</a></td><td>${esc(deal.title)}${deal.uses_deal_amount ? '<small class="crm-deal-amount-source">Сумма сделки (нет счетов)</small>' : ""}</td><td class="number">${amount(deal.amount)}</td></tr>`).join("");
+      const unlinked = result.unlinked_invoice_count ? `<tr><td>—</td><td>Счета без сделки (${result.unlinked_invoice_count})</td><td class="number">${amount(result.unlinked_invoice_amount)}</td></tr>` : "";
+      $("crmDealsBody").innerHTML = `${problems.length ? `<p class="error" role="alert">${problems.map(esc).join("; ")}</p>` : ""}${deals.length || unlinked ? `<table><thead><tr><th>ID</th><th>Название сделки</th><th class="number">Сумма, млн ₽</th></tr></thead><tbody>${dealRows}${unlinked}</tbody><tfoot><tr><td colspan="2">Итого CRM</td><td class="number">${amount(result.crm_amount)}</td></tr></tfoot></table>` : problems.length ? "" : "<p>По текущим условиям сделки не найдены.</p>"}`;
     } catch (error) {
       if (error.name !== "AbortError" && crmDealsController === active) $("crmDealsStatus").textContent = `Не удалось получить сделки. ${error.message}`;
     } finally {
@@ -373,15 +376,11 @@
         if (kind === "decision") fields += '<p class="field-note decision-explanation full">Если галочка стоит, сумма добавляется к выручке, иначе — к затратам. Сумма учитывается со знаком; расход указывайте отрицательным.</p>';
         fields += field("expected_date","Ожидаемая дата",d.expected_date || `${model.year}-01-01`,{required:true,type:"date"});
         fields += field("date_precision","Точность даты",d.date_precision || "month",{choices:[["day","Точный день"],["month","Месяц"]]});
-        if (kind === "topic") {
-          fields += field("url","Ссылка на источник (CRM)",d.url,{type:"url",full:true,extra:'maxlength="2000" placeholder="https://…"'});
-          if (d.url) fields += `<a class="source-link full" href="${esc(d.url)}" target="_blank" rel="noopener noreferrer">Открыть источник в CRM</a>`;
-        }
       }
     }
     fields += checkbox("attention","Обратить внимание",d.attention === true);
     if (kind === "topic") {
-      fields += `<div class="full"><div class="note-heading"><label for="topicNote">Примечание</label><button type="button" class="crm-deals-link" id="showCrmDeals">Показать сделки</button></div><textarea id="topicNote" name="note" maxlength="10000">${esc(d.note)}</textarea></div>`;
+      fields += `<div class="full"><div class="note-heading"><label for="topicNote">Примечание</label><button type="button" class="crm-deals-link" id="showCrmDeals">Показать сделки</button></div><textarea id="topicNote" name="note" maxlength="12001">${esc(d.note)}</textarea></div>`;
       fields += crmNoteLegend();
     } else fields += field("note",kind === "direction" || kind === "team" ? "Комментарий" : "Примечание",d.note,{textarea:true,full:true});
     if (costPeriod) {
@@ -504,7 +503,7 @@
     const template=crmNoteTemplates[Number(button.dataset.crmTemplate)]?.[0], note=$("editForm").elements.note;
     if (!template || !note || note.disabled) return;
     const value=template+(note.value ? "\n"+note.value : "");
-    if (value.length>note.maxLength) {$("editError").textContent="В примечании допустимо не более 10 000 символов. Освободите место для новой строки.";return;}
+    if (value.length>note.maxLength) {$("editError").textContent=`В примечании допустимо не более ${note.maxLength} символов. Освободите место для новой строки.`;return;}
     note.value=value;note.focus();note.setSelectionRange(template.length,template.length);note.scrollTop=0;
     $("editError").textContent="";
   });

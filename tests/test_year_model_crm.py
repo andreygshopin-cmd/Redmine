@@ -382,7 +382,7 @@ def test_crm_deals_preview_endpoint_uses_draft_and_checks_access(environment, mo
     assert client.post("/api/year-model/crm-deals", json=data).status_code == 403
     user["roles"] = ["Admin"]
     assert client.post("/api/year-model/crm-deals", json={**data, "year": 1999}).status_code == 422
-    assert client.post("/api/year-model/crm-deals", json={**data, "note": "x" * 10001}).status_code == 422
+    assert client.post("/api/year-model/crm-deals", json={**data, "note": "x" * 12002}).status_code == 422
     assert client.post("/api/year-model/crm-deals", json=data, headers={"Origin": "https://foreign.example.org"}).status_code == 403
     def failed(*args):
         raise RuntimeError("secret-webhook")

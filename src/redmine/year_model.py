@@ -81,10 +81,24 @@ def validate_item(kind, year, data, items, old, delete):
     name = str(data.get("name") or "").strip()
     if not name or len(name) > 250:
         raise ValueError("Название обязательно и должно содержать не более 250 символов")
-    note = str(data.get("note", (old or {}).get("note", "")) or "").strip()
-    if len(note) > 10000:
+    old_note = (old or {}).get("note", "")
+    if kind == "topic" and "url" not in data:
+        old_note = store.merge_crm_note(old_note, (old or {}).get("url"))
+    note = str(data.get("note", old_note) or "").strip()
+    if kind == "topic":
+        url = str(data.get("url") or "").strip()
+        try:
+            parts = urlsplit(url)
+            valid = parts.scheme in {"https", "http"} and parts.hostname and not parts.username and not parts.password
+        except ValueError:
+            valid = False
+        if url and (len(url) > 2000 or not valid):
+            raise ValueError("Ссылка CRM должна быть полным адресом http:// или https:// без логина и пароля")
+        note = store.merge_crm_note(note, url)
+    note_limit = 12001 if kind == "topic" else 10000
+    if len(note) > note_limit:
         label = "Комментарий" if kind in {"direction", "team"} else "Примечание"
-        raise ValueError(f"{label}: не более 10 000 символов")
+        raise ValueError(f"{label}: не более {note_limit} символов")
     clean = {"name": name, "note": note,
              "attention": boolean_value(data.get("attention", (old or {}).get("attention", False)), "Обратить внимание")}
     if kind == "direction":
@@ -156,16 +170,6 @@ def validate_item(kind, year, data, items, old, delete):
         if kind == "decision":
             clean["adjust_revenue"] = boolean_value(
                 data.get("adjust_revenue", (old or {}).get("adjust_revenue", False)), "Включить в выручку")
-        if kind == "topic":
-            url = str(data.get("url") or "").strip()
-            try:
-                parts = urlsplit(url)
-                valid = parts.scheme in {"https", "http"} and parts.hostname and not parts.username and not parts.password
-            except ValueError:
-                valid = False
-            if url and (len(url) > 2000 or not valid):
-                raise ValueError("Ссылка CRM должна быть полным адресом http:// или https:// без логина и пароля")
-            clean["url"] = url
     return clean
 
 
@@ -385,7 +389,7 @@ class ViewSettingsPayload(BaseModel):
 class CrmDealPreviewPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     year: int = Field(ge=2000, le=2100)
-    note: str = Field(default="", max_length=10000)
+    note: str = Field(default="", max_length=12001)
     url: str = Field(default="", max_length=2000)
 
 
@@ -538,7 +542,7 @@ def register_year_model(app, require_user, has_roles, render_html):
         summary.append([f"Модель {payload['year']} · на {payload['as_of']} · млн ₽"])
         summary.append(["Направление", "Показатель", "Высокая + факт", "Средняя", "Низкая"])
         events = book.create_sheet("Темы и решения")
-        events.append(["Направление", "Тип", "Название", "Уверенность", "Сумма, млн ₽", "Ожидаемая дата", "CRM", "Примечание", "Обратить внимание", "Включить в выручку"])
+        events.append(["Направление", "Тип", "Название", "Уверенность", "Сумма, млн ₽", "Ожидаемая дата", "Примечание", "Обратить внимание", "Включить в выручку"])
         teams = book.create_sheet("Команды")
         periods = [payload["year"] - 1, *MONTHS, payload["year"] + 1]
         teams.append(["Направление", "Команда", *[f"{period}, млн ₽" for period in periods],
@@ -555,7 +559,7 @@ def register_year_model(app, require_user, has_roles, render_html):
                 summary.append([direction["name"], label, *values])
             for item in direction["events"]:
                 events.append([direction["name"], "Тема" if item["kind"] == "topic" else "Решение", item["name"],
-                               CONFIDENCE[item["confidence"]], float(money(item["amount"])), item["expected_date"], item.get("url", ""), item.get("note", ""), "Да" if item.get("attention") else "Нет",
+                               CONFIDENCE[item["confidence"]], float(money(item["amount"])), item["expected_date"], item.get("note", ""), "Да" if item.get("attention") else "Нет",
                                ("Да" if item.get("adjust_revenue") else "Нет") if item["kind"] == "decision" else None])
             for item in direction["teams"]:
                 teams.append([direction["name"], item["name"], item["previous_year_cost"], *item["monthly_costs"], item["next_year_cost"],

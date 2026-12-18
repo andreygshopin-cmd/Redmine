@@ -325,39 +325,40 @@ def test_preview_matches_reconciliation_and_fetches_product_deal_titles(crm):
                       "CRM: Воронка = Pipeline B; Стадия = Next year budget",
                       "//" + PORTAL + "/crm/deal/details/999/",
                       "-" + PORTAL + "/crm/deal/details/10/"])
-    expected = report([topic(note=note)])["rows"][0]["deal_ids"]
+    expected = report([topic(note=note)])["rows"][0]
     crm["calls"].clear()
     result = check.preview_deals(note, topic()["url"], 2027, PORTAL, "test")
-    assert [deal["id"] for deal in result["deals"]] == expected == [20, 30]
+    assert [deal["id"] for deal in result["deals"]] == expected["deal_ids"] == [20, 30]
     assert [deal["title"] for deal in result["deals"]] == ["Second contract", "Third contract"]
     assert result["deals"][0]["url"] == PORTAL + "/crm/deal/details/20/"
     assert not result["problems"]
     assert (2, {"@id": [20]}, ["id", "title"]) in crm["calls"]
-    assert not any(call[0] == 31 and ">=begindate" not in call[1] for call in crm["calls"])
+    assert [deal["amount"] for deal in result["deals"]] == [2.5, 5]
+    assert [deal["uses_deal_amount"] for deal in result["deals"]] == [False, True]
+    assert result["crm_amount"] == expected["crm_amount"] == 7.5
 
 
-def test_preview_does_not_require_invoice_amount_or_currency(crm, monkeypatch):
+def test_preview_invalid_invoice_amount_is_not_zero(crm):
     crm["invoices"][0].update(net=None, currencyId="USD")
-    original = check.crm.fetchBitrixCrmItemFields
-    def fields(*args):
-        return {key: value for key, value in original(*args).items() if key != "net"}
-    monkeypatch.setattr(check.crm, "fetchBitrixCrmItemFields", fields)
     result = check.preview_deals("CRM: Продукты = Test product", "", 2027, PORTAL, "test")
     assert [deal["id"] for deal in result["deals"]] == [10, 20]
-    assert not result["problems"]
-    assert "net" not in next(call[2] for call in crm["calls"] if call[0] == 31)
+    assert result["problems"]
+    assert result["crm_amount"] is None
+    assert [deal["amount"] for deal in result["deals"]] == [None, 2.5]
 
 
-def test_preview_link_only_skips_invoices(crm):
+def test_preview_link_only_calculates_selected_year_invoices(crm):
     result = check.preview_deals("", topic()["url"], 2027, PORTAL, "test")
     assert [deal["id"] for deal in result["deals"]] == [10]
     assert not result["problems"]
-    assert all(call[0] == 2 for call in crm["calls"])
+    assert result["deals"][0]["amount"] == result["crm_amount"] == 1
+    assert any(call[0] == 31 for call in crm["calls"])
 
 
 def test_preview_comments_only_is_empty(crm):
     result = check.preview_deals("//CRM: Продукты = Test product", "", 2027, PORTAL, "test")
-    assert result == {"year": 2027, "deals": [], "problems": []}
+    assert result == {"year": 2027, "deals": [], "problems": [],
+                      "crm_amount": 0, "unlinked_invoice_count": 0, "unlinked_invoice_amount": 0}
     assert not crm["calls"] and not crm["rest_calls"]
 
 
@@ -368,3 +369,20 @@ def test_preview_failed_product_exclusion_reports_incomplete(crm, monkeypatch):
     result = check.preview_deals("-CRM: Продукты = Test product", topic()["url"], 2027, PORTAL, "test")
     assert result["problems"]
     assert "secret-webhook" not in str(result)
+
+
+def test_preview_includes_unlinked_invoices_in_crm_total(crm):
+    crm["invoices"][0]["parentId2"] = None
+    result = check.preview_deals("CRM: Продукты = Test product", "", 2027, PORTAL, "test")
+    assert [deal["amount"] for deal in result["deals"]] == [2.5]
+    assert result["unlinked_invoice_count"] == 1
+    assert result["unlinked_invoice_amount"] == 1
+    assert result["crm_amount"] == 3.5
+
+
+def test_preview_deal_with_only_other_year_invoices_has_zero_contribution(crm):
+    crm["invoices"] = [{"id": 1, "parentId2": 10, "begindate": "2026-01-01", "net": "100", "currencyId": "RUB"}]
+    result = check.preview_deals("", topic()["url"], 2027, PORTAL, "test")
+    assert result["deals"][0]["amount"] == 0
+    assert not result["deals"][0]["uses_deal_amount"]
+    assert result["crm_amount"] == 0

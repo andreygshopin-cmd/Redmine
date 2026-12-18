@@ -212,6 +212,10 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 #crmDealsBody th,#crmDealsBody td{padding:9px 10px;text-align:left;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 #crmDealsBody th{position:sticky;top:0;background:#edf3f7}
 #crmDealsBody th:first-child{width:9ch}
+#crmDealsBody th:last-child{width:16ch}
+#crmDealsBody .number{text-align:right;font-variant-numeric:tabular-nums}
+#crmDealsBody tfoot td{position:sticky;bottom:0;background:#edf3f7;font-weight:600}
+.crm-deal-amount-source{display:block;color:var(--muted);font-size:12px}
 #crmDealsBody .error{color:#a72f26}
 .crm-note-help{border:1px solid var(--line);border-radius:6px;background:#f5f8fa;padding:12px;font-size:13px;line-height:1.45}
 .crm-note-help p{margin:4px 0 8px;color:var(--muted)}
@@ -232,7 +236,6 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 .history dd{margin:0;overflow-wrap:anywhere;white-space:pre-wrap}
 .error{font-size:14px;white-space:pre-wrap}
 .version-note{grid-column:1/-1;font-size:13px;color:var(--muted);margin:0}
-.source-link{font-size:14px;overflow-wrap:anywhere}
 .loading{opacity:.5;pointer-events:none}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
 
