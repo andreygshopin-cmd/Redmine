@@ -96,9 +96,14 @@
   const isHistorical = () => model && model.as_of < model.today;
   const selectedConfidence = () => [...document.querySelectorAll(".confidence-filter input:checked")].map(input => input.value);
   const dayLabel = item => {
-    const [, month, day] = item.expected_date.split("-").map(Number);
-    return item.date_precision === "month" ? shortMonths[month-1] : `${day} ${shortMonths[month-1]}`;
+    const [year, month, day] = item.expected_date.split("-").map(Number);
+    const label = item.date_precision === "month" ? shortMonths[month-1] : `${day} ${shortMonths[month-1]}`;
+    return year === model.year ? label : `${label} ${year}`;
   };
+  function eventPeriod(event, year) {
+    const [eventYear, month] = event.expected_date.split("-").map(Number);
+    return eventYear < year ? 0 : eventYear > year ? costPeriods.length - 1 : month;
+  }
   const timestamp = value => new Intl.DateTimeFormat("ru-RU", {dateStyle:"short",timeStyle:"medium",timeZone:"Europe/Samara"}).format(new Date(value));
   async function api(url, options = {}) {
     const response = await fetch(url, {credentials:"same-origin",cache:"no-store",...options});
@@ -185,12 +190,14 @@
   }
   function eventLayout(events, year) {
     const rows = [], placements = [];
-    const width = $("monthHeaders").getBoundingClientRect().width * months.length / costPeriods.length || 720;
-    const span = Math.min(.5, Math.max(2/12, 170/width));
+    const width = $("monthHeaders").getBoundingClientRect().width || 840;
+    const span = Math.min(6/costPeriods.length, Math.max(2/costPeriods.length, 170/width));
     for (const event of events) {
-      const [,month,day] = event.expected_date.split("-").map(Number);
-      const days = new Date(year,month,0).getDate();
-      const anchor = (month - 1 + (event.date_precision === "month" ? .08 : (day - 1) / days)) / 12;
+      const [eventYear,month,day] = event.expected_date.split("-").map(Number);
+      const period = eventPeriod(event,year);
+      const days = new Date(eventYear,month,0).getDate();
+      const fraction = eventYear !== year ? .5 : event.date_precision === "month" ? .08 : (day - 1) / days;
+      const anchor = (period + fraction) / costPeriods.length;
       const start = Math.min(anchor, 1-span), end = start + span;
       let row = rows.findIndex(value => value <= start);
       if (row < 0) row = rows.length;
@@ -241,11 +248,14 @@
     const monthActions = isHistorical() ? '' : `<div class="month-create-grid">${months.map((month,index) => `<button type="button" data-create-topic="${direction.id}" data-month="${index+1}" aria-label="Создать тему: ${esc(direction.name)}, ${month} ${model.year}" title="Двойной щелчок — создать тему · ${month} ${model.year}"></button>`).join('')}</div>`;
     const cards = layout.placements.map(({event,start,anchor,row,span}) => {
       const style = `--left:${start*100}%;--anchor:${anchor*100}%;--top:${20+row*92}px;--width:${span*100}%`;
-      return `<span class="event-marker ${event.confidence}" style="${style}" aria-hidden="true"></span><span class="event-stem ${event.confidence}" style="${style}" aria-hidden="true"></span><button class="event ${event.confidence} ${event.kind} ${event.attention ? 'needs-attention' : ''}" style="${style}" data-edit="${esc(event.id)}" title="${esc(event.name)} · ${confidences[event.confidence]} · ${dayLabel(event)} · ${eventAmount(event.amount)} млн ₽${event.attention ? ' · Обратить внимание' : ''}"><span class="event-title">${event.kind === 'decision' ? '◆ ' : ''}${esc(event.name)}</span><span class="event-foot"><span class="event-meta"><span>${confidences[event.confidence]}</span> <span class="event-crm ${event.has_crm ? '' : 'missing-crm'}">${event.has_crm ? 'CRM' : 'Нет CRM'}</span></span><span class="event-amount">${eventAmount(event.amount)}</span></span></button>`;
+      const outside = Number(event.expected_date.slice(0,4)) !== model.year;
+      const crmBadge = event.has_crm || event.kind !== "decision" ? `<span class="event-crm ${event.has_crm ? '' : 'missing-crm'}">${event.has_crm ? 'CRM' : 'Нет CRM'}</span>` : "";
+      return `<span class="event-marker ${event.confidence}" style="${style}" aria-hidden="true"></span><span class="event-stem ${event.confidence}" style="${style}" aria-hidden="true"></span><button class="event ${event.confidence} ${event.kind} ${outside ? 'outside-year' : ''} ${event.attention ? 'needs-attention' : ''}" style="${style}" data-edit="${esc(event.id)}" title="${esc(event.name)} · ${confidences[event.confidence]} · ${dayLabel(event)} · ${eventAmount(event.amount)} млн ₽${event.attention ? ' · Обратить внимание' : ''}">${outside ? `<span class="event-date">${dayLabel(event)}</span>` : ""}<span class="event-title">${event.kind === 'decision' ? '◆ ' : ''}${esc(event.name)}</span><span class="event-foot"><span class="event-meta"><span>${confidences[event.confidence]}</span> ${crmBadge}</span><span class="event-amount">${eventAmount(event.amount)}</span></span></button>`;
     }).join("");
     const collapsed = collapsedDirections.has(direction.id);
-    const miniMonths = months.map((month,index) => {
-      const events = direction.events.filter(event => Number(event.expected_date.slice(5,7)) === index+1);
+    const miniMonths = costPeriods.map((period,index) => {
+      const month = period.month ? period.label : period.offset < 0 ? `До ${model.year} года` : `После ${model.year} года`;
+      const events = direction.events.filter(event => eventPeriod(event,model.year) === index);
       return `<span class="mini-month">${events.length ? `<span class="month-count" title="${esc(month+': '+events.map(event=>event.name).join('; '))}" aria-label="${esc(month)}: событий ${events.length}">${events.length}</span>` : ''}</span>`;
     }).join("");
     return `<section class="lane ${direction.company ? 'company' : ''} ${collapsed ? 'is-collapsed' : ''}" data-lane="${direction.id}" aria-label="${esc(direction.name)}" style="--event-height:${layout.height}px">
@@ -358,9 +368,10 @@
       }
       else {
         const amountField = field("amount","Стоимость, млн ₽",editAmount(d.amount),{required:true,extra:'inputmode="decimal"'});
-        fields += kind === "decision" ? `<div class="decision-amount">${amountField}${checkbox("adjust_revenue","Включить в выручку",d.adjust_revenue === true)}<p class="field-note">Если галочка стоит, сумма добавляется к выручке, иначе — к затратам. Сумма учитывается со знаком; расход указывайте отрицательным.</p></div>` : amountField;
+        fields += kind === "decision" ? `<div class="decision-amount">${amountField}${checkbox("adjust_revenue","Включить в выручку",d.adjust_revenue === true)}</div>` : amountField;
         fields += field("confidence","Уверенность",d.confidence || "high",{required:true,choices:Object.entries(confidences)});
-        fields += field("expected_date","Ожидаемая дата",d.expected_date || `${model.year}-01-01`,{required:true,type:"date",extra:`min="${model.year}-01-01" max="${model.year}-12-31"`});
+        if (kind === "decision") fields += '<p class="field-note decision-explanation full">Если галочка стоит, сумма добавляется к выручке, иначе — к затратам. Сумма учитывается со знаком; расход указывайте отрицательным.</p>';
+        fields += field("expected_date","Ожидаемая дата",d.expected_date || `${model.year}-01-01`,{required:true,type:"date"});
         fields += field("date_precision","Точность даты",d.date_precision || "month",{choices:[["day","Точный день"],["month","Месяц"]]});
         if (kind === "topic") {
           fields += field("url","Ссылка на источник (CRM)",d.url,{type:"url",full:true,extra:'maxlength="2000" placeholder="https://…"'});

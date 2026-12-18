@@ -146,8 +146,6 @@ def validate_item(kind, year, data, items, old, delete):
             expected = date.fromisoformat(str(data.get("expected_date")))
         except ValueError:
             raise ValueError("Укажите корректную ожидаемую дату") from None
-        if expected.year != year:
-            raise ValueError("Ожидаемая дата должна находиться в выбранном году")
         precision = data.get("date_precision", "month")
         if precision not in {"month", "day"}:
             raise ValueError("Неизвестная точность даты")

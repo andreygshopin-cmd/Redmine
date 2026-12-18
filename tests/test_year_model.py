@@ -290,12 +290,43 @@ def test_company_constraints_and_parent_integrity(environment):
     assert client.post("/api/year-model/items", json=payload).status_code == 422
 
 
-@pytest.mark.parametrize("change", [{"amount":"NaN"}, {"amount":"Infinity"}, {"amount":"-1"}, {"url":"javascript:alert(1)"}, {"confidence":"unknown"}, {"expected_date":"2028-01-01"}, {"name":" "}])
+@pytest.mark.parametrize("change", [{"amount":"NaN"}, {"amount":"Infinity"}, {"amount":"-1"}, {"url":"javascript:alert(1)"}, {"confidence":"unknown"}, {"expected_date":"2028-02-30"}, {"name":" "}])
 def test_invalid_topic_values_rejected(environment, change):
     client, _, _ = environment
     direction = snapshot(client)["directions"][0]
     payload = {"year":2027,"kind":"topic","data":{"name":"Topic","direction_id":direction["id"],"amount":"1","confidence":"high","expected_date":"2027-02-01",**change}}
     assert client.post("/api/year-model/items", json=payload).status_code == 422
+
+
+@pytest.mark.parametrize("kind", ["topic", "decision"])
+@pytest.mark.parametrize("expected_date", ["2025-12-31", "2028-02-29", "2030-07-12"])
+def test_events_can_use_dates_outside_plan_year(environment, kind, expected_date):
+    from openpyxl import load_workbook
+
+    client, _, _ = environment
+    direction = snapshot(client)["directions"][0]
+    summary_key = "revenue" if kind == "topic" else "costs"
+    previous_total = direction["summary"][summary_key][0]
+    data = {"name": "Outside plan year", "direction_id": direction["id"], "confidence": "high",
+            "amount": "2", "expected_date": expected_date, "date_precision": "day"}
+    response = client.post("/api/year-model/items", json={"year": 2027, "kind": kind, "data": data})
+    assert response.status_code == 200, response.text
+    item_id = response.json()["id"]
+    plan = snapshot(client)
+    event = next(event for direction in plan["directions"] for event in direction["events"] if event["id"] == item_id)
+    assert event["expected_date"] == expected_date
+    assert event["year"] == 2027
+    updated_direction = next(item for item in plan["directions"] if item["id"] == direction["id"])
+    assert updated_direction["summary"][summary_key][0] == pytest.approx(previous_total + 2)
+    assert not snapshot(client, year=int(expected_date[:4]))["items"]
+    book = load_workbook(BytesIO(client.get("/api/year-model/export?year=2027").content))
+    row = next(row for row in book["Темы и решения"].values if row[2] == data["name"])
+    assert row[5] == expected_date
+    response = client.put(f"/api/year-model/items/{item_id}", json={
+        "year": 2027, "kind": kind, "revision": event["revision"],
+        "data": {**data, "expected_date": "2024-02-29"}})
+    assert response.status_code == 200, response.text
+    assert next(item for item in snapshot(client)["items"] if item["id"] == item_id)["expected_date"] == "2024-02-29"
 
 
 def test_create_new_year_and_version_team_and_direction(environment):
@@ -377,9 +408,20 @@ def test_initial_import_rolls_back_invalid_batch(environment):
     client, _, _ = environment
     payload = sample_import()
     payload["year"] = 2029
-    # Event dates do not belong to 2029, so the complete import must roll back.
+    # Invalid calendar date, not merely a different year.
+    payload["items"][-1]["data"]["expected_date"] = "2029-02-29"
     assert client.post("/api/year-model/import", json=payload).status_code == 422
     assert snapshot(client, year=2029)["items"] == []
+
+
+def test_initial_import_accepts_events_outside_plan_year(environment):
+    client, _, _ = environment
+    payload = sample_import()
+    payload["year"] = 2029
+    assert client.post("/api/year-model/import", json=payload).status_code == 200
+    events = [item for item in snapshot(client, year=2029)["items"] if item["kind"] in {"topic", "decision"}]
+    assert len(events) == 5
+    assert all(item["year"] == 2029 and item["expected_date"].startswith("2027-") for item in events)
 
 
 def test_view_settings_survive_reopening_and_are_private_per_user(environment):
