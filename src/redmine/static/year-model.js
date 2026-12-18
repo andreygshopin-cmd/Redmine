@@ -300,9 +300,13 @@
     ["CRM: Продукты = АСУРЭО-ТП", "Счета по продукту, как в сводном отчете."],
     ["CRM: Воронка = КОТ; Стадия = В бюджете на след. год", "Сделки с указанными воронкой и стадией."],
     ["https://sms-it.bitrix24.ru/crm/deal/details/ID/", "Отдельная сделка. Замените ID ее номером."],
+    ["//CRM: Воронка=КОТ;Стадия=В бюджете на след. год", "Комментарий: вся строка игнорируется, в том числе ссылки."],
+    ["-CRM: Продукты = КОТ ПОДДЕРЖКА", "Исключить сделки, у которых есть счета этого продукта в выбранном году, и подходящие счета без сделки."],
+    ["-CRM: Воронка = КОТ; Стадия = В бюджете на след. год", "Исключить сделки указанной воронки и стадии."],
+    ["-https://sms-it.bitrix24.ru/crm/deal/details/35355/", "Исключить отдельную сделку. Замените номер на нужный."],
   ];
   function crmNoteLegend() {
-    return `<section class="crm-note-help full" aria-label="Форматы примечания CRM"><strong>Привязка темы к CRM</strong><p>Нажмите на формат, чтобы вставить его первой строкой. Затем укажите нужные значения.</p>${crmNoteTemplates.map(([template,description],index)=>`<div><button type="button" class="crm-note-template" data-crm-template="${index}" title="Вставить первой строкой">${esc(template)}</button><small>${esc(description)}</small></div>`).join("")}<p>Строк каждого формата может быть несколько. Все источники объединяются, повторы считаются один раз.</p></section>`;
+    return `<section class="crm-note-help full" aria-label="Форматы примечания CRM"><strong>Привязка темы к CRM</strong><p>Нажмите на формат, чтобы вставить его первой строкой. Затем укажите нужные значения.</p>${crmNoteTemplates.map(([template,description],index)=>`<div><button type="button" class="crm-note-template" data-crm-template="${index}" title="Вставить первой строкой">${esc(template)}</button><small>${esc(description)}</small></div>`).join("")}<p>Обычные строки объединяют источники без повторов. Строки с // не учитываются. Строки с минусом исключают сделки со всеми их счетами из этой темы и проверки общих сделок, независимо от порядка строк.</p></section>`;
   }
   function openEditor(kind, item=null, directionId="", defaults={}, costPeriod=null) {
     if (!model || costPeriod && costFormulas[item?.team_role]) return;

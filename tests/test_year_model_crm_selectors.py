@@ -21,6 +21,12 @@ def report(topics):
     ("", "Продукты: Test product", True),
     ("", "CRM: Воронка = Pipeline A; Стадия = Signed", True),
     ("", "CRM: Воронка = Pipeline A", True),
+    ("", " //CRM: Воронка = Pipeline A; Стадия = Signed", False),
+    ("", "//CRM: Продукты = Test product", False),
+    ("", "//" + PORTAL + "/crm/deal/details/10/", False),
+    ("", "-CRM: Продукты = Test product", False),
+    ("", "-CRM: Воронка = Pipeline A; Стадия = Signed", False),
+    ("", "-" + PORTAL + "/crm/deal/details/10/", False),
 ])
 def test_crm_reference_badge_uses_reconciliation_sources(url, note, expected):
     assert bool(check.has_crm_reference({"url": url, "note": note})) is expected
@@ -191,3 +197,124 @@ def test_product_selection_does_not_start_using_deal_products_for_fallback(crm):
     assert row["crm_amount"] == 0
     assert row["fallback_deals"] == []
     assert all(call[0] == 31 for call in crm["calls"])
+
+
+def test_commented_lines_do_not_add_sources_or_errors(crm):
+    note = "\n".join([
+        "  //CRM:Воронка=Pipeline A;Стадия=Signed",
+        "//CRM: Продукты = Test product",
+        "//CRM: Воронка =",
+        "//-" + PORTAL + "/crm/deal/details/10/",
+        "//" + PORTAL + "/crm/deal/details/20/",
+        "//https://foreign.example.org/crm/deal/details/42/",
+    ])
+    result = report([topic(note=note, url="")])
+    assert result["skipped_topics"] == 1
+    assert result["rows"] == []
+    assert not crm["calls"] and not crm["rest_calls"]
+    row = report([topic(note=note)])["rows"][0]
+    assert row["deal_ids"] == [10]
+    assert row["crm_amount"] == 1
+    assert not row["problems"]
+
+
+@pytest.mark.parametrize("exclude_first", [False, True])
+def test_exclude_link_wins_over_all_inclusions_and_duplicate_pairs(crm, exclude_first):
+    line = "-" + PORTAL + "/crm/deal/details/10/"
+    inclusions = ["CRM: Продукты = Test product", "CRM: Воронка = Pipeline A; Стадия = Next year budget"]
+    lines = [line, *inclusions] if exclude_first else [*inclusions, line]
+    result = report([topic(id="excluded", note="\n".join(lines)), topic(id="included")])
+    row = result["rows"][0]
+    assert row["deal_ids"] == [20]
+    assert [invoice["id"] for invoice in row["invoices"]] == [2]
+    assert row["crm_amount"] == 2.5
+    assert row["problems"] == []
+    assert result["duplicate_pairs"] == []
+    assert result["rows"][1]["deal_ids"] == [10]
+
+
+def test_exclude_pipeline_removes_product_deals_and_invoice_free_deals(crm):
+    note = "\n".join([
+        "CRM: Продукты = Test product",
+        "CRM: Воронка = Pipeline B; Стадия = Next year budget",
+        "-CRM: Воронка = Pipeline A; Стадия = Next year budget",
+        "-CRM: Воронка = Pipeline B; Стадия = Next year budget",
+    ])
+    row = report([topic(note=note)])["rows"][0]
+    assert row["deal_ids"] == [20]
+    assert row["crm_amount"] == 2.5
+    assert row["fallback_deals"] == []
+    assert row["problems"] == []
+
+
+def test_exclude_product_removes_entire_deal_and_matching_unlinked_invoice(crm):
+    crm["invoices"].extend([
+        {"id": 5, "parentId2": 10, "begindate": "2027-01-02", "net": "100", "currencyId": "RUB", "product": [9]},
+        {"id": 6, "parentId2": None, "begindate": "2027-01-02", "net": "100", "currencyId": "RUB", "product": [9]},
+    ])
+    crm["invoices"][0]["net"] = None
+    note = "\n".join([
+        "CRM: Продукты = Test product",
+        "CRM: Продукты = Other product",
+        "-CRM: Продукты = other PRODUCT",
+    ])
+    result = report([topic(id="excluded", note=note), topic(id="included")])
+    row = result["rows"][0]
+    assert row["deal_ids"] == [20]
+    assert [invoice["id"] for invoice in row["invoices"]] == [2]
+    assert row["crm_amount"] == 2.5
+    assert row["problems"] == []
+    assert result["duplicate_pairs"] == []
+    assert result["rows"][1]["problems"]
+
+
+def test_exclusion_product_fields_are_loaded_even_without_positive_product_filter(crm):
+    crm["invoices"][0]["product"] = [9]
+    row = report([topic(note="-CRM: Продукты = Other product")])["rows"][0]
+    assert row["crm_amount"] == 0
+    assert row["invoices"] == []
+    assert row["deal_ids"] == []
+    assert row["fallback_deals"] == []
+    assert row["problems"] == []
+    assert "product" in next(call[2] for call in crm["calls"] if call[0] == 31)
+
+
+def test_explicit_exclusion_does_not_fetch_missing_deal_or_fallback(crm):
+    excluded = PORTAL + "/crm/deal/details/999/"
+    row = report([topic(url=excluded, note="-" + excluded)])["rows"][0]
+    assert row["crm_amount"] == 0
+    assert row["deal_ids"] == []
+    assert row["problems"] == []
+    assert crm["calls"] == []
+
+
+def test_exclusion_only_topic_does_not_request_crm(crm):
+    note = "\n".join(["-CRM: Продукты = Test product",
+                      "-CRM: Воронка = Pipeline A; Стадия = Signed",
+                      "-" + PORTAL + "/crm/deal/details/10/"])
+    result = report([topic(url="", note=note)])
+    assert result["skipped_topics"] == 1
+    assert result["rows"] == []
+    assert not crm["calls"] and not crm["rest_calls"]
+
+
+def test_excluded_invoice_free_deal_is_not_counted_even_if_another_topic_uses_it(crm):
+    link = PORTAL + "/crm/deal/details/30/"
+    result = report([topic(id="excluded", url=link, note="-" + link),
+                     topic(id="included", url=link)])
+    assert [row["crm_amount"] for row in result["rows"]] == [0, 5]
+    assert result["rows"][0]["fallback_deals"] == []
+    assert result["rows"][1]["fallback_deals"][0]["id"] == 30
+    assert result["duplicate_pairs"] == []
+
+
+@pytest.mark.parametrize("note", [
+    "-CRM: Воронка = Missing; Стадия = Signed",
+    "-CRM: Воронка = Pipeline A",
+    "-CRM: Продукты =",
+    "-https://foreign.example.org/crm/deal/details/10/",
+])
+def test_invalid_exclusion_is_not_silently_ignored(note, crm):
+    row = report([topic(note=note)])["rows"][0]
+    assert row["crm_amount"] is None
+    assert row["problems"]
