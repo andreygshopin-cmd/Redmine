@@ -29,6 +29,7 @@
   let collapsedDirections = new Set(), preferencesReady = false, savedYear = null;
   let preferenceQueue = Promise.resolve(), preferenceRequest = 0;
   let crmController = null, crmReport = null, deviationSaveTimer = null;
+  let crmDealsController = null;
   function saveDeviation() {
     clearTimeout(deviationSaveTimer);
     const value=deviationThreshold();
@@ -308,6 +309,33 @@
   function crmNoteLegend() {
     return `<section class="crm-note-help full" aria-label="Форматы примечания CRM"><strong>Привязка темы к CRM</strong><p>Нажмите на формат, чтобы вставить его первой строкой. Затем укажите нужные значения.</p>${crmNoteTemplates.map(([template,description],index)=>`<div><button type="button" class="crm-note-template" data-crm-template="${index}" title="Вставить первой строкой">${esc(template)}</button><small>${esc(description)}</small></div>`).join("")}<p>Обычные строки объединяют источники без повторов. Строки с // не учитываются. Строки с минусом исключают сделки со всеми их счетами из этой темы и проверки общих сделок, независимо от порядка строк.</p></section>`;
   }
+  function closeCrmDeals() {
+    crmDealsController?.abort(); crmDealsController=null;
+    $("crmDealsDialog").close();
+  }
+  async function showCrmDeals() {
+    if (!model || editing?.kind !== "topic" || crmDealsController) return;
+    const fields = $("editForm").elements;
+    const payload = {year:model.year, note:fields.note.value, url:fields.url.value};
+    const active = new AbortController(); crmDealsController = active;
+    $("crmDealsTitle").textContent = `Сделки CRM · ${fields.name.value || "Новая тема"}`;
+    $("crmDealsStatus").textContent = "Получаем сделки по текущему примечанию…";
+    $("crmDealsBody").innerHTML = "";
+    $("crmDealsDialog").showModal();
+    try {
+      const result = await (await api("/api/year-model/crm-deals", {
+        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload), signal:active.signal,
+      })).json();
+      if (crmDealsController !== active) return;
+      const deals = result.deals || [], problems = result.problems || [];
+      $("crmDealsStatus").textContent = `Год: ${result.year}. ${problems.length ? "Получено сделок (список может быть неполным)" : "Сделок"}: ${deals.length}.`;
+      $("crmDealsBody").innerHTML = `${problems.length ? `<p class="error" role="alert">${problems.map(esc).join("; ")}</p>` : ""}${deals.length ? `<table><thead><tr><th>ID</th><th>Название сделки</th></tr></thead><tbody>${deals.map(deal=>`<tr><td><a href="${esc(deal.url)}" target="_blank" rel="noopener noreferrer">${esc(deal.id)}</a></td><td>${esc(deal.title)}</td></tr>`).join("")}</tbody></table>` : problems.length ? "" : "<p>По текущим условиям сделки не найдены.</p>"}`;
+    } catch (error) {
+      if (error.name !== "AbortError" && crmDealsController === active) $("crmDealsStatus").textContent = `Не удалось получить сделки. ${error.message}`;
+    } finally {
+      if (crmDealsController === active) crmDealsController=null;
+    }
+  }
   function openEditor(kind, item=null, directionId="", defaults={}, costPeriod=null) {
     if (!model || costPeriod && costFormulas[item?.team_role]) return;
     editing = {kind,item,costPeriod}; $("editError").textContent=""; $("history").hidden=true; $("history").innerHTML="";
@@ -341,8 +369,10 @@
       }
     }
     fields += checkbox("attention","Обратить внимание",d.attention === true);
-    fields += field("note",kind === "direction" || kind === "team" ? "Комментарий" : "Примечание",d.note,{textarea:true,full:true});
-    if (kind === "topic") fields += crmNoteLegend();
+    if (kind === "topic") {
+      fields += `<div class="full"><div class="note-heading"><label for="topicNote">Примечание</label><button type="button" class="crm-deals-link" id="showCrmDeals">Показать сделки</button></div><textarea id="topicNote" name="note" maxlength="10000">${esc(d.note)}</textarea></div>`;
+      fields += crmNoteLegend();
+    } else fields += field("note",kind === "direction" || kind === "team" ? "Комментарий" : "Примечание",d.note,{textarea:true,full:true});
     if (costPeriod) {
       $("editorTitle").textContent = `Затраты команды · ${periodLabel(costPeriod)}${historical ? ' · просмотр' : ''}`;
       fields = `<p class="full cost-team-title">${esc(d.name)} · план на ${model.year} год</p>`;
@@ -457,6 +487,7 @@
   $("deviationPercent").addEventListener("blur",saveDeviation);
   $("refreshCrm").addEventListener("click",loadCrmCheck);
   $("editFields").addEventListener("click",event=>{
+    if (event.target.closest("#showCrmDeals")) { showCrmDeals(); return; }
     const button=event.target.closest("[data-crm-template]");
     if (!button || editing?.kind !== "topic" || isHistorical()) return;
     const template=crmNoteTemplates[Number(button.dataset.crmTemplate)]?.[0], note=$("editForm").elements.note;
@@ -484,6 +515,8 @@
   });
   $("addDirection").addEventListener("click",()=>openEditor("direction"));
   $("editForm").addEventListener("submit",event=>{event.preventDefault();save();});
+  ["closeCrmDeals","cancelCrmDeals"].forEach(id=>$(id).addEventListener("click",closeCrmDeals));
+  $("crmDealsDialog").addEventListener("cancel",event=>{event.preventDefault();closeCrmDeals();});
   $("editFields").addEventListener("input",event=>{
     const input=event.target;
     if (!input.matches('input[inputmode="decimal"]') || !input.value.includes('.')) return;

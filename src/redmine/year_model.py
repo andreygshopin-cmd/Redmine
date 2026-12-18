@@ -384,6 +384,13 @@ class ViewSettingsPayload(BaseModel):
     deviation_percent: Decimal | None = Field(default=None, ge=0, le=1000000, max_digits=13, decimal_places=6)
 
 
+class CrmDealPreviewPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    year: int = Field(ge=2000, le=2100)
+    note: str = Field(default="", max_length=10000)
+    url: str = Field(default="", max_length=2000)
+
+
 def register_year_model(app, require_user, has_roles, render_html):
     def access(request: Request, response: Response):
         response.headers["Cache-Control"] = "private, no-store"
@@ -443,18 +450,25 @@ def register_year_model(app, require_user, has_roles, render_html):
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
-    @app.get("/api/year-model/crm-check", dependencies=[Depends(access)])
-    def crm_check(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None, without_crm: bool = False):
-        data = query_model(year, as_of, confidence, without_crm)
-        topics = [item for direction in data["directions"] for item in direction["events"] if item["kind"] == "topic"]
+    def run_crm_check(operation, *args):
         config = loadConfig()
         try:
-            return year_model_crm.reconcile(topics, data["year"], config.bitrixPortalUrl, config.bitrixCredential)
+            return operation(*args, config.bitrixPortalUrl, config.bitrixCredential)
         except year_model_crm.ReconciliationError as exc:
             raise HTTPException(502, str(exc), headers={"Cache-Control": "private, no-store"}) from None
         except Exception:
             # REST exceptions can contain webhook credentials; never send them to the browser.
             raise HTTPException(502, "Не удалось получить полные данные CRM. Проверьте подключение и права на сделки и счета, затем повторите сверку.", headers={"Cache-Control": "private, no-store"}) from None
+
+    @app.get("/api/year-model/crm-check", dependencies=[Depends(access)])
+    def crm_check(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None, without_crm: bool = False):
+        data = query_model(year, as_of, confidence, without_crm)
+        topics = [item for direction in data["directions"] for item in direction["events"] if item["kind"] == "topic"]
+        return run_crm_check(year_model_crm.reconcile, topics, data["year"])
+
+    @app.post("/api/year-model/crm-deals", dependencies=[Depends(access)])
+    def crm_deals(payload: CrmDealPreviewPayload):
+        return run_crm_check(year_model_crm.preview_deals, payload.note, payload.url, payload.year)
 
     @app.get("/api/year-model/view-settings")
     def get_view(user=Depends(access)):

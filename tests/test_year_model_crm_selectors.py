@@ -318,3 +318,53 @@ def test_invalid_exclusion_is_not_silently_ignored(note, crm):
     row = report([topic(note=note)])["rows"][0]
     assert row["crm_amount"] is None
     assert row["problems"]
+
+
+def test_preview_matches_reconciliation_and_fetches_product_deal_titles(crm):
+    note = "\n".join(["CRM: Продукты = Test product",
+                      "CRM: Воронка = Pipeline B; Стадия = Next year budget",
+                      "//" + PORTAL + "/crm/deal/details/999/",
+                      "-" + PORTAL + "/crm/deal/details/10/"])
+    expected = report([topic(note=note)])["rows"][0]["deal_ids"]
+    crm["calls"].clear()
+    result = check.preview_deals(note, topic()["url"], 2027, PORTAL, "test")
+    assert [deal["id"] for deal in result["deals"]] == expected == [20, 30]
+    assert [deal["title"] for deal in result["deals"]] == ["Second contract", "Third contract"]
+    assert result["deals"][0]["url"] == PORTAL + "/crm/deal/details/20/"
+    assert not result["problems"]
+    assert (2, {"@id": [20]}, ["id", "title"]) in crm["calls"]
+    assert not any(call[0] == 31 and ">=begindate" not in call[1] for call in crm["calls"])
+
+
+def test_preview_does_not_require_invoice_amount_or_currency(crm, monkeypatch):
+    crm["invoices"][0].update(net=None, currencyId="USD")
+    original = check.crm.fetchBitrixCrmItemFields
+    def fields(*args):
+        return {key: value for key, value in original(*args).items() if key != "net"}
+    monkeypatch.setattr(check.crm, "fetchBitrixCrmItemFields", fields)
+    result = check.preview_deals("CRM: Продукты = Test product", "", 2027, PORTAL, "test")
+    assert [deal["id"] for deal in result["deals"]] == [10, 20]
+    assert not result["problems"]
+    assert "net" not in next(call[2] for call in crm["calls"] if call[0] == 31)
+
+
+def test_preview_link_only_skips_invoices(crm):
+    result = check.preview_deals("", topic()["url"], 2027, PORTAL, "test")
+    assert [deal["id"] for deal in result["deals"]] == [10]
+    assert not result["problems"]
+    assert all(call[0] == 2 for call in crm["calls"])
+
+
+def test_preview_comments_only_is_empty(crm):
+    result = check.preview_deals("//CRM: Продукты = Test product", "", 2027, PORTAL, "test")
+    assert result == {"year": 2027, "deals": [], "problems": []}
+    assert not crm["calls"] and not crm["rest_calls"]
+
+
+def test_preview_failed_product_exclusion_reports_incomplete(crm, monkeypatch):
+    def unavailable(*args):
+        raise RuntimeError("secret-webhook")
+    monkeypatch.setattr(check.crm, "fetchBitrixCrmItemFields", unavailable)
+    result = check.preview_deals("-CRM: Продукты = Test product", topic()["url"], 2027, PORTAL, "test")
+    assert result["problems"]
+    assert "secret-webhook" not in str(result)

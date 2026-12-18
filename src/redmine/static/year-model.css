@@ -201,6 +201,16 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 .cost-team-title{font-weight:500;margin:0 0 4px}
 .edit-fields .full{grid-column:1/-1}
 .edit-fields textarea{min-height:90px;resize:vertical}
+.note-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;margin-bottom:6px;font-size:14px}
+.crm-deals-link{border:0;background:none;color:var(--blue);text-decoration:underline;padding:0;font:inherit}
+#crmDealsDialog{width:820px}
+#crmDealsStatus{margin:0 22px 12px;color:var(--muted);font-size:14px;white-space:pre-line}
+#crmDealsBody{overflow:auto;min-height:0;padding:0 22px 18px;overscroll-behavior:contain}
+#crmDealsBody table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:14px}
+#crmDealsBody th,#crmDealsBody td{padding:9px 10px;text-align:left;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#crmDealsBody th{position:sticky;top:0;background:#edf3f7}
+#crmDealsBody th:first-child{width:9ch}
+#crmDealsBody .error{color:#a72f26}
 .crm-note-help{border:1px solid var(--line);border-radius:6px;background:#f5f8fa;padding:12px;font-size:13px;line-height:1.45}
 .crm-note-help p{margin:4px 0 8px;color:var(--muted)}
 .crm-note-help p:last-child{margin:8px 0 0}

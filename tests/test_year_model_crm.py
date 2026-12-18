@@ -360,3 +360,32 @@ def test_settings_migrate_existing_database(monkeypatch):
     store._ready_engine = None
     assert store.read_view_settings("old-user") == {"selected_year": 2028, "collapsed_directions": [], "deviation_percent": 0.5}
     engine.dispose()
+
+
+def test_crm_deals_preview_endpoint_uses_draft_and_checks_access(environment, monkeypatch):
+    client, user, _ = environment
+    before = snapshot(client)
+    captured = []
+    def preview(note, url, year, portal, credential):
+        captured.append((note, url, year))
+        return {"year": year, "deals": [], "problems": []}
+    monkeypatch.setattr(check, "preview_deals", preview)
+    data = {"year": 2027, "note": "-CRM: Продукты = Test product", "url": PORTAL + "/crm/deal/details/10/"}
+    for role in ("Admin", "Finance", "CFO"):
+        user["roles"] = [role]
+        response = client.post("/api/year-model/crm-deals", json=data)
+        assert response.status_code == 200
+        assert "no-store" in response.headers["cache-control"]
+    assert captured == [(data["note"], data["url"], 2027)] * 3
+    assert snapshot(client)["items"] == before["items"]
+    user["roles"] = ["User"]
+    assert client.post("/api/year-model/crm-deals", json=data).status_code == 403
+    user["roles"] = ["Admin"]
+    assert client.post("/api/year-model/crm-deals", json={**data, "year": 1999}).status_code == 422
+    assert client.post("/api/year-model/crm-deals", json={**data, "note": "x" * 10001}).status_code == 422
+    assert client.post("/api/year-model/crm-deals", json=data, headers={"Origin": "https://foreign.example.org"}).status_code == 403
+    def failed(*args):
+        raise RuntimeError("secret-webhook")
+    monkeypatch.setattr(check, "preview_deals", failed)
+    response = client.post("/api/year-model/crm-deals", json=data)
+    assert response.status_code == 502 and "secret-webhook" not in response.text
