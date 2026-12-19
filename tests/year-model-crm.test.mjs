@@ -87,14 +87,15 @@ test("copy exact amounts including zero, without overwriting on incomplete or em
 
 test("a deferred CRM report cannot supply amounts for a changed saved note or draft", () => {
   const row = {id:topic.id, revision:topic.revision, problems:[], deals:[{}]};
-  const report = {year:plan.year,rows:[row]};
-  const payload = {year:plan.year,note:topic.note};
+  const report = {year:plan.year,as_of:plan.as_of,rows:[row]};
+  const payload = {year:plan.year,as_of:plan.as_of,note:topic.note};
   const edited = {...topic,name:"Другое название",revision:6};
   assert.equal(checkedDeals(report,plan,edited,payload),row);
   const changed = {...payload,note:topic.note+"\n"+link};
   assert.equal(checkedDeals(report,plan,edited,changed),undefined);
   assert.equal(checkedDeals(report,plan,{...edited,note:changed.note},changed),undefined);
   assert.equal(checkedDeals(report,plan,edited,{...payload,year:2028}),undefined);
+  assert.equal(checkedDeals(report,plan,edited,{...payload,as_of:"2026-12-18"}),undefined);
 });
 
 test("append one active CRM link without changing the amount, existing rules or other fields", () => {

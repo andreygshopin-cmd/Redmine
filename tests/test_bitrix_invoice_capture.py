@@ -1,3 +1,4 @@
+import json
 from unittest.mock import MagicMock
 
 import pytest
@@ -111,6 +112,8 @@ def test_deal_products_captured_as_labels_in_both_paths(capture_session, monkeyp
     assert ":products" in str(sql)
     assert [row["products"] for row in rows] == [
         "КОТ ПОДДЕРЖКА, КОТ ПОДПИСКА", None, "КОТ ПОДДЕРЖКА", "АСУРЭО-ТП"]
+    assert [json.loads(row["product_labels"]) for row in rows] == [
+        ["КОТ ПОДДЕРЖКА", "КОТ ПОДПИСКА"], [], ["КОТ ПОДДЕРЖКА"], ["АСУРЭО-ТП"]]
 
 
 def test_deal_missing_product_field_preserves_previous_snapshot(capture_session, monkeypatch):

@@ -34,7 +34,7 @@ main{padding:22px 24px 36px}
 .crm-check h2{font-size:18px;color:#17436a;margin:0}
 #crmSync{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 16px;color:#b32a20}
 #crmSync .button{color:var(--blue)}
-#crmCheckStatus{font-size:14px;color:var(--muted);margin:10px 0 0}
+#crmCheckStatus{font-size:14px;color:var(--muted);margin:10px 0 0;white-space:pre-line}
 #crmCoverage{margin-top:12px;border-top:1px solid var(--line);padding-top:12px}
 #crmCoverage summary{cursor:pointer;font-size:15px;color:var(--blue);font-weight:600}
 #crmCoverage p{font-size:13px;margin:6px 0}
@@ -246,7 +246,7 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 /* Keep line wrapping identical in the colored text and the native editing surface. */
 .topic-note-preview,#topicNote{display:block;margin:0;padding:9px 10px;white-space:pre-wrap;overflow-wrap:break-word;scrollbar-gutter:stable}
 .topic-note-preview{position:absolute;inset:0;pointer-events:none;overflow:hidden;border:1px solid transparent}
-.crm-comment{color:#747474}
+.crm-comment{color:#155bc0;font-style:italic}
 #topicNote{position:relative;min-height:calc(90px + 2lh);background:transparent;color:transparent;caret-color:var(--text);overflow:auto}
 #topicNote::selection{background:#b4d7fa;color:var(--text)}
 @media (forced-colors:active){

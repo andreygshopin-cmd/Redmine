@@ -1,4 +1,4 @@
-import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, noteParts, sameCrmInputs, selectionAmount, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=5";
+import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, noteParts, sameCrmInputs, selectionAmount, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=6";
 
 (() => {
   "use strict";
@@ -49,6 +49,11 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, no
     input.setCustomValidity(message); $("deviationError").textContent = message;
     return valid ? Number(value) : null;
   }
+  function snapshotSource(dates) {
+    if (!dates) return "";
+    const format = iso => iso.split("-").reverse().join(".");
+    return `Срез сделок: ${format(dates.deals)}. Срез счетов: ${format(dates.invoices)}.`;
+  }
   function renderCrmCheck() {
     if (!crmReport || !model) return;
     const {rows:checked, pairs, skipped} = visibleCrmReport(crmReport, crmDirty ? crmSource : model);
@@ -59,7 +64,7 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, no
     if (threshold === null) return;
     const rows = checked.filter(row=>row.problems.length || row.zero_base || row.deviation_percent > threshold);
     const incomplete = rows.filter(row=>row.problems.length).length;
-    $("crmCheckStatus").textContent = `Проверено тем с привязкой к CRM: ${checked.length}. Без привязки: ${skipped}. Пар тем с общими сделками: ${pairs.length}. Расхождений свыше ${fmt(threshold)}%: ${rows.length-incomplete}. Неполных сверок: ${incomplete}. ${timestamp(crmReport.checked_at)} (Самара).`;
+    $("crmCheckStatus").textContent = `${snapshotSource(crmReport.snapshot_dates)}\nПроверено тем с привязкой к CRM: ${checked.length}. Без привязки: ${skipped}. Пар тем с общими сделками: ${pairs.length}. Расхождений свыше ${fmt(threshold)}%: ${rows.length-incomplete}. Неполных сверок: ${incomplete}. Сверка: ${timestamp(crmReport.checked_at)} (Самара).`;
     $("crmCheckRows").innerHTML = rows.length ? `<table><thead><tr><th>Направление</th><th>Тема</th><th class="number">Сумма темы, млн ₽</th><th class="number">Сумма CRM, млн ₽</th><th class="number">Отклонение, %</th></tr></thead><tbody>${rows.map(row=>{
       const total=row.crm_amount === undefined ? row.invoice_amount : row.crm_amount, fallback=row.fallback_deals || [];
       return `<tr><td>${esc(model.items.find(item=>item.id===row.direction_id)?.name || "")}</td><td><button class="topic-link" data-crm-topic="${esc(row.id)}">${esc(row.name)}</button><div>Сделок: ${row.deal_count} · счетов: ${row.invoice_count}</div>${fallback.length ? `<details class="fallback-deals"><summary>Без счетов: ${fallback.length} · ${fmt(row.fallback_deal_amount)} млн ₽ из сумм сделок</summary><ul>${fallback.map(deal=>`<li><a href="${esc(deal.url)}" target="_blank" rel="noopener noreferrer">№${esc(deal.id)} · ${esc(deal.title)}</a> — ${fmt(Number(deal.amount_rub)/1000000)} млн ₽</li>`).join("")}</ul></details>` : ''}${row.problems.length ? `<p class="check-problem">${row.problems.map(esc).join("; ")}</p>` : ''}</td><td class="number">${fmt(row.topic_amount)}</td><td class="number">${total === null ? '—' : fmt(total)}</td><td class="number">${row.problems.length ? '—' : row.zero_base ? '∞' : fmt(row.deviation_percent)}</td></tr>`;
@@ -76,7 +81,7 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, no
     crmReport = null; $("crmCheckRows").innerHTML="";
     $("crmCoverage").hidden = true;
     $("crmDuplicates").hidden=true; $("crmDuplicates").innerHTML="";
-    $("crmCheckStatus").textContent="Получаем сделки и счета из CRM…";
+    $("crmCheckStatus").textContent="Проверяем сохранённые срезы сделок и счетов…";
     $("refreshCrm").disabled = $("syncCrm").disabled = true;
     try {
       const query = modelQuery(model.year, model.as_of, Object.keys(confidences), false);
@@ -347,13 +352,18 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, no
     ["CRM: Воронка = КОТ; Стадия = В бюджете на след. год", "Сделки с указанными воронкой и стадией."],
     ["https://sms-it.bitrix24.ru/crm/deal/details/ID/", "Отдельная сделка. Замените ID ее номером."],
     ["//CRM: Воронка=КОТ;Стадия=В бюджете на след. год", "Комментарий: вся строка игнорируется, в том числе ссылки."],
-    ["/* Комментарий */", "Серый текст между /* и */ не участвует в сверке. Можно отключить часть строки или несколько строк сразу."],
+    ["/* Комментарий */", "Текст между /* и */ выделен синим курсивом и не участвует в сверке. Можно отключить часть строки или несколько строк сразу."],
     ["-CRM: Продукты = КОТ ПОДДЕРЖКА", "Если совпал хотя бы один продукт сделки, исключить её целиком. Иначе исключить только те счета, где совпал хотя бы один продукт."],
     ["-CRM: Воронка = КОТ; Стадия = В бюджете на след. год", "Исключить сделки указанной воронки и стадии."],
     ["-https://sms-it.bitrix24.ru/crm/deal/details/35355/", "Исключить отдельную сделку. Замените номер на нужный."],
   ];
   function crmNoteLegend() {
     return `<section class="crm-note-help full" aria-label="Форматы примечания CRM"><strong>Привязка темы к CRM</strong><p>Нажмите на формат, чтобы вставить его первой строкой. Затем укажите нужные значения.</p>${crmNoteTemplates.map(([template,description],index)=>`<div><button type="button" class="crm-note-template" data-crm-template="${index}" title="Вставить первой строкой">${esc(template)}</button><small>${esc(description)}</small></div>`).join("")}<p>Проверяем каждое значение в полях «КОТ ПРОДУКТЫ», «Продукты», «Продукты (энергетика)». Результаты объединяем без повторов. Исключения действуют только в этой теме, независимо от порядка строк.</p></section>`;
+  }
+  function noteHtml(value) {
+    return noteParts((value || "").replace(/\r\n?/g, "\n")).map(({text, comment}) =>
+      comment ? `<span class="crm-comment">${esc(text)}</span>` : esc(text)
+    ).join("");
   }
   function highlightNote(note) {
     const preview = note.previousElementSibling;
@@ -362,9 +372,7 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, no
       preview.scrollLeft = note.scrollLeft;
     }
     function render() {
-      preview.innerHTML = noteParts(note.value).map(({text, comment}) =>
-        comment ? `<span class="crm-comment">${esc(text)}</span>` : esc(text)
-      ).join("") + (note.value.endsWith("\n") ? "\u200b" : "");
+      preview.innerHTML = noteHtml(note.value) + (note.value.endsWith("\n") ? "\u200b" : "");
       syncScroll();
     }
     note.addEventListener("input", render);
@@ -492,29 +500,29 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, no
       active.signal.throwIfAborted();
     }
     const checked = checkedDeals(crmReport, crmSource, item, payload);
-    if (checked) return {result:checked, checkedAt:crmReport.checked_at};
+    if (checked) return {...checked, snapshot_dates:crmReport.snapshot_dates};
     const result = await (await api("/api/year-model/crm-deals", {
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload), signal:active.signal,
     })).json();
-    return {result};
+    return result;
   }
   async function copyCrmAmount() {
     if (editing?.kind !== "topic" || isHistorical() || busy || crmDealsController) return;
     const fields = $("editForm").elements;
-    const payload = {year:model.year, note:fields.note.value}, initial = fields.amount.value;
+    const payload = {year:model.year, as_of:model.as_of, note:fields.note.value}, initial = fields.amount.value;
     const active = new AbortController(); crmDealsController = active;
     const status = $("copyStatus");
     status.className = "field-note";
     status.textContent = "Получаем сумму по текущему примечанию…";
     $("copyCrmAmount").disabled = $("showCrmDeals").disabled = true;
     try {
-      const {result} = await getCrmDeals(payload, active);
+      const result = await getCrmDeals(payload, active);
       if (crmDealsController !== active) return;
       if (fields.note.value !== payload.note || fields.amount.value !== initial) {
         throw new Error("Примечание или стоимость изменились. Повторите копирование.");
       }
       fields.amount.value = copyAmount(result);
-      status.textContent = "Сумма из CRM подставлена. Чтобы записать её в план, нажмите «Сохранить».";
+      status.textContent = `${snapshotSource(result.snapshot_dates)} Сумма подставлена. Чтобы записать её в план, нажмите «Сохранить».`;
     } catch (error) {
       if (crmDealsController !== active) return;
       status.className = "error";
@@ -529,18 +537,18 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, no
   async function showCrmDeals() {
     if (!model || editing?.kind !== "topic" || crmDealsController) return;
     const fields = $("editForm").elements;
-    const payload = {year:model.year, note:fields.note.value};
+    const payload = {year:model.year, as_of:model.as_of, note:fields.note.value};
     const active = new AbortController(); crmDealsController = active;
     $("crmDealsTitle").textContent = `Сделки CRM · ${fields.name.value || "Новая тема"}`;
-    $("crmDealsStatus").textContent = "Получаем сделки по текущему примечанию…";
+    $("crmDealsStatus").textContent = "Ищем сделки в сохранённых срезах…";
     $("crmDealsBody").innerHTML = "";
     $("crmDealsDialog").showModal();
     try {
-      const {result, checkedAt} = await getCrmDeals(payload, active);
+      const result = await getCrmDeals(payload, active);
       if (crmDealsController !== active) return;
       const deals = result.deals || [], problems = result.problems || [];
-      const source = checkedAt ? `По сверке ${timestamp(checkedAt)} (Самара).` : "";
-      $("crmDealsStatus").textContent = `Год: ${payload.year}. Сделок: ${deals.length}. ${problems.length ? "Проверьте предупреждения; данные могут быть неполными." : source}`;
+      $("crmDealsStatus").textContent = `Год: ${payload.year}. Сделок: ${deals.length}. ${snapshotSource(result.snapshot_dates)}` +
+        (problems.length ? "\nПроверьте предупреждения; данные могут быть неполными." : "");
       const dealRows = deals.map(deal=>crmDealRows(deal)).join("");
       const unlinked = result.unlinked_invoice_count ? crmDealRows({
         title:"Счета без сделки", amount:result.unlinked_invoice_amount, invoices:result.unlinked_invoices,
@@ -736,7 +744,8 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, no
         if (key==="deleted") value="Да";
         if (key==="attention" || key==="adjust_revenue") value=value ? "Да" : "Нет";
         if (key==="monthly_costs") value=value.map((amount,index)=>`${months[index]}: ${fmt(amount)}`).join('; ')+" млн ₽";
-        return `<dt>${label}</dt><dd>${esc(value)}</dd>`;
+        const content = key === "note" && editing.kind === "topic" ? noteHtml(value) : esc(value);
+        return `<dt>${label}</dt><dd>${content}</dd>`;
       }).join("")}</dl></article>`).join("")}`;
     } catch(error) {$("history").textContent=error.message;}
   }

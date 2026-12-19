@@ -1,0 +1,117 @@
+from datetime import UTC, datetime
+from io import BytesIO
+
+import pytest
+from openpyxl import load_workbook
+from sqlalchemy import text, update
+
+from src.redmine import bitrix_client, db, year_model_store as store
+from tests.test_year_model import environment, snapshot
+
+
+@pytest.fixture
+def saved_model(environment, monkeypatch):
+    client, _, engine = environment
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Historical CRM data must not depend on Bitrix or today's company dictionary")
+
+    monkeypatch.setattr(bitrix_client, "callBitrixRestMethod", unexpected)
+    monkeypatch.setattr(db, "getBitrixCompanyNamesByIds", unexpected)
+    direction = snapshot(client)["directions"][0]["id"]
+    data = {"name": "План", "amount": "5", "confidence": "high", "direction_id": direction,
+            "note": "CRM: Продукты = АСУРЭО-ТП", "expected_date": "2027-01-01"}
+    response = client.post("/api/year-model/items", json={"year": 2027, "kind": "topic", "data": data})
+    assert response.status_code == 200
+    with engine.begin() as conn:
+        conn.execute(update(store.versions).values(recorded_at=datetime(2026, 9, 1, tzinfo=UTC)))
+        conn.exec_driver_sql("""CREATE TABLE bitrix_deal_snapshot_runs (
+            id INTEGER, captured_for_date DATE, total_deals INTEGER)""")
+        conn.exec_driver_sql("""CREATE TABLE bitrix_crm_snapshot_runs (
+            id INTEGER, captured_for_date DATE, entity_type TEXT, total_items INTEGER)""")
+        conn.exec_driver_sql("""CREATE TABLE bitrix_deal_snapshot_items (
+            snapshot_run_id INTEGER, deal_id INTEGER, title TEXT, products TEXT, product_labels TEXT,
+            category_id INTEGER, category_name TEXT, stage_id TEXT, stage_name TEXT, opportunity REAL,
+            currency_id TEXT, company_id INTEGER, company_name TEXT)""")
+        conn.exec_driver_sql("""CREATE TABLE bitrix_crm_snapshot_items (
+            snapshot_run_id INTEGER, item_id INTEGER, entity_type TEXT, title TEXT, deal_id INTEGER, begin_date DATE,
+            amount_without_vat REAL, currency_id TEXT, kot_products TEXT, products TEXT, energy_products TEXT,
+            product_labels TEXT)""")
+        conn.exec_driver_sql("""INSERT INTO bitrix_deal_snapshot_runs VALUES
+            (20, '2026-10-01', 1), (10, '2026-10-11', 1)""")
+        conn.exec_driver_sql("""INSERT INTO bitrix_crm_snapshot_runs VALUES
+            (5, '2026-10-03', 'invoice', 2), (6, '2026-10-04', 'lead', 0),
+            (3, '2026-10-09', 'invoice', 1)""")
+        conn.exec_driver_sql("""INSERT INTO bitrix_deal_snapshot_items VALUES
+            (20, 42, 'Первая', 'Postgres, АСУРЭО', NULL, 2, 'План', 'A', 'В работе', 9000000, 'RUB', 8, 'Первый'),
+            (10, 42, 'Новая', NULL, '["АСУРЭО-ТП крупные"]', 2, 'План', 'B', 'Подписано', 7000000, 'RUB', 8, 'Второй')""")
+        conn.exec_driver_sql("""INSERT INTO bitrix_crm_snapshot_items VALUES
+            (5, 1, 'invoice', 'Старый', 42, '2027-01-01', 1234567.89, 'RUB', NULL, 'А, АСУРЭО-ТП', NULL, NULL),
+            (5, 2, 'invoice', 'За другой год', 42, '2026-02-01', 999, 'RUB', NULL, 'АСУРЭО-ТП', NULL, NULL),
+            (3, 1, 'invoice', 'Новый', 42, '2027-08-01', 3000000, 'RUB', NULL, 'АСУРЭО-ТП', NULL, '["АСУРЭО-ТП"]')""")
+    return client, engine, direction, data["note"]
+
+
+@pytest.mark.parametrize("as_of,deal_day,invoice_day,title,customer,amount", [
+    ("2026-10-03", "2026-10-01", "2026-10-03", "Первая", "Первый", 1.23456789),
+    ("2026-10-08", "2026-10-01", "2026-10-03", "Первая", "Первый", 1.23456789),
+    ("2026-10-09", "2026-10-01", "2026-10-09", "Первая", "Первый", 3),
+    ("2026-10-12", "2026-10-11", "2026-10-09", "Новая", "Второй", 3),
+])
+def test_check_preview_copy_and_excel_use_the_same_as_of_snapshots(
+        saved_model, as_of, deal_day, invoice_day, title, customer, amount):
+    client, _, direction, note = saved_model
+    params = {"year": 2027, "as_of": as_of}
+    report = client.get("/api/year-model/crm-check", params=params).json()
+    preview = client.post("/api/year-model/crm-deals", json={**params, "note": note + " /* пояснение */"}).json()
+    assert report["as_of"] == preview["as_of"] == as_of
+    assert report["snapshot_dates"] == preview["snapshot_dates"] == {"deals": deal_day, "invoices": invoice_day}
+    row, = report["rows"]
+    assert row["crm_amount"] == preview["crm_amount"] == amount
+    assert row["copy_amount"] == preview["copy_amount"] == str(amount)
+    assert row["deals"] == preview["deals"]
+    assert row["deals"][0]["title"] == title
+    assert not report["coverage"]["deals"]
+    response = client.get(f"/api/year-model/directions/{direction}/export", params=params)
+    sheet = load_workbook(BytesIO(response.content)).active
+    assert deal_day in sheet["A1"].value and invoice_day in sheet["A1"].value
+    deal, = (row for row in sheet.values if row[0] == "Сделка")
+    assert deal[1] == title and deal[3:6] == (amount, 42, customer)
+
+
+def test_historical_pipeline_products_and_exclusions_do_not_use_current_deal(saved_model):
+    client, _, _, _ = saved_model
+    def preview(day, stage, exclusion):
+        note = f"CRM: Воронка = План; Стадия = {stage}\n- CRM: Продукты = {exclusion}"
+        return client.post("/api/year-model/crm-deals", json={"year": 2027, "note": note, "as_of": day}).json()
+    assert preview("2026-10-04", "В работе", "АСУРЭО-ТП крупные")["crm_amount"] == 1.23456789
+    assert preview("2026-10-04", "В работе", "АСУРЭО")["crm_amount"] == 0
+    assert preview("2026-10-12", "Подписано", "АСУРЭО-ТП крупные")["crm_amount"] == 0
+
+
+@pytest.mark.parametrize("as_of,missing", [("2026-09-10", "сделок и счетов"), ("2026-10-02", "счетов")])
+def test_missing_snapshot_is_not_zero_or_a_later_value(saved_model, as_of, missing):
+    client, _, direction, note = saved_model
+    params = {"year": 2027, "as_of": as_of}
+    for response in (client.get("/api/year-model/crm-check", params=params),
+                     client.post("/api/year-model/crm-deals", json={**params, "note": note}),
+                     client.get(f"/api/year-model/directions/{direction}/export", params=params)):
+        assert response.status_code == 409
+        assert missing in response.json()["detail"] and as_of in response.json()["detail"]
+
+
+def test_incomplete_run_never_substitutes_deal_amount(saved_model):
+    client, engine, _, _ = saved_model
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM bitrix_crm_snapshot_items WHERE snapshot_run_id = 3"))
+    response = client.get("/api/year-model/crm-check?year=2027&as_of=2026-10-12")
+    assert response.status_code == 409
+    assert "неполный" in response.json()["detail"]
+
+
+def test_new_product_labels_keep_commas_in_individual_names():
+    metadata = {"invoice_extra_field_names": {"products": "ufProducts", "energy_products": "ufEnergy"}}
+    item, = db._normalizeBitrixCrmSnapshotItems("invoice", [
+        {"id": 1, "ufProducts": ["Первый, уточнение", "Второй"], "ufEnergy": "Третий"},
+    ], metadata)
+    assert store._snapshot_item(item)["product_labels"] == ["Первый, уточнение", "Второй", "Третий"]

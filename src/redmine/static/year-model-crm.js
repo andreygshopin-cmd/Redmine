@@ -6,8 +6,8 @@ function amountKey(value) {
 
 const noteText = topic => (topic.note || "").replace(/\r\n?/g, "\n");
 
-export function checkedDeals(report, source, item, {year, note}) {
-  if (!item || report?.year !== year || noteText(item) !== note) return;
+export function checkedDeals(report, source, item, {year, as_of, note}) {
+  if (!item || report?.year !== year || report.as_of !== as_of || noteText(item) !== note) return;
   const row = report.rows.find(entry => entry.id === item.id);
   if (!row?.deals || row.problems.length) return;
   if (row.revision === item.revision) return row;

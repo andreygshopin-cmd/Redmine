@@ -299,12 +299,17 @@ def summarize(items, confidence, without_crm=False):
     return directions
 
 
+def model_date(as_of):
+    as_of = as_of or getSnapshotBusinessDate()
+    if not 2000 <= as_of.year <= 2100:
+        raise HTTPException(422, "Дата среза должна быть в диапазоне 2000–2100 годов")
+    return as_of
+
+
 def query_model(year, as_of, confidence, without_crm=False):
     today = getSnapshotBusinessDate()
     year = year or today.year
-    as_of = as_of or today
-    if not 2000 <= as_of.year <= 2100:
-        raise HTTPException(422, "Дата среза должна быть в диапазоне 2000–2100 годов")
+    as_of = model_date(as_of or today)
     selected = DEFAULT_CONFIDENCE if confidence is None else [v for v in confidence.split(",") if v]
     if any(value not in CONFIDENCE for value in selected):
         raise HTTPException(422, "Неизвестное значение уверенности")
@@ -394,6 +399,7 @@ class ViewSettingsPayload(BaseModel):
 class CrmDealPreviewPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     year: int = Field(ge=2000, le=2100)
+    as_of: date | None = None
     note: str = Field(default="", max_length=12001)
     url: str = Field(default="", max_length=2000)
 
@@ -405,7 +411,7 @@ def excel_response(book, filename):
                     headers={"Content-Disposition": f'attachment; filename="{filename}.xlsx"', "Cache-Control": "no-store"})
 
 
-def direction_workbook(direction, year, as_of, rows):
+def direction_workbook(direction, year, as_of, rows, snapshot_dates):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
 
@@ -416,6 +422,8 @@ def direction_workbook(direction, year, as_of, rows):
     sheet.sheet_properties.outlinePr.summaryBelow = False
     sheet.merge_cells("A1:J1")
     sheet["A1"] = f"{direction['name']} · план на {year} год · на {as_of} · суммы в млн ₽"
+    if snapshot_dates:
+        sheet["A1"].value += f" · Срез сделок: {snapshot_dates['deals']} · Срез счетов: {snapshot_dates['invoices']}"
     sheet["A1"].data_type = "s"
     sheet["A1"].font = Font(bold=True, size=14, color="24475E")
     sheet.row_dimensions[1].height = 28
@@ -533,14 +541,12 @@ def register_year_model(app, require_user, has_roles, render_html):
             raise HTTPException(422, str(exc)) from exc
 
     def run_crm_check(operation, *args):
-        config = loadConfig()
         try:
-            return operation(*args, config.bitrixPortalUrl, config.bitrixCredential)
-        except year_model_crm.ReconciliationError as exc:
-            raise HTTPException(502, str(exc), headers={"Cache-Control": "private, no-store"}) from None
+            return operation(*args, loadConfig().bitrixPortalUrl)
+        except store.SnapshotUnavailable as exc:
+            raise HTTPException(409, str(exc), headers={"Cache-Control": "private, no-store"}) from None
         except Exception:
-            # REST exceptions can contain webhook credentials; never send them to the browser.
-            raise HTTPException(502, "Не удалось получить полные данные CRM. Проверьте подключение и права на сделки и счета, затем повторите сверку.", headers={"Cache-Control": "private, no-store"}) from None
+            raise HTTPException(502, "Не удалось прочитать сохраненные срезы сделок и счетов. Повторите сверку.", headers={"Cache-Control": "private, no-store"}) from None
 
     @app.get("/api/year-model/crm-check", dependencies=[Depends(access)])
     def crm_check(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None, without_crm: bool = False):
@@ -549,7 +555,7 @@ def register_year_model(app, require_user, has_roles, render_html):
 
     @app.post("/api/year-model/crm-deals", dependencies=[Depends(access)])
     def crm_deals(payload: CrmDealPreviewPayload):
-        return run_crm_check(year_model_crm.preview_deals, payload.note, payload.url, payload.year)
+        return run_crm_check(year_model_crm.preview_deals, payload.note, payload.url, payload.year, model_date(payload.as_of).isoformat())
 
     @app.get("/api/year-model/view-settings")
     def get_view(user=Depends(access)):
@@ -616,8 +622,8 @@ def register_year_model(app, require_user, has_roles, render_html):
         direction = next((item for item in plan["directions"] if item["id"] == direction_id), None)
         if not direction:
             raise HTTPException(404, "Направление не найдено в выбранном срезе")
-        rows = run_crm_check(year_model_crm.direction_deals, direction["events"], year)
-        book = direction_workbook(direction, year, plan["as_of"], rows)
+        rows, dates = run_crm_check(year_model_crm.direction_deals, direction["events"], year, plan["as_of"])
+        book = direction_workbook(direction, year, plan["as_of"], rows, dates)
         return excel_response(book, f"direction-{year}")
 
     @app.get("/api/year-model/export", dependencies=[Depends(access)])

@@ -593,6 +593,7 @@ def ensureBitrixDealSnapshotTables() -> None:
             )
             connection.execute(text("ALTER TABLE bitrix_deal_snapshot_items ADD COLUMN IF NOT EXISTS stage_name TEXT"))
             connection.execute(text("ALTER TABLE bitrix_deal_snapshot_items ADD COLUMN IF NOT EXISTS products TEXT"))
+            connection.execute(text("ALTER TABLE bitrix_deal_snapshot_items ADD COLUMN IF NOT EXISTS product_labels JSONB"))
             connection.execute(text("ALTER TABLE bitrix_deal_snapshot_items ADD COLUMN IF NOT EXISTS category_name TEXT"))
             connection.execute(text("ALTER TABLE bitrix_deal_snapshot_items ADD COLUMN IF NOT EXISTS assigned_by_name TEXT"))
             connection.execute(text("ALTER TABLE bitrix_deal_snapshot_items ADD COLUMN IF NOT EXISTS company_id BIGINT"))
@@ -654,6 +655,7 @@ def ensureBitrixDealSnapshotTables() -> None:
             connection.execute(text("ALTER TABLE bitrix_crm_snapshot_items ADD COLUMN IF NOT EXISTS kot_products TEXT"))
             connection.execute(text("ALTER TABLE bitrix_crm_snapshot_items ADD COLUMN IF NOT EXISTS products TEXT"))
             connection.execute(text("ALTER TABLE bitrix_crm_snapshot_items ADD COLUMN IF NOT EXISTS energy_products TEXT"))
+            connection.execute(text("ALTER TABLE bitrix_crm_snapshot_items ADD COLUMN IF NOT EXISTS product_labels JSONB"))
             connection.execute(text("ALTER TABLE bitrix_crm_snapshot_items ADD COLUMN IF NOT EXISTS stage_group TEXT"))
             connection.execute(text("ALTER TABLE bitrix_crm_snapshot_items ADD COLUMN IF NOT EXISTS pipeline_stage_invoice TEXT"))
             connection.execute(text("ALTER TABLE bitrix_crm_snapshot_items ADD COLUMN IF NOT EXISTS amount_includes_vat TEXT"))
@@ -5529,11 +5531,13 @@ def createBitrixDealSnapshot(
         stageId = str(deal.get("stageId") or "")
         assignedById = _toIntOrNone(deal.get("assignedById"))
         companyId = _toIntOrNone(deal.get("companyId"))
+        products = bitrixProductLabels(deal, productFields or {})
         normalizedDeals.append(
             {
                 "deal_id": dealId,
                 "title": deal.get("title"),
-                "products": ", ".join(bitrixProductLabels(deal, productFields or {})) or None,
+                "products": ", ".join(products) or None,
+                "product_labels": json.dumps(products, ensure_ascii=False) if productFields else None,
                 "stage_id": stageId,
                 "stage_name": stageNames.get(f"{categoryId or 0}:{stageId}") or stageNames.get(stageId),
                 "assigned_by_id": assignedById,
@@ -5601,10 +5605,10 @@ def createBitrixDealSnapshot(
         insertStatement = text(
             """
             INSERT INTO bitrix_deal_snapshot_items (
-                snapshot_run_id, deal_id, title, products, stage_id, stage_name, assigned_by_id, assigned_by_name, opportunity,
+                snapshot_run_id, deal_id, title, products, product_labels, stage_id, stage_name, assigned_by_id, assigned_by_name, opportunity,
                 currency_id, company_id, company_name, category_id, category_name, created_time, updated_time, raw_payload
             ) VALUES (
-                :snapshot_run_id, :deal_id, :title, :products, :stage_id, :stage_name, :assigned_by_id, :assigned_by_name, :opportunity,
+                :snapshot_run_id, :deal_id, :title, :products, CAST(:product_labels AS JSONB), :stage_id, :stage_name, :assigned_by_id, :assigned_by_name, :opportunity,
                 :currency_id, :company_id, :company_name, :category_id, :category_name, :created_time, :updated_time, CAST(:raw_payload AS JSONB)
             )
             """
@@ -6042,6 +6046,8 @@ def _normalizeBitrixCrmSnapshotItems(
     companyNames = dictionaryValues.get("company_names") or {}
     invoiceExtraFieldNames = dictionaryValues.get("invoice_extra_field_names") or {}
     invoiceExtraFieldValueMaps = dictionaryValues.get("invoice_extra_field_value_maps") or {}
+    productFields = {invoiceExtraFieldNames[key]: invoiceExtraFieldValueMaps.get(key, {})
+                     for key in ("kot_products", "products", "energy_products") if invoiceExtraFieldNames.get(key)}
     normalizedItems: list[dict[str, object]] = []
     for item in items:
         itemId = _toIntOrNone(item.get("id") or item.get("ID"))
@@ -6087,6 +6093,7 @@ def _normalizeBitrixCrmSnapshotItems(
                 "kot_products": _readBitrixInvoiceExtraField(item, "kot_products", invoiceExtraFieldNames, invoiceExtraFieldValueMaps),
                 "products": _readBitrixInvoiceExtraField(item, "products", invoiceExtraFieldNames, invoiceExtraFieldValueMaps),
                 "energy_products": _readBitrixInvoiceExtraField(item, "energy_products", invoiceExtraFieldNames, invoiceExtraFieldValueMaps),
+                "product_labels": json.dumps(bitrixProductLabels(item, productFields), ensure_ascii=False) if productFields else None,
                 "stage_group": _readBitrixInvoiceExtraField(item, "stage_group", invoiceExtraFieldNames, invoiceExtraFieldValueMaps),
                 "pipeline_stage_invoice": _readBitrixInvoiceExtraField(
                     item,
@@ -6167,14 +6174,14 @@ def createBitrixCrmSnapshot(
                 assigned_by_id, assigned_by_name, opportunity, amount_includes_vat, amount_without_vat,
                 currency_id, deal_id, company_id,
                 company_name, category_id, category_name, begin_date, close_date,
-                kot_products, products, energy_products, stage_group, pipeline_stage_invoice,
+                kot_products, products, energy_products, product_labels, stage_group, pipeline_stage_invoice,
                 created_time, updated_time, raw_payload
             ) VALUES (
                 :snapshot_run_id, :entity_type, :item_id, :title, :status_id, :status_name,
                 :assigned_by_id, :assigned_by_name, :opportunity, :amount_includes_vat, :amount_without_vat,
                 :currency_id, :deal_id, :company_id,
                 :company_name, :category_id, :category_name, :begin_date, :close_date,
-                :kot_products, :products, :energy_products, :stage_group, :pipeline_stage_invoice,
+                :kot_products, :products, :energy_products, CAST(:product_labels AS JSONB), :stage_group, :pipeline_stage_invoice,
                 :created_time, :updated_time, CAST(:raw_payload AS JSONB)
             )
             """

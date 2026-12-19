@@ -1,7 +1,9 @@
 """Append-only annual planning storage, shared by all application users."""
 
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 import hashlib
+import json
 from threading import Lock
 from uuid import uuid4
 
@@ -65,6 +67,72 @@ def get_engine():
     if db.engine is None:
         raise RuntimeError("DATABASE_URL is not set")
     return db.engine
+
+
+@dataclass
+class CrmSnapshots:
+    deal_date: str
+    invoice_date: str
+    deals: dict
+    invoices: dict
+
+    @property
+    def dates(self):
+        return {"deals": self.deal_date, "invoices": self.invoice_date}
+
+
+class SnapshotUnavailable(ValueError):
+    pass
+
+
+def _snapshot_item(row):
+    item = dict(row)
+    labels = item.get("product_labels")
+    if isinstance(labels, str):
+        labels = json.loads(labels)
+    if labels is None:
+        # Older snapshots only kept the names joined by the capture formatter.
+        labels = [label.strip() for key in ("kot_products", "products", "energy_products")
+                  for label in (item.get(key) or "").split(", ") if label.strip()] or None
+    item["product_labels"] = labels
+    return item
+
+
+def read_crm_snapshots(as_of):
+    engine = get_engine()
+    if engine.dialect.name == "postgresql":
+        db.ensureBitrixDealSnapshotTables()
+    with engine.connect() as conn:
+        # Replacing a day's snapshot reuses its run ID. Read runs and items in one consistent view.
+        if engine.dialect.name == "postgresql":
+            conn = conn.execution_options(isolation_level="REPEATABLE READ")
+        params = {"as_of": date.fromisoformat(as_of)}
+        deal_run = conn.execute(text("""
+            SELECT id, captured_for_date, total_deals FROM bitrix_deal_snapshot_runs
+            WHERE captured_for_date <= :as_of ORDER BY captured_for_date DESC, id DESC LIMIT 1
+        """), params).mappings().first()
+        invoice_run = conn.execute(text("""
+            SELECT id, captured_for_date, total_items FROM bitrix_crm_snapshot_runs
+            WHERE entity_type = 'invoice' AND captured_for_date <= :as_of
+            ORDER BY captured_for_date DESC, id DESC LIMIT 1
+        """), params).mappings().first()
+        if not deal_run or not invoice_run:
+            missing = " и ".join(label for label, run in (("сделок", deal_run), ("счетов", invoice_run)) if not run)
+            raise SnapshotUnavailable(f"Нет сохраненного среза {missing} на {as_of} или ранее. Выберите более позднюю дату.")
+        deals = {row["deal_id"]: _snapshot_item(row) for row in conn.execute(text("""
+            SELECT deal_id, title, products, product_labels, category_id, category_name, stage_id, stage_name,
+                   opportunity, currency_id, company_id, company_name
+            FROM bitrix_deal_snapshot_items WHERE snapshot_run_id = :run
+        """), {"run": deal_run["id"]}).mappings()}
+        # Even an undated invoice or an invoice for another year prevents using the deal amount.
+        invoices = {row["item_id"]: _snapshot_item(row) for row in conn.execute(text("""
+            SELECT item_id, title, deal_id, begin_date, amount_without_vat, currency_id,
+                   kot_products, products, energy_products, product_labels
+            FROM bitrix_crm_snapshot_items WHERE snapshot_run_id = :run AND entity_type = 'invoice'
+        """), {"run": invoice_run["id"]}).mappings()}
+    if len(deals) != deal_run["total_deals"] or len(invoices) != invoice_run["total_items"]:
+        raise SnapshotUnavailable("Сохраненный срез сделок или счетов неполный. Проверьте срезы за выбранную дату.")
+    return CrmSnapshots(str(deal_run["captured_for_date"]), str(invoice_run["captured_for_date"]), deals, invoices)
 
 
 def ensure_storage():
