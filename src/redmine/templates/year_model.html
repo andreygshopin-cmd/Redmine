@@ -6,8 +6,8 @@
   <title>Модель года · СМС</title>
   <link rel="icon" href="https://sms-it.ru/favicon.ico" sizes="any">
   <style></style>
-  <link rel="stylesheet" href="/static/year-model.css?v=27">
-  <script type="module" src="/static/year-model.js?v=31"></script>
+  <link rel="stylesheet" href="/static/year-model.css?v=28">
+  <script type="module" src="/static/year-model.js?v=32"></script>
 </head>
 <body>
   <header class="topbar">
@@ -68,13 +68,11 @@
       <p id="crmCheckStatus" role="status" aria-live="polite">Сверка еще не выполнена.</p>
       <details id="crmCoverage" open hidden>
         <summary id="crmCoverageTitle">Неучтенные сделки</summary>
-        <p>Раскройте сделку, чтобы увидеть неучтённые счета за выбранный год. Отметьте сделки галочками, чтобы создать одно дело с общей суммой без НДС или добавить ссылки в существующее дело без изменения его суммы.</p>
+        <p>Раскройте сделку, чтобы увидеть неучтённые счета за выбранный год. Если отмечено несколько сделок, кнопки первой отмеченной строки действуют на всю группу.</p>
         <p class="check-problem" id="crmCoverageProblems"></p>
         <div id="dealSelection" hidden>
           <strong id="selectionTotal" role="status"></strong>
           <button type="button" class="button" id="clearDeals">Снять выбор</button>
-          <button type="button" class="button primary" id="createSelected" disabled>Создать дело</button>
-          <button type="button" class="button" id="linkSelected" disabled>Добавить в существующее дело</button>
         </div>
         <p class="check-problem" role="alert" id="selectionError"></p>
         <div class="crm-deals-list" id="crmCoverageBody"></div>

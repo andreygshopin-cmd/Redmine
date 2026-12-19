@@ -42,7 +42,7 @@ main{padding:22px 24px 36px}
 #dealSelection{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 0;font-size:14px;color:var(--blue)}
 #selectionTotal{font-variant-numeric:tabular-nums}
 #dealSelection .button{font-size:13px;padding:7px 12px;white-space:normal}
-#clearDeals{margin-right:auto;border-color:transparent;text-decoration:underline}
+#clearDeals{border-color:transparent;text-decoration:underline}
 #crmCoverageBody{overflow:auto;max-height:55dvh}
 #crmCoverageBody table{min-width:0;margin:0}
 #crmCoverageBody th:nth-child(2){width:auto}
@@ -55,7 +55,8 @@ main{padding:22px 24px 36px}
 #crmCoverageBody>table>thead th:last-child{width:clamp(14ch,30%,24ch)}
 .crm-coverage-deal{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;justify-content:space-between}
 .crm-coverage-deal .crm-invoice-toggle{min-width:0;flex:1 1 200px}
-.crm-deal-actions{display:flex;flex-wrap:wrap;gap:6px;max-width:100%}
+.crm-deal-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:100%}
+.deal-group-hint{color:var(--blue);font-size:13px;font-weight:600;margin-right:4px}
 .crm-deal-actions .button{padding:6px 12px;color:var(--blue);font-size:13px;white-space:normal}
 #crmCheckRows{overflow:auto}
 .crm-check table{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:14px;min-width:720px;font-size:14px}

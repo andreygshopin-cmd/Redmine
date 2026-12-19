@@ -53,6 +53,11 @@ export function visibleCrmReport(report, model) {
   return {rows, pairs, skipped:visible.size - rows.length};
 }
 
+export function dealActionScope(dealId, selected) {
+  if (selected.length < 2) return "single";
+  return String(selected[0].id) === dealId ? "group" : "disabled";
+}
+
 // topic_amount is in millions of rubles. Sum integer kopecks, including partial deals.
 export function selectionAmount(deals) {
   let total = 0n;

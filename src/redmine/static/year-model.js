@@ -1,4 +1,4 @@
-import {checkedDeals, copyAmount, linkedDeals, newDealTopic, sameCrmInputs, selectionAmount, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=3";
+import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, sameCrmInputs, selectionAmount, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=4";
 
 (() => {
   "use strict";
@@ -390,6 +390,7 @@ import {checkedDeals, copyAmount, linkedDeals, newDealTopic, sameCrmInputs, sele
         aria-label="Выбрать сделку №${esc(deal.id)}: ${esc(deal.title)}"></td>`;
       title = `<div class="crm-coverage-deal">${title}
         <div class="crm-deal-actions">
+          <span class="deal-group-hint" hidden>Для всей группы</span>
           <button type="button" class="button" data-create-deal-topic="${esc(deal.id)}"
             aria-label="Создать дело: ${esc(deal.title)}">Создать дело</button>
           <button type="button" class="button" data-link-deal-topic="${esc(deal.id)}"
@@ -434,7 +435,20 @@ import {checkedDeals, copyAmount, linkedDeals, newDealTopic, sameCrmInputs, sele
     all.checked = available > 0 && deals.length === available;
     all.indeterminate = deals.length > 0 && deals.length < available;
     $("selectionTotal").textContent = selectionLabel(deals);
-    $("createSelected").disabled = $("linkSelected").disabled = $("clearDeals").disabled = !deals.length;
+    $("clearDeals").disabled = !deals.length;
+    for (const actions of $("crmCoverageBody").querySelectorAll(".crm-deal-actions")) {
+      const create = actions.querySelector("[data-create-deal-topic]");
+      const link = actions.querySelector("[data-link-deal-topic]");
+      const scope = dealActionScope(create.dataset.createDealTopic, deals);
+      const saved = actions.closest("tr").querySelector("[data-deal-select]").disabled;
+      create.disabled = saved || scope === "disabled";
+      link.disabled = scope === "disabled";
+      actions.querySelector(".deal-group-hint").hidden = scope !== "group";
+      for (const button of [create, link]) {
+        if (scope === "group") button.setAttribute("aria-describedby", "selectionTotal");
+        else button.removeAttribute("aria-describedby");
+      }
+    }
   }
   function selectAllDeals(checked) {
     $("crmCoverageBody").querySelectorAll("[data-deal-select]:enabled").forEach(input=>input.checked = checked);
@@ -522,7 +536,10 @@ import {checkedDeals, copyAmount, linkedDeals, newDealTopic, sameCrmInputs, sele
   }
   function unassignedDeals(dealId) {
     if (!model || isHistorical() || busy || crmReport?.year !== model.year) return [];
-    return dealId ? crmReport.coverage.deals.filter(row=>String(row.id) === dealId) : selectedDeals();
+    const deals = selectedDeals();
+    const scope = dealActionScope(dealId, deals);
+    if (scope === "disabled") return [];
+    return scope === "group" ? deals : crmReport.coverage.deals.filter(row=>String(row.id) === dealId);
   }
   function createDealTopic(dealId) {
     const deals = unassignedDeals(dealId);
@@ -778,8 +795,6 @@ import {checkedDeals, copyAmount, linkedDeals, newDealTopic, sameCrmInputs, sele
     else if (event.target.matches("[data-deal-select]")) updateSelection();
   });
   $("clearDeals").addEventListener("click",()=>selectAllDeals(false));
-  $("createSelected").addEventListener("click",()=>createDealTopic());
-  $("linkSelected").addEventListener("click",()=>chooseTopic());
   $("crmCheck").addEventListener("click",event=>{
     const create = event.target.closest("[data-create-deal-topic]");
     if (create) { createDealTopic(create.dataset.createDealTopic); return; }
