@@ -6,8 +6,8 @@
   <title>Модель года · СМС</title>
   <link rel="icon" href="https://sms-it.ru/favicon.ico" sizes="any">
   <style></style>
-  <link rel="stylesheet" href="/static/year-model.css?v=26">
-  <script type="module" src="/static/year-model.js?v=30"></script>
+  <link rel="stylesheet" href="/static/year-model.css?v=27">
+  <script type="module" src="/static/year-model.js?v=31"></script>
 </head>
 <body>
   <header class="topbar">
@@ -68,8 +68,15 @@
       <p id="crmCheckStatus" role="status" aria-live="polite">Сверка еще не выполнена.</p>
       <details id="crmCoverage" open hidden>
         <summary id="crmCoverageTitle">Неучтенные сделки</summary>
-        <p>Раскройте сделку, чтобы увидеть счета за выбранный год, не вошедшие ни в одну тему. Учитываются и темы, скрытые фильтрами. Новое дело получит неучтённую сумму без НДС и ссылку на сделку. В существующее дело добавится только ссылка, сумма не изменится.</p>
+        <p>Раскройте сделку, чтобы увидеть неучтённые счета за выбранный год. Отметьте сделки галочками, чтобы создать одно дело с общей суммой без НДС или добавить ссылки в существующее дело без изменения его суммы.</p>
         <p class="check-problem" id="crmCoverageProblems"></p>
+        <div id="dealSelection" hidden>
+          <strong id="selectionTotal" role="status"></strong>
+          <button type="button" class="button" id="clearDeals">Снять выбор</button>
+          <button type="button" class="button primary" id="createSelected" disabled>Создать дело</button>
+          <button type="button" class="button" id="linkSelected" disabled>Добавить в существующее дело</button>
+        </div>
+        <p class="check-problem" role="alert" id="selectionError"></p>
         <div class="crm-deals-list" id="crmCoverageBody"></div>
       </details>
       <div id="crmCheckRows"></div>
@@ -114,7 +121,7 @@
         <label class="field">Поиск по названию дела или направлению<input id="linkDealSearch" type="search" autocomplete="off" autofocus></label>
         <div id="linkDealChoices" role="radiogroup" aria-label="Дела выбранного года"></div>
         <p class="field-note" id="linkDealEmpty" role="status"></p>
-        <p class="field-note">Ссылка на сделку добавится с новой строки в конце примечания. Сумма дела останется прежней.</p>
+        <p class="field-note">Ссылки добавятся в конец примечания, каждая с новой строки, без повторов. Сумма дела останется прежней.</p>
         <p class="error" role="alert" id="linkDealError"></p>
       </div>
       <div class="dialog-actions"><span class="spacer"></span><button type="button" class="button" id="cancelLinkDeal">Отмена</button><button type="submit" class="button primary" id="saveLinkDeal" disabled>Добавить ссылку</button></div>

@@ -39,9 +39,19 @@ main{padding:22px 24px 36px}
 #crmCoverage summary{cursor:pointer;font-size:15px;color:var(--blue);font-weight:600}
 #crmCoverage p{font-size:13px;margin:6px 0}
 #crmCoverage p:empty{display:none}
+#dealSelection{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 0;font-size:14px;color:var(--blue)}
+#selectionTotal{font-variant-numeric:tabular-nums}
+#dealSelection .button{font-size:13px;padding:7px 12px;white-space:normal}
+#clearDeals{margin-right:auto;border-color:transparent;text-decoration:underline}
 #crmCoverageBody{overflow:auto;max-height:55dvh}
 #crmCoverageBody table{min-width:0;margin:0}
 #crmCoverageBody th:nth-child(2){width:auto}
+#crmCoverageBody>table>thead th.deal-check{width:38px}
+#crmCoverageBody>table>thead th.deal-check+th{width:9ch}
+#crmCoverageBody .deal-check{padding-inline:6px;text-align:center}
+.deal-check input{width:17px;height:17px;vertical-align:middle;margin:0;cursor:pointer;accent-color:var(--blue)}
+.deal-check input:disabled{cursor:default}
+#crmCoverageBody tr:has(.deal-check input:checked)>td{background:#e8f4fa}
 #crmCoverageBody>table>thead th:last-child{width:clamp(14ch,30%,24ch)}
 .crm-coverage-deal{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;justify-content:space-between}
 .crm-coverage-deal .crm-invoice-toggle{min-width:0;flex:1 1 200px}
@@ -203,7 +213,7 @@ dialog[open]{display:flex;flex-direction:column}
 dialog.event-editor{height:min(900px,calc(100dvh - 24px))}
 #editForm,#linkDealForm{display:flex;flex-direction:column;flex:1;min-height:0;max-height:calc(100dvh - 26px)}
 #editorBody,.link-deal-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 22px 18px}
-#linkDealSource{margin:0 0 14px;overflow-wrap:anywhere;font-weight:500;color:var(--blue)}
+#linkDealSource{margin:0 0 14px;overflow-wrap:anywhere;font-weight:500;color:var(--blue);max-height:18dvh;overflow:auto;white-space:pre-line}
 #linkDealChoices{max-height:40dvh;overflow:auto;overscroll-behavior:contain;margin:12px 0}
 #linkDealChoices label{display:flex;align-items:center;gap:10px;padding:9px 10px;border-bottom:1px solid var(--line);font-size:15px;cursor:pointer;overflow-wrap:anywhere}
 #linkDealChoices label:hover{background:#f5f8fa}
@@ -293,6 +303,8 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 }
 @media(max-width:600px){.page-heading span{display:none}
 .crm-deal-actions .button{padding:5px 8px}
+#crmCoverageBody>table>thead th.deal-check+th{width:7ch}
+#crmCoverageBody>table{min-width:350px}
 #crmCoverageBody>table>thead th:last-child{width:12ch}
 #crmDealsBody{padding-inline:8px}
 .crm-deals-list td,.crm-deals-list th{padding:7px 4px}

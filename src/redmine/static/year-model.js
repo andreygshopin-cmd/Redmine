@@ -1,4 +1,4 @@
-import {checkedDeals, copyAmount, sameCrmInputs, visibleCrmReport, withDealLink} from "./year-model-crm.js?v=2";
+import {checkedDeals, copyAmount, linkedDeals, newDealTopic, sameCrmInputs, selectionAmount, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=3";
 
 (() => {
   "use strict";
@@ -36,13 +36,6 @@ import {checkedDeals, copyAmount, sameCrmInputs, visibleCrmReport, withDealLink}
   function setCrmDirty(value) {
     crmDirty = value;
     $("crmSync").hidden = !value;
-  }
-  function markDealSaved(id) {
-    const create = $("crmCoverageBody").querySelector(`[data-create-deal-topic="${CSS.escape(String(id))}"]`);
-    if (!create) return;
-    create.disabled = true;
-    create.textContent = "Сохранено в плане";
-    create.removeAttribute("aria-label");
   }
   function saveDeviation() {
     clearTimeout(deviationSaveTimer);
@@ -391,7 +384,10 @@ import {checkedDeals, copyAmount, sameCrmInputs, visibleCrmReport, withDealLink}
     } else if (deal.amount === 0) {
       title += '<small class="crm-deal-amount-source">Нет счетов за выбранный год</small>';
     }
+    let check = "";
     if (coverage && !isHistorical()) {
+      check = `<td class="deal-check"><input type="checkbox" data-deal-select="${esc(deal.id)}"
+        aria-label="Выбрать сделку №${esc(deal.id)}: ${esc(deal.title)}"></td>`;
       title = `<div class="crm-coverage-deal">${title}
         <div class="crm-deal-actions">
           <button type="button" class="button" data-create-deal-topic="${esc(deal.id)}"
@@ -400,9 +396,9 @@ import {checkedDeals, copyAmount, sameCrmInputs, visibleCrmReport, withDealLink}
             aria-label="Добавить в существующее дело: ${esc(deal.title)}">Добавить в существующее дело</button>
         </div></div>`;
     }
-    return `<tr><td>${deal.id == null ? "—" : crmLink(deal)}</td><td>${title}</td>
+    return `<tr>${check}<td>${deal.id == null ? "—" : crmLink(deal)}</td><td>${title}</td>
       <td class="number">${amount}</td></tr>` + (invoices.length
-      ? `<tr id="${rowId}" hidden><td colspan="3" class="crm-invoice-detail">${crmInvoiceTable(invoices)}</td></tr>` : "");
+      ? `<tr id="${rowId}" hidden><td colspan="${check ? 4 : 3}" class="crm-invoice-detail">${crmInvoiceTable(invoices)}</td></tr>` : "");
   }
   function renderCoverage(coverage) {
     if (!coverage) return;
@@ -411,10 +407,51 @@ import {checkedDeals, copyAmount, sameCrmInputs, visibleCrmReport, withDealLink}
     $("crmCoverageTitle").textContent = total_rub == null ? "Неучтенные сделки: проверка не завершена"
       : `Неучтенные сделки: ${deals.length}${total}${problems.length ? " (неполные данные)" : ""}`;
     $("crmCoverageProblems").textContent = problems.join("; ");
-    $("crmCoverageBody").innerHTML = deals.length ? `<table><thead><tr><th>ID</th><th>Название сделки</th>
+    const selectable = deals.length && !isHistorical();
+    const check = selectable ? '<th class="deal-check"><input type="checkbox" id="selectAllDeals" aria-label="Выбрать все неучтённые сделки" title="Выбрать все"></th>' : "";
+    $("crmCoverageBody").innerHTML = deals.length ? `<table><thead><tr>${check}<th>ID</th><th>Название сделки</th>
       <th class="number">Не учтено, ₽</th></tr></thead><tbody>${deals.map(deal=>crmDealRows(deal,true)).join("")}</tbody>
-      <tfoot><tr><td colspan="2">Итого по списку</td><td class="number">${invoiceRub.format(total_rub)}</td></tr></tfoot></table>` : "";
+      <tfoot><tr><td colspan="${selectable ? 3 : 2}">Итого по списку</td><td class="number">${invoiceRub.format(total_rub)}</td></tr></tfoot></table>` : "";
+    $("dealSelection").hidden = !selectable;
+    updateSelection();
     $("crmCoverage").hidden = false;
+  }
+  function selectedDeals() {
+    const checks = $("crmCoverageBody").querySelectorAll("[data-deal-select]:checked:enabled");
+    const ids = new Set(Array.from(checks, input=>input.dataset.dealSelect));
+    return crmReport.coverage.deals.filter(deal=>ids.has(String(deal.id)));
+  }
+  function selectionLabel(deals) {
+    return `Выбрано сделок: ${deals.length} · ${invoiceRub.format(selectionAmount(deals).rubles)} ₽`;
+  }
+  function updateSelection() {
+    $("selectionError").textContent = "";
+    const all = $("selectAllDeals");
+    if (!all) return;
+    const available = $("crmCoverageBody").querySelectorAll("[data-deal-select]:enabled").length;
+    const deals = selectedDeals();
+    all.disabled = !available;
+    all.checked = available > 0 && deals.length === available;
+    all.indeterminate = deals.length > 0 && deals.length < available;
+    $("selectionTotal").textContent = selectionLabel(deals);
+    $("createSelected").disabled = $("linkSelected").disabled = $("clearDeals").disabled = !deals.length;
+  }
+  function selectAllDeals(checked) {
+    $("crmCoverageBody").querySelectorAll("[data-deal-select]:enabled").forEach(input=>input.checked = checked);
+    updateSelection();
+  }
+  function markDealsSaved(deals) {
+    const ids = new Set(deals.map(deal=>String(deal.id)));
+    for (const input of $("crmCoverageBody").querySelectorAll("[data-deal-select]")) {
+      if (!ids.has(input.dataset.dealSelect)) continue;
+      input.checked = false;
+      input.disabled = true;
+      const create = input.closest("tr").querySelector("[data-create-deal-topic]");
+      create.disabled = true;
+      create.textContent = "Сохранено в плане";
+      create.removeAttribute("aria-label");
+    }
+    updateSelection();
   }
   async function getCrmDeals(payload, active) {
     const item = editing.item;
@@ -483,28 +520,33 @@ import {checkedDeals, copyAmount, sameCrmInputs, visibleCrmReport, withDealLink}
       if (crmDealsController === active) crmDealsController=null;
     }
   }
-  function unassignedDeal(dealId) {
-    if (!model || isHistorical() || busy || crmReport?.year !== model.year) return;
-    return crmReport.coverage?.deals.find(row=>String(row.id) === dealId);
+  function unassignedDeals(dealId) {
+    if (!model || isHistorical() || busy || crmReport?.year !== model.year) return [];
+    return dealId ? crmReport.coverage.deals.filter(row=>String(row.id) === dealId) : selectedDeals();
   }
   function createDealTopic(dealId) {
-    const deal = unassignedDeal(dealId);
-    if (!deal) return;
-    openCrmEditor(null, {
-      name:deal.title, amount:deal.topic_amount, note:deal.url,
-      expected_date:deal.invoices[0].date.slice(0,10), date_precision:"day",
-    });
-    editing.deal = deal;
-    $("editorTitle").textContent = "Создать дело";
+    const deals = unassignedDeals(dealId);
+    if (!deals.length) return;
+    let defaults;
+    try { defaults = newDealTopic(deals); }
+    catch (error) { $("selectionError").textContent = error.message; return; }
+    openCrmEditor(null, defaults);
+    editing.deals = deals;
+    $("editorTitle").textContent = deals.length === 1 ? "Создать дело" : `Создать дело · сделок: ${deals.length}`;
     if (!model.directions.length) $("editError").textContent = "Сначала добавьте направление в модель.";
   }
+  let dealsToLink = [];
   function chooseTopic(dealId) {
-    const deal = unassignedDeal(dealId);
-    if (!deal) return;
+    const deals = unassignedDeals(dealId);
+    if (!deals.length) return;
     const form = $("linkDealForm");
     form.reset();
-    form.dataset.dealId = dealId;
-    $("linkDealSource").textContent = `Сделка №${deal.id} · ${deal.title} · план на ${model.year} год`;
+    dealsToLink = deals;
+    const source = deals.length === 1 ? `Сделка №${deals[0].id} · ${deals[0].title}`
+      : selectionLabel(deals) + "\n" + deals.map(deal=>`№${deal.id} · ${deal.title}`).join("\n");
+    $("linkDealSource").textContent = `План на ${model.year} год · ${source}`;
+    $("linkDealSource").scrollTop = 0;
+    $("saveLinkDeal").textContent = deals.length === 1 ? "Добавить ссылку" : "Добавить ссылки";
     const directions = new Map(model.directions.map(dir=>[dir.id,dir.name]));
     const topics = model.items.filter(item=>item.kind==="topic").sort((a,b)=>a.name.localeCompare(b.name,"ru"));
     $("linkDealChoices").innerHTML = topics.map(topic=>`
@@ -531,15 +573,15 @@ import {checkedDeals, copyAmount, sameCrmInputs, visibleCrmReport, withDealLink}
   async function linkDeal(event) {
     event.preventDefault();
     const form = $("linkDealForm");
-    const deal = unassignedDeal(form.dataset.dealId);
+    const deals = dealsToLink;
     const id = new FormData(form).get("topic");
     const item = model.items.find(row=>row.kind==="topic" && row.id===id);
-    if (!deal || !item) return;
+    if (!deals.length || !item || busy || isHistorical() || crmReport?.year !== model.year) return;
     busy = true;
     for (const field of form.elements) field.disabled = true;
     try {
-      await writeItem("topic", item, withDealLink(item, deal.url));
-      markDealSaved(deal.id);
+      await writeItem("topic", item, withDealLinks(item, deals));
+      markDealsSaved(deals);
       $("linkDealDialog").close();
       await load({afterWrite:true, fromCrm:true});
     } catch (error) {
@@ -622,7 +664,7 @@ import {checkedDeals, copyAmount, sameCrmInputs, visibleCrmReport, withDealLink}
   }
   async function save(deleted=false) {
     if (busy || !editing) return;
-    const {kind,item,costPeriod,fromCrm,deal} = editing;
+    const {kind,item,costPeriod,fromCrm,deals} = editing;
     if (deleted && !confirm(`Удалить «${item.name}»? Предыдущие версии сохранятся в исторических срезах.`)) return;
     busy=true;$("saveItem").disabled=true;$("deleteItem").disabled=true;$("editError").textContent="";
     const data = Object.fromEntries(new FormData($("editForm")));
@@ -633,7 +675,7 @@ import {checkedDeals, copyAmount, sameCrmInputs, visibleCrmReport, withDealLink}
     if (costPeriod?.month) data.cost_month=costPeriod.month;
     try {
       await writeItem(kind, item, data, deleted);
-      if (deal && data.note.split("\n").some(line=>line.trim() === deal.url)) markDealSaved(deal.id);
+      if (deals) markDealsSaved(linkedDeals(deals, data.note));
       $("editor").close(); await load({afterWrite:true, fromCrm});
     } catch(error) { $("editError").textContent=error.message; }
     finally {busy=false;$("saveItem").disabled=false;$("deleteItem").disabled=false;}
@@ -731,6 +773,13 @@ import {checkedDeals, copyAmount, sameCrmInputs, visibleCrmReport, withDealLink}
     note.value=value;note.focus();note.setSelectionRange(template.length,template.length);note.scrollTop=0;
     $("editError").textContent="";
   });
+  $("crmCoverageBody").addEventListener("change",event=>{
+    if (event.target.id === "selectAllDeals") selectAllDeals(event.target.checked);
+    else if (event.target.matches("[data-deal-select]")) updateSelection();
+  });
+  $("clearDeals").addEventListener("click",()=>selectAllDeals(false));
+  $("createSelected").addEventListener("click",()=>createDealTopic());
+  $("linkSelected").addEventListener("click",()=>chooseTopic());
   $("crmCheck").addEventListener("click",event=>{
     const create = event.target.closest("[data-create-deal-topic]");
     if (create) { createDealTopic(create.dataset.createDealTopic); return; }
@@ -757,7 +806,7 @@ import {checkedDeals, copyAmount, sameCrmInputs, visibleCrmReport, withDealLink}
   $("linkDealSearch").addEventListener("input",filterTopics);
   $("linkDealChoices").addEventListener("change",filterTopics);
   $("linkDealDialog").addEventListener("cancel",event=>{if (busy) event.preventDefault();});
-  $("linkDealDialog").addEventListener("close",refreshOnNewDay);
+  $("linkDealDialog").addEventListener("close",()=>{dealsToLink = []; refreshOnNewDay();});
   ["closeLinkDeal","cancelLinkDeal"].forEach(id=>$(id).addEventListener("click",()=>$("linkDealDialog").close()));
   ["closeCrmDeals","cancelCrmDeals"].forEach(id=>$(id).addEventListener("click",closeCrmDeals));
   document.querySelectorAll(".crm-deals-list").forEach(list=>list.addEventListener("click",event=>{

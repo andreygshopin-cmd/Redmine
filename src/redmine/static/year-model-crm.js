@@ -53,12 +53,57 @@ export function visibleCrmReport(report, model) {
   return {rows, pairs, skipped:visible.size - rows.length};
 }
 
-export function withDealLink(topic, url) {
-  const note = noteText(topic);
-  if (note.split("\n").some(line => line.trim().replace(/\/$/, "") === url.replace(/\/$/, ""))) {
-    throw new Error("Ссылка на эту сделку уже есть в примечании. Выберите другое дело.");
+// topic_amount is in millions of rubles. Sum integer kopecks, including partial deals.
+export function selectionAmount(deals) {
+  let total = 0n;
+  for (const {topic_amount} of deals) {
+    const [whole, fraction = ""] = topic_amount.split(".");
+    total += BigInt(whole + fraction.padEnd(8, "0"));
   }
+  const digits = (total < 0n ? -total : total).toString();
+  const sign = total < 0n ? "-" : "";
+  const decimal = places => sign + (digits.slice(0, -places) || "0") + "." + digits.slice(-places).padStart(places, "0");
+  return {millions:decimal(8).replace(/\.?0+$/, ""), rubles:decimal(2)};
+}
+
+const linkKey = line => line.trim().replace(/\/$/, "");
+
+export function linkedDeals(deals, note) {
+  const lines = new Set(note.split("\n").map(linkKey));
+  return deals.filter(deal => lines.has(linkKey(deal.url)));
+}
+
+function appendLinks(note, deals) {
+  const lines = new Set(note.split("\n").map(linkKey));
+  const links = [];
+  for (const {url} of deals) {
+    const key = linkKey(url);
+    if (lines.has(key)) continue;
+    lines.add(key);
+    links.push(url);
+  }
+  if (!links.length) {
+    throw new Error(deals.length === 1 ? "Ссылка на эту сделку уже есть в примечании. Выберите другое дело."
+      : "Все выбранные ссылки уже есть в примечании. Выберите другое дело.");
+  }
+  const result = [note, ...links].filter(Boolean).join("\n");
+  if (Array.from(result).length > 12001) {
+    throw new Error("Ссылки не помещаются в примечание (до 12 001 символа). Уменьшите число сделок или сократите примечание.");
+  }
+  return result;
+}
+
+export function newDealTopic(deals) {
+  const note = appendLinks("", deals);
+  const names = deals.map(deal => deal.title).join("; ");
+  const suffix = deals.length > 1 ? ` и ещё ${deals.length - 1}` : "";
+  const name = names.length <= 250 ? names : deals[0].title.slice(0, 250 - suffix.length) + suffix;
+  const dates = deals.map(deal => deal.invoices[0].date.slice(0,10));
+  return {name, amount:selectionAmount(deals).millions, note, expected_date:dates.sort()[0], date_precision:"day"};
+}
+
+export function withDealLinks(topic, deals) {
   const {name, direction_id, amount, confidence, expected_date, date_precision, attention} = topic;
   return {name, direction_id, amount, confidence, expected_date, date_precision, attention,
-    note:note ? note + "\n" + url : url};
+    note:appendLinks(noteText(topic), deals)};
 }

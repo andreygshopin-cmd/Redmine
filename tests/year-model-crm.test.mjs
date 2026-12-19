@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {checkedDeals, copyAmount, sameCrmInputs, visibleCrmReport, withDealLink} from "../src/redmine/static/year-model-crm.js";
+import {checkedDeals, copyAmount, linkedDeals, newDealTopic, sameCrmInputs, selectionAmount, visibleCrmReport, withDealLinks} from "../src/redmine/static/year-model-crm.js";
 
 const link = "https://crm.example.org/crm/deal/details/10/";
 const data = {name:"Поставка", direction_id:"d", amount:"2.00000001", confidence:"high",
@@ -8,6 +8,44 @@ const data = {name:"Поставка", direction_id:"d", amount:"2.00000001", co
 const topic = {...data, id:"t", revision:5, kind:"topic"};
 const second = {...topic, id:"u", name:"Поддержка", amount:"2.0"};
 const plan = {year:2027, as_of:"2026-12-19", items:[topic,second]};
+const deals = [
+  {id:10,url:link,title:"Лицензии",topic_amount:"2.50000001",partial:true,invoices:[{date:"2027-04-04T00:00:00"}]},
+  {id:20,url:link.replace("/10/","/20/"),title:"Обучение",topic_amount:"0.1",invoices:[{date:"2027-03-01"}]},
+];
+
+test("one new topic for all checked deals, using uncovered amounts and earliest invoice", () => {
+  assert.deepEqual(newDealTopic(deals),{
+    name:"Лицензии; Обучение", amount:"2.60000001", note:link+"\n"+deals[1].url,
+    expected_date:"2027-03-01",date_precision:"day",
+  });
+  assert.deepEqual(selectionAmount(deals),{millions:"2.60000001",rubles:"2600000.01"});
+  assert.equal(newDealTopic([deals[0]]).amount,"2.50000001");
+  assert.equal(newDealTopic([deals[0]]).name,"Лицензии");
+  assert.ok(newDealTopic([{...deals[0],title:"a".repeat(245)},deals[1]]).name.length <= 250);
+});
+
+test("selection totals preserve kopecks, whole millions, zero and negative corrections", () => {
+  const sum = (...values)=>selectionAmount(values.map(topic_amount=>({topic_amount})));
+  assert.deepEqual(sum(),{millions:"0",rubles:"0.00"});
+  assert.deepEqual(sum("0.00000001","-0.00000002"),{millions:"-0.00000001",rubles:"-0.01"});
+  assert.equal(sum("9.7","0.1","0.2").millions,"10");
+  assert.equal(sum("999999999","0.00000001").millions,"999999999.00000001");
+});
+
+test("group link keeps amount and notes, skips existing links and preserves commented and excluded lines", () => {
+  const note = [data.note, link.slice(0,-1), "//"+deals[1].url, "- "+deals[1].url].join("\n");
+  const updated = withDealLinks({...topic,note},[...deals,deals[1]]);
+  assert.deepEqual(updated,{...data,note:note+"\n"+deals[1].url});
+  assert.throws(()=>withDealLinks(updated,deals), /уже есть/);
+  assert.deepEqual(linkedDeals(deals,note),[deals[0]]);
+  assert.deepEqual(linkedDeals(deals,updated.note),deals);
+});
+
+test("oversized groups never truncate notes or save only some links", () => {
+  assert.throws(()=>withDealLinks({...topic,note:"a".repeat(11950)},deals), /не помещаются/);
+  const many = Array.from({length:400},(_,i)=>({...deals[0],url:link+i}));
+  assert.throws(()=>newDealTopic(many), /не помещаются/);
+});
 
 test("copy exact amounts including zero, without overwriting on incomplete or empty selections", () => {
   const row = {problems:[], deals:[{}], copy_amount:"1.23456789"};
@@ -33,10 +71,10 @@ test("a deferred CRM report cannot supply amounts for a changed saved note or dr
 
 test("append one active CRM link without changing the amount, existing rules or other fields", () => {
   const note = [data.note, "//" + link, "- " + link, "Комментарий"].join("\n");
-  assert.deepEqual(withDealLink({...topic,note}, link), {...data, note:note + "\n" + link});
-  assert.equal(withDealLink({...topic,note:""}, link).note, link);
-  assert.throws(()=>withDealLink({...topic,note:link + "\n" + note}, link), /уже есть/);
-  assert.throws(()=>withDealLink({...topic,note:link.slice(0,-1)}, link), /уже есть/);
+  assert.deepEqual(withDealLinks({...topic,note}, [deals[0]]), {...data, note:note + "\n" + link});
+  assert.equal(withDealLinks({...topic,note:""}, [deals[0]]).note, link);
+  assert.throws(()=>withDealLinks({...topic,note:link + "\n" + note}, [deals[0]]), /уже есть/);
+  assert.throws(()=>withDealLinks({...topic,note:link.slice(0,-1)}, [deals[0]]), /уже есть/);
 });
 
 test("reuse the check for edits unrelated to amounts or notes, including confidence and direction", () => {
@@ -50,7 +88,7 @@ test("reuse the check for edits unrelated to amounts or notes, including confide
 test("new checks for changed amounts, links, topic membership or business date", () => {
   for (const items of [
     [topic], [topic, second, {...topic,id:"new"}], [topic,{...second,id:"new"}],
-    [topic,{...second,amount:"2.00000001"}], [{...topic,...withDealLink(topic,link)},second],
+    [topic,{...second,amount:"2.00000001"}], [{...topic,...withDealLinks(topic, deals)},second],
   ]) assert.equal(sameCrmInputs(plan,{...plan,items}),false);
   assert.equal(sameCrmInputs(plan,{...plan,year:2028}),false);
   assert.equal(sameCrmInputs(plan,{...plan,as_of:"2026-12-20"}),false);
