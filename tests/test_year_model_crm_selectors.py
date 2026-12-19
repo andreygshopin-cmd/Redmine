@@ -32,6 +32,79 @@ def test_crm_reference_badge_uses_reconciliation_sources(url, note, expected):
     assert bool(check.has_crm_reference({"url": url, "note": note})) is expected
 
 
+@pytest.mark.parametrize("value,pattern,expected", [
+    ("АСУРЭО-ТП", "АСУРЭО-ТП*", True),
+    ("асурэо-тп 2027", "АСУРЭО-ТП*", True),
+    ("АСУРЭО-ТП 2027", "АСУРЭО-ТП", False),
+    ("Другое АСУРЭО-ТП", "АСУРЭО-ТП*", False),
+    ("АСУРЭО-ТП", "*ТП", True),
+    ("ТП", "*ТП*", True),
+    ("АСУРЭО-ТП (год)", "А*ЭО*ТП**(год)", True),
+    ("АСУРЭО-ТП", "АСУРЭО*-ТП", True),
+    ("ТП [1]?", "ТП*[1]?", True),
+    ("ТП 1А", "ТП*[1]?", False),
+    ("", "*", True),
+])
+def test_crm_name_only_star_is_special(value, pattern, expected):
+    assert check.matches_name(value, pattern) is expected
+
+
+def test_product_wildcard_uses_report_name_deduplicates_and_matches_export(crm):
+    crm["invoices"][0]["product"] = "АСУРЭО-ТП"
+    crm["invoices"][1].update(product="АСУРЭО", energy="асурэо-тп 2027")
+    crm["invoices"].append({**crm["invoices"][0], "id": 5, "product": "Другое АСУРЭО-ТП"})
+    note = "CRM: Продукты = АСУРЭО-ТП*\nCRM: Продукты = АСУРЭО-ТП\n//-CRM: Продукты = *"
+    item = topic(note=note, url="", kind="topic")
+    row = check.reconcile([item], 2027, PORTAL, "test", check_coverage=True)["rows"][0]
+    assert [invoice["id"] for invoice in row["invoices"]] == [1, 2]
+    assert row["crm_amount"] == 3.5
+    assert check.preview_deals(note, "", 2027, PORTAL, "test")["crm_amount"] == 3.5
+    assert check.direction_deals([item], 2027, PORTAL, "test")["t"]["deal_total"] == Decimal("3.5")
+
+
+def test_wildcard_excludes_whole_deal_then_only_matching_invoices(crm):
+    crm["deals"][0]["product"] = [5, "АСУРЭО-ТП 2027"]
+    crm["invoices"].append({**crm["invoices"][1], "id": 5, "product": "АСУРЭО-ТП"})
+    note = "CRM: Продукты = *\n- CRM: Продукты = АСУРЭО-ТП*"
+    result = check.preview_deals(note, "", 2027, PORTAL, "test")
+    assert not result["problems"]
+    assert [deal["id"] for deal in result["deals"]] == [20]
+    assert [invoice["id"] for invoice in result["deals"][0]["invoices"]] == [2]
+    assert result["crm_amount"] == 2.5
+
+
+def test_wildcard_excludes_linked_deal_without_invoices(crm):
+    crm["invoices"] = []
+    crm["deals"][0]["product"] = ["АСУРЭО-ТП"]
+    row = report([topic(note="- CRM: Продукты = АСУРЭО-ТП*")])["rows"][0]
+    assert row["deal_ids"] == [] and row["crm_amount"] == 0
+    assert not any(call[0] == 31 for call in crm["calls"])
+
+
+def test_star_alone_matches_empty_product_for_selection_and_exclusion(crm):
+    crm["deals"][0]["product"] = []
+    crm["invoices"][0]["product"] = None
+    result = report([topic(url="", note="CRM: Продукты = *")])["rows"][0]
+    assert result["deal_ids"] == [10, 20]
+    crm["invoices"] = []
+    row = report([topic(note="-CRM: Продукты = *")])["rows"][0]
+    assert not row["deal_ids"]
+
+
+def test_wildcards_combine_multiple_pipelines_and_stages_and_exclude_one(crm):
+    note = ("CRM: Воронка = Pipeline *; Стадия = *\n"
+            "CRM: Воронка = *A; Стадия = *e*\n"
+            "-CRM: Воронка = Pipeline A; Стадия = Si*")
+    item = topic(url="", note=note)
+    for coverage in (True, False):
+        row = check.reconcile([item], 2027, PORTAL, "test", check_coverage=coverage)["rows"][0]
+        assert not row["problems"]
+        assert row["deal_ids"] == [10, 30]
+        assert row["crm_amount"] == 6
+    assert any(filters.get("@stageId") == ["C2:BUDGET", "C2:SIGNED"] for _, filters, _ in crm["calls"])
+    assert any(filters == {"@categoryId": [2, 3]} for _, filters, _ in crm["calls"])
+
+
 def test_multiple_canonical_product_and_pipeline_lines():
     source = check.topic_sources(topic(url="", note="\n".join([
         "CRM: Продукты = Test product", "CRM: Продукты = Other product",

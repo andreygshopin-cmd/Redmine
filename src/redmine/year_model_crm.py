@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+from fnmatch import fnmatchcase
 from itertools import combinations
 import re
 from urllib.parse import urlsplit
@@ -121,8 +122,30 @@ def net_amount(value, currency):
 DEAL_FIELDS = ["id", "title", "opportunity", "currencyId", "categoryId", "stageId"]
 
 
-def deal_products(item, fields):
-    return {label.casefold() for label in db.bitrixDealProductLabels(item, fields)}
+def matches_name(value, pattern):
+    value = value.strip().casefold()
+    pattern = pattern.casefold()
+    if "*" not in pattern:
+        return value == pattern
+    # Only '*' is special in CRM notes, not glob character classes or '?'.
+    return fnmatchcase(value, pattern.replace("[", "[[]").replace("?", "[?]"))
+
+
+def deal_product_matches(item, fields, patterns):
+    labels = db.bitrixDealProductLabels(item, fields)
+    return bool(fields) and any(matches_name(name, pattern) for name in labels or [""] for pattern in patterns)
+
+
+def matching_invoices(by_product, patterns):
+    ids = set()
+    for pattern in patterns:
+        if "*" not in pattern:
+            ids.update(by_product.get(pattern.casefold(), ()))
+        else:
+            for name, invoices in by_product.items():
+                if matches_name(name, pattern):
+                    ids.update(invoices)
+    return ids
 
 
 def pipeline_deals(selectors, portal, credential, fetch, select, all_deals):
@@ -148,26 +171,43 @@ def pipeline_deals(selectors, portal, credential, fetch, select, all_deals):
     stages_by_category = {}
     for selector in sorted(selectors):
         pipeline, stage = selector
-        category_ids = [key for key, name in categories.items() if name.strip().casefold() == pipeline.casefold()]
-        if len(category_ids) != 1:
+        category_ids = [key for key, name in categories.items() if matches_name(name, pipeline)]
+        if not category_ids or ("*" not in pipeline and len(category_ids) != 1):
             errors[selector] = f'Воронка «{pipeline}» не найдена или ее название неоднозначно'
             continue
-        category_id = category_ids[0]
         try:
-            if category_id not in stages_by_category:
-                entity = "DEAL_STAGE" if category_id == 0 else f"DEAL_STAGE_{category_id}"
-                payload = crm.callBitrixRestMethod(portal, credential, "crm.status.list", {"filter": {"ENTITY_ID": entity}})
-                stages_by_category[category_id] = payload.get("result") or []
-            stage_ids = {str(item["STATUS_ID"]) for item in stages_by_category[category_id]
-                         if str(item.get("NAME") or item.get("NAME_INIT") or "").strip().casefold() == stage.casefold()}
-            if len(stage_ids) != 1:
-                errors[selector] = f'Стадия «{stage}» не найдена или неоднозначна в воронке «{pipeline}»'
-                continue
-            stage_id = next(iter(stage_ids))
-            found = all_deals.values() if all_deals is not None else fetch(
-                2, select, {"categoryId": category_id, "stageId": stage_id})
-            selected = {int(item["id"]): item for item in found
-                        if int(item.get("categoryId") or 0) == category_id and str(item.get("stageId")) == stage_id}
+            stages = {}
+            if stage.strip("*"):
+                for category_id in category_ids:
+                    if category_id not in stages_by_category:
+                        entity = "DEAL_STAGE" if category_id == 0 else f"DEAL_STAGE_{category_id}"
+                        payload = crm.callBitrixRestMethod(portal, credential, "crm.status.list", {"filter": {"ENTITY_ID": entity}})
+                        stages_by_category[category_id] = payload.get("result") or []
+                    stage_ids = {str(item["STATUS_ID"]) for item in stages_by_category[category_id]
+                                 if matches_name(str(item.get("NAME") or item.get("NAME_INIT") or ""), stage)}
+                    if len(stage_ids) > 1 and "*" not in stage:
+                        errors[selector] = f'Стадия «{stage}» неоднозначна в воронке «{categories[category_id]}»'
+                        break
+                    if stage_ids:
+                        stages[category_id] = stage_ids
+                if selector in errors:
+                    continue
+                if not stages:
+                    errors[selector] = f'Стадия «{stage}» не найдена в воронке «{pipeline}»'
+                    continue
+                category_ids = list(stages)
+
+            filters = {"categoryId": category_ids[0]} if len(category_ids) == 1 else {"@categoryId": category_ids}
+            if stages:
+                ids = sorted(set().union(*stages.values()))
+                filters.update({"stageId": ids[0]} if len(ids) == 1 else {"@stageId": ids})
+            found = all_deals.values() if all_deals is not None else fetch(2, select, filters)
+            # Keep each stage paired with its own pipeline even for a combined CRM request.
+            selected = {}
+            for item in found:
+                category_id = int(item.get("categoryId") or 0)
+                if category_id in category_ids and (not stages or str(item.get("stageId")) in stages[category_id]):
+                    selected[int(item["id"])] = item
             matched[selector] = set(selected)
             deals.update(selected)
         except Exception:
@@ -269,11 +309,11 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False, c
     for start in range(0, len(explicit_ids), 50):
         found = fetch(2, deal_select, {"@id": explicit_ids[start:start + 50]})
         deals.update({int(item["id"]): item for item in found})
-    excluded_products = {key: {name.casefold() for name in sources[key]["excluded_products"]} for key in requested_deals}
+    excluded_products = {key: sources[key]["excluded_products"] for key in requested_deals}
     for key, names in excluded_products.items():
         if names:
             excluded_deals[key].update(deal_id for deal_id in requested_deals[key] & deals.keys()
-                                       if names & deal_products(deals[deal_id], product_fields))
+                                       if deal_product_matches(deals[deal_id], product_fields, names))
             requested_deals[key].difference_update(excluded_deals[key])
     available_ids = sorted(set().union(*requested_deals.values()) & deals.keys())
     invoices = {}
@@ -307,13 +347,13 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False, c
 
     by_product, by_deal = {}, {}
     for invoice_id, item in invoices.items():
-        product = invoice_product(item, product_field_names, product_maps)
-        if product:
-            by_product.setdefault(product.strip().casefold(), set()).add(invoice_id)
+        if needs_product_fields:
+            product = invoice_product(item, product_field_names, product_maps)
+            by_product.setdefault((product or "").strip().casefold(), set()).add(invoice_id)
         deal_id = int(item.get("parentId2") or 0)
         if deal_id > 0:
             by_deal.setdefault(deal_id, set()).add(invoice_id)
-    product_invoices = {key: set().union(*(by_product.get(name.casefold(), set()) for name in sources[key]["products"]))
+    product_invoices = {key: matching_invoices(by_product, sources[key]["products"])
                         for key in requested_deals}
     # Product filters can select an invoice whose parent wasn't selected by link or pipeline.
     if not check_coverage and (include_deal_details or needs_deal_products):
@@ -338,13 +378,13 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False, c
         if names:
             if not product_fields:
                 source["problems"].append("В CRM не найдены поля продуктов сделки. Исключения не проверены.")
-            excluded_invoices = set().union(*(by_product.get(name, set()) for name in names))
+            excluded_invoices = matching_invoices(by_product, names)
             selected.difference_update(excluded_invoices)
             parents = {int(invoices[i].get("parentId2") or 0) for i in selected} - {0} - excluded_deals[topic_id]
             if parents - deals.keys():
                 source["problems"].append("Не удалось проверить продукты некоторых сделок по счетам.")
             excluded_deals[topic_id].update(deal_id for deal_id in parents & deals.keys()
-                                            if names & deal_products(deals[deal_id], product_fields))
+                                            if deal_product_matches(deals[deal_id], product_fields, names))
             # A deal with all its invoices excluded must not reappear as an invoice-free deal.
             requested_deals[topic_id].difference_update(
                 deal_id for deal_id in requested_deals[topic_id] & by_deal.keys()
