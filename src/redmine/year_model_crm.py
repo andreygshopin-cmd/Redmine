@@ -64,12 +64,17 @@ def topic_sources(topic, portal):
     source = {key: set() for key in ("products", "deal_ids", "pipelines",
                                      "excluded_products", "excluded_deal_ids", "excluded_pipelines")}
     problems = source["problems"] = []
+    references = source["references"] = []
     note = (topic.get("note") or "").replace("\r\n", "\n").replace("\r", "\n")
     # Keep line numbers for diagnostics, even inside a multi-line block.
     note = NOTE_COMMENTS.sub(lambda match: "\n" * match[0].count("\n"), note)
     for number, line in enumerate(note.splitlines() + [topic.get("url") or ""], 1):
         line = line.strip()
         if line.startswith("//"):
+            continue
+        if re.match(r"^-\s*Deal\b", line, re.I):
+            reference = re.fullmatch(r"-\s*Deal\s*:\s*(.*)", line, re.I)
+            references.append((number, reference[1] if reference else ""))
             continue
         negative = re.match(r"^-\s*(?=CRM\s*:|https?://)", line, re.I)
         if negative:
@@ -81,6 +86,81 @@ def topic_sources(topic, portal):
         for key, values in parsed.items():
             source["excluded_" + key if negative else key].update(values)
     return source
+
+
+class InvalidDealReferences(ValueError):
+    def __init__(self, errors):
+        self.errors = errors
+        first = errors[0]
+        super().__init__(f'Расчёт исключений остановлен. {first["topic"]}, строка {first["line"]}: '
+                         f'{first["message"]} Проверьте раздел «Контроль изменений CRM».')
+
+
+def plan_topics(items):
+    directions = {item["id"]: item["name"] for item in items if item["kind"] == "direction"}
+    return [{**item, "direction_name": directions.get(item["direction_id"], "")}
+            for item in items if item["kind"] == "topic"]
+
+
+def reference_key(name):
+    return re.sub(r"\s*\.\s*", ".", " ".join(name.casefold().split()))
+
+
+def resolve_references(topics, sources):
+    """Validate the entire plan before selecting any CRM data. Visit dependencies first."""
+    labels = {}
+    index = {}
+    for topic in topics:
+        key = topic["id"]
+        direction, name = topic.get("direction_name"), topic["name"]
+        labels[key] = f"{direction}.{name}" if direction and name else name or "Новая тема"
+        if direction and name:
+            index.setdefault(reference_key(labels[key]), []).append(key)
+
+    errors = []
+    edges = {key: {} for key in sources}
+
+    def problem(key, line, message):
+        errors.append({"id": key, "topic": labels[key], "line": line, "message": message})
+
+    for key, source in sources.items():
+        for line, text in source["references"]:
+            name = reference_key(text)
+            matches = index.get(name, [])
+            if not all(name.partition(".")):
+                problem(key, line, "Укажите ссылку в формате «- Deal: Направление.Тема».")
+            elif not matches:
+                problem(key, line, f'Не найдено дело «{text}». Проверьте названия направления и темы.')
+            elif len(matches) > 1:
+                problem(key, line, f'Ссылка «{text}» неоднозначна: найдено дел: {len(matches)}.')
+            else:
+                edges[key].setdefault(matches[0], line)
+
+    # An explicit stack also handles chains longer than Python's recursion limit.
+    ordered = []
+    done = set()
+    for root in edges:
+        if root in done:
+            continue
+        stack = [(root, iter(edges[root]))]
+        active = {root: 0}
+        while stack:
+            key, children = stack[-1]
+            child = next(children, None)
+            if child is None:
+                stack.pop()
+                del active[key]
+                done.add(key)
+                ordered.append(key)
+            elif child in active:
+                path = [labels[node] for node, _ in stack[active[child]:]]
+                problem(key, edges[key][child], "Петля: " + " → ".join([*path, labels[child]]))
+            elif child not in done:
+                active[child] = len(stack)
+                stack.append((child, iter(edges[child])))
+    if errors:
+        raise InvalidDealReferences(errors)
+    return edges, ordered
 
 
 def crm_amount(value, currency, field, entity):
@@ -214,9 +294,16 @@ def deal_breakdown(ids, invoices, titles, portal, amounts, fallback, fallback_er
 
 
 def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_coverage=False,
-              include_companies=False):
+              include_companies=False, selected_topics=None):
     sources = {topic["id"]: topic_sources(topic, portal) for topic in topics}
-    linked = [topic for topic in topics if has_included_source(sources[topic["id"]])]
+    references, order = resolve_references(topics, sources)
+    # Preview and direction export need the referenced topics, not the rest of the report.
+    visible = set(sources) if selected_topics is None else set(selected_topics)
+    needed = visible.copy()
+    for key in reversed(order):
+        if key in needed:
+            needed.update(references[key])
+    linked = [topic for topic in topics if topic["id"] in visible and has_included_source(sources[topic["id"]])]
     report = {"rows": [], "duplicate_pairs": [], "checked_topics": len(linked), "skipped_topics": len(topics) - len(linked),
               "checked_at": datetime.now(UTC).isoformat(), "year": year, "as_of": as_of, "snapshot_dates": None}
     if not linked and not check_coverage:
@@ -225,7 +312,7 @@ def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_
     report["snapshot_dates"] = snapshots.dates
     deals = snapshots.deals
     include_deal_details = include_deal_details or check_coverage
-    selectors = {selector for source in sources.values() for selector in source["pipelines"] | source["excluded_pipelines"]}
+    selectors = {selector for key in needed for selector in sources[key]["pipelines"] | sources[key]["excluded_pipelines"]}
     by_pipeline, pipeline_errors = pipeline_deals(selectors, deals)
 
     def deal_ids(source, prefix=""):
@@ -245,9 +332,10 @@ def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_
     invoice_products_known = not invoices or any(item["product_labels"] is not None for item in snapshots.invoices.values())
 
     requested_deals, topic_invoices, topic_deals = set(), {}, {}
-    for topic in linked:
-        topic_id = topic["id"]
+    for topic_id in order:
         source = sources[topic_id]
+        if topic_id not in needed or not has_included_source(source):
+            continue
         problems = source["problems"]
         problems.extend(pipeline_errors[key] for key in sorted(source["pipelines"] | source["excluded_pipelines"])
                         if key in pipeline_errors)
@@ -257,6 +345,10 @@ def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_
         if (names or source["products"]) and not invoice_products_known:
             problems.append("В срезе счетов нет данных о продуктах. Отбор не проверен.")
         excluded = deal_ids(source, "excluded_") | matching_ids(deals_by_product, names)
+        for target, line in references[topic_id].items():
+            if sources[target]["problems"]:
+                problems.append(f"Строка №{line}: отбор сделок указанного дела неполный.")
+            excluded.update(topic_deals.get(target, ()))
         requested = deal_ids(source) - excluded
         problems.extend(f"Сделка №{key} не найдена в срезе" for key in sorted(requested - deals.keys()))
         # Product filters select individual invoices; links and pipelines select all invoices of a deal.
@@ -272,7 +364,8 @@ def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_
         requested_deals.update(requested)
         topic_invoices[topic_id] = selected
         topic_deals[topic_id] = requested | parents
-    report["duplicate_pairs"] = duplicate_topic_pairs(linked, topic_deals, portal)
+    report["duplicate_pairs"] = duplicate_topic_pairs(linked, {key: ids for key, ids in topic_deals.items()
+                                                               if key in visible}, portal)
     titles = {deal_id: item.get("title") for deal_id, item in deals.items()}
 
     fallback_amounts, fallback_errors, fallback_details = {}, {}, {}
@@ -364,10 +457,14 @@ def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_
 
 def check_model(data, portal):
     # Coverage is model-wide; confidence and "Нет CRM" only filter the existing variance/overlap checks.
-    topics = [item for item in data["items"] if item["kind"] == "topic"]
+    topics = plan_topics(data["items"])
     visible = {event["id"] for direction in data["directions"] for event in direction["events"]
                if event["kind"] == "topic"}
-    report = reconcile(topics, data["year"], portal, data["as_of"], check_coverage=True)
+    try:
+        report = reconcile(topics, data["year"], portal, data["as_of"], check_coverage=True)
+    except InvalidDealReferences as exc:
+        return {"year": data["year"], "as_of": data["as_of"], "reference_errors": exc.errors,
+                "rows": [], "duplicate_pairs": [], "coverage": None, "snapshot_dates": None}
     report["rows"] = [row for row in report["rows"] if row["id"] in visible]
     report["duplicate_pairs"] = [pair for pair in report["duplicate_pairs"]
                                  if all(topic["id"] in visible for topic in pair["topics"])]
@@ -376,9 +473,11 @@ def check_model(data, portal):
     return report
 
 
-def direction_deals(events, year, as_of, portal):
-    topics = [item for item in events if item["kind"] == "topic"]
-    report = reconcile(topics, year, portal, as_of, include_deal_details=True, include_companies=True)
+def direction_deals(items, year, as_of, portal, *, direction_id=None):
+    topics = plan_topics(items)
+    selected = {t["id"] for t in topics if direction_id is None or t["direction_id"] == direction_id}
+    report = reconcile(topics, year, portal, as_of, include_deal_details=True, include_companies=True,
+                       selected_topics=selected)
     for row in report["rows"]:
         row["deals"] = [deal for deal in row["deals"] if deal["amount"] not in (None, 0)]
         # Sum the exported deals in rubles, not the rounded cells or the separate unlinked invoices.
@@ -387,9 +486,14 @@ def direction_deals(events, year, as_of, portal):
     return {row["id"]: row for row in report["rows"]}, report["snapshot_dates"]
 
 
-def preview_deals(note, url, year, as_of, portal):
-    topic = {"id": "preview", "name": "", "direction_id": "", "amount": "0", "note": note, "url": url}
-    report = reconcile([topic], year, portal, as_of, include_deal_details=True)
+def preview_deals(note, url, year, as_of, portal, *, items=(), topic_id=None, name=None, direction_id=None):
+    key = topic_id or "preview"
+    saved = next((item for item in items if item["kind"] == "topic" and item["id"] == key), {})
+    draft = {"kind": "topic", "id": key, "amount": "0", "note": note, "url": url,
+             "name": name.strip() if name is not None else saved.get("name", ""),
+             "direction_id": direction_id if direction_id is not None else saved.get("direction_id", "")}
+    topics = plan_topics([item for item in items if item["id"] != key] + [draft])
+    report = reconcile(topics, year, portal, as_of, include_deal_details=True, selected_topics={key})
     row = report["rows"][0] if report["rows"] else {}
     return {"year": year, "as_of": as_of, "snapshot_dates": report["snapshot_dates"],
             "deals": row.get("deals", []), "problems": row.get("problems", []),

@@ -465,7 +465,7 @@ def test_crm_deals_preview_endpoint_uses_draft_and_checks_access(environment, mo
     client, user, _ = environment
     before = snapshot(client)
     captured = []
-    def preview(note, url, year, as_of, portal):
+    def preview(note, url, year, as_of, portal, **kwargs):
         captured.append((note, url, year, as_of))
         return {"year": year, "deals": [], "problems": []}
     monkeypatch.setattr(check, "preview_deals", preview)
@@ -484,7 +484,7 @@ def test_crm_deals_preview_endpoint_uses_draft_and_checks_access(environment, mo
     assert client.post("/api/year-model/crm-deals", json={**data, "year": 1999}).status_code == 422
     assert client.post("/api/year-model/crm-deals", json={**data, "note": "x" * 12002}).status_code == 422
     assert client.post("/api/year-model/crm-deals", json=data, headers={"Origin": "https://foreign.example.org"}).status_code == 403
-    def failed(*args):
+    def failed(*args, **kwargs):
         raise RuntimeError("secret-webhook")
     monkeypatch.setattr(check, "preview_deals", failed)
     response = client.post("/api/year-model/crm-deals", json=data)

@@ -401,6 +401,9 @@ class CrmDealPreviewPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     year: int = Field(ge=2000, le=2100)
     as_of: date | None = None
+    topic_id: str | None = Field(default=None, max_length=36)
+    direction_id: str | None = Field(default=None, max_length=36)
+    name: str | None = Field(default=None, max_length=250)
     note: str = Field(default="", max_length=12001)
     url: str = Field(default="", max_length=2000)
 
@@ -541,10 +544,10 @@ def register_year_model(app, require_user, has_roles, render_html):
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
-    def run_crm_check(operation, *args):
+    def run_crm_check(operation, *args, **kwargs):
         try:
-            return operation(*args, loadConfig().bitrixPortalUrl)
-        except store.SnapshotUnavailable as exc:
+            return operation(*args, loadConfig().bitrixPortalUrl, **kwargs)
+        except (store.SnapshotUnavailable, year_model_crm.InvalidDealReferences) as exc:
             raise HTTPException(409, str(exc), headers={"Cache-Control": "private, no-store"}) from None
         except Exception:
             raise HTTPException(502, "Не удалось прочитать сохраненные срезы сделок и счетов. Повторите сверку.", headers={"Cache-Control": "private, no-store"}) from None
@@ -556,7 +559,12 @@ def register_year_model(app, require_user, has_roles, render_html):
 
     @app.post("/api/year-model/crm-deals", dependencies=[Depends(access)])
     def crm_deals(payload: CrmDealPreviewPayload):
-        return run_crm_check(year_model_crm.preview_deals, payload.note, payload.url, payload.year, model_date(payload.as_of).isoformat())
+        as_of = model_date(payload.as_of)
+        items, _ = store.read_snapshot(payload.year, as_of)
+        if payload.topic_id and not any(item["kind"] == "topic" and item["id"] == payload.topic_id for item in items):
+            raise HTTPException(409, "Дело не найдено на выбранную дату. Обновите план.")
+        return run_crm_check(year_model_crm.preview_deals, payload.note, payload.url, payload.year, as_of.isoformat(),
+                             items=items, topic_id=payload.topic_id, name=payload.name, direction_id=payload.direction_id)
 
     @app.get("/api/year-model/view-settings")
     def get_view(user=Depends(access)):
@@ -623,7 +631,8 @@ def register_year_model(app, require_user, has_roles, render_html):
         direction = next((item for item in plan["directions"] if item["id"] == direction_id), None)
         if not direction:
             raise HTTPException(404, "Направление не найдено в выбранном срезе")
-        rows, dates = run_crm_check(year_model_crm.direction_deals, direction["events"], year, plan["as_of"])
+        rows, dates = run_crm_check(year_model_crm.direction_deals, plan["items"], year, plan["as_of"],
+                                    direction_id=direction_id)
         book = direction_workbook(direction, year, plan["as_of"], rows, dates)
         return excel_response(book, f"direction-{year}")
 

@@ -1,4 +1,4 @@
-import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, noteParts, sameCrmInputs, selectionAmount, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=6";
+import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, noteParts, sameCrmInputs, selectionAmount, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=7";
 
 (() => {
   "use strict";
@@ -56,6 +56,18 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, no
   }
   function renderCrmCheck() {
     if (!crmReport || !model) return;
+    if (crmReport.reference_errors?.length) {
+      $("crmCoverage").hidden = true;
+      $("crmDuplicates").hidden = true;
+      $("crmCheckStatus").textContent = "Сверка и расчёт исключений остановлены. Исправьте ссылки в примечаниях и нажмите «Синхронизировать».";
+      $("crmCheckRows").innerHTML = `<div class="crm-duplicates" role="alert">
+        <h3>Ошибки ссылок Deal: ${crmReport.reference_errors.length}</h3>
+        <table><thead><tr><th>Направление.Тема</th><th>Ошибка в примечании</th></tr></thead>
+        <tbody>${crmReport.reference_errors.map(error=>`<tr>
+          <td><button class="topic-link" data-crm-topic="${esc(error.id)}">${esc(error.topic)}</button></td>
+          <td>Строка ${esc(error.line)}: ${esc(error.message)}</td></tr>`).join("")}</tbody></table></div>`;
+      return;
+    }
     const {rows:checked, pairs, skipped} = visibleCrmReport(crmReport, crmDirty ? crmSource : model);
     $("crmDuplicates").hidden=!pairs.length;
     const duplicateTopic = topic => `<button class="topic-link" data-crm-topic="${esc(topic.id)}">${esc(topic.name)}</button><small>${esc(model.items.find(item=>item.id===topic.direction_id)?.name || "")}</small>`;
@@ -356,6 +368,7 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, no
     ["-CRM: Продукты = КОТ ПОДДЕРЖКА", "Если совпал хотя бы один продукт сделки, исключить её целиком. Иначе исключить только те счета, где совпал хотя бы один продукт."],
     ["-CRM: Воронка = КОТ; Стадия = В бюджете на след. год", "Исключить сделки указанной воронки и стадии."],
     ["-https://sms-it.bitrix24.ru/crm/deal/details/35355/", "Исключить отдельную сделку. Замените номер на нужный."],
+    ["- Deal: КОТ.Сделки 2026", "Исключить целиком все сделки другой темы после её собственных исключений. Укажите точные названия направления и темы через точку. Петли и неверные ссылки останавливают сверку."],
   ];
   function crmNoteLegend() {
     return `<section class="crm-note-help full" aria-label="Форматы примечания CRM"><strong>Привязка темы к CRM</strong><p>Нажмите на формат, чтобы вставить его первой строкой. Затем укажите нужные значения.</p>${crmNoteTemplates.map(([template,description],index)=>`<div><button type="button" class="crm-note-template" data-crm-template="${index}" title="Вставить первой строкой">${esc(template)}</button><small>${esc(description)}</small></div>`).join("")}<p>Проверяем каждое значение в полях «КОТ ПРОДУКТЫ», «Продукты», «Продукты (энергетика)». Результаты объединяем без повторов. Исключения действуют только в этой теме, независимо от порядка строк.</p></section>`;
@@ -493,13 +506,17 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, no
     }
     updateSelection();
   }
+  function previewPayload(fields) {
+    return {year:model.year, as_of:model.as_of, topic_id:editing.item?.id,
+      direction_id:fields.direction_id.value, name:fields.name.value, note:fields.note.value};
+  }
   async function getCrmDeals(payload, active) {
     const item = editing.item;
     if (item && (item.note || "").replace(/\r\n?/g,"\n") === payload.note && !crmReport && crmCheckPending) {
       await crmCheckPending;
       active.signal.throwIfAborted();
     }
-    const checked = checkedDeals(crmReport, crmSource, item, payload);
+    const checked = !crmDirty && checkedDeals(crmReport, crmSource, item, payload);
     if (checked) return {...checked, snapshot_dates:crmReport.snapshot_dates};
     const result = await (await api("/api/year-model/crm-deals", {
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload), signal:active.signal,
@@ -509,7 +526,7 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, no
   async function copyCrmAmount() {
     if (editing?.kind !== "topic" || isHistorical() || busy || crmDealsController) return;
     const fields = $("editForm").elements;
-    const payload = {year:model.year, as_of:model.as_of, note:fields.note.value}, initial = fields.amount.value;
+    const payload = previewPayload(fields), initial = fields.amount.value;
     const active = new AbortController(); crmDealsController = active;
     const status = $("copyStatus");
     status.className = "field-note";
@@ -518,8 +535,9 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, no
     try {
       const result = await getCrmDeals(payload, active);
       if (crmDealsController !== active) return;
-      if (fields.note.value !== payload.note || fields.amount.value !== initial) {
-        throw new Error("Примечание или стоимость изменились. Повторите копирование.");
+      if (fields.note.value !== payload.note || fields.amount.value !== initial ||
+          fields.name.value !== payload.name || fields.direction_id.value !== payload.direction_id) {
+        throw new Error("Данные дела изменились. Повторите копирование.");
       }
       fields.amount.value = copyAmount(result);
       status.textContent = `${snapshotSource(result.snapshot_dates)} Сумма подставлена. Чтобы записать её в план, нажмите «Сохранить».`;
@@ -537,7 +555,7 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, no
   async function showCrmDeals() {
     if (!model || editing?.kind !== "topic" || crmDealsController) return;
     const fields = $("editForm").elements;
-    const payload = {year:model.year, as_of:model.as_of, note:fields.note.value};
+    const payload = previewPayload(fields);
     const active = new AbortController(); crmDealsController = active;
     $("crmDealsTitle").textContent = `Сделки CRM · ${fields.name.value || "Новая тема"}`;
     $("crmDealsStatus").textContent = "Ищем сделки в сохранённых срезах…";

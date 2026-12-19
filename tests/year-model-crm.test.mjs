@@ -114,6 +114,26 @@ test("reuse the check for edits unrelated to amounts or notes, including confide
     {...plan, items:[{...topic,note:"a\nb"}]}));
 });
 
+test("active Deal references make topic names, moves and direction names part of the CRM check", () => {
+  const direction = {kind:"direction",id:"d",name:"КОТ"};
+  const rule = {...second,note:"/* текст */ - Deal: КОТ.Поставка"};
+  const source = {...plan,items:[direction,topic,rule]};
+  assert.ok(sameCrmInputs(source,{...source,items:[direction,{...topic,confidence:"low"},rule]}));
+  for (const changes of [{name:"Поставка 2"},{direction_id:"x"}]) {
+    assert.equal(sameCrmInputs(source,{...plan,items:[direction,{...topic,...changes},rule]}),false);
+  }
+  const renamed = {...direction,name:"Новое"};
+  assert.equal(sameCrmInputs(source,{...plan,items:[renamed,topic,rule]}),false);
+  const disabled = {...rule,note:"// - Deal: КОТ.Поставка\n/* - Deal: КОТ.Поставка */"};
+  assert.ok(sameCrmInputs({...plan,items:[direction,topic,disabled]},{...plan,items:[renamed,topic,disabled]}));
+  const row = {id:topic.id, revision:topic.revision, problems:[], deals:[]};
+  const report = {year:plan.year,as_of:plan.as_of,rows:[row]};
+  const draft = {year:plan.year,as_of:plan.as_of,note:topic.note,name:topic.name,direction_id:topic.direction_id};
+  assert.equal(checkedDeals(report,source,topic,draft),row);
+  assert.equal(checkedDeals(report,source,topic,{...draft,name:"Другое"}),undefined);
+  assert.equal(checkedDeals(report,source,topic,{...draft,direction_id:"x"}),undefined);
+});
+
 test("new checks for changed amounts, links, topic membership or business date", () => {
   for (const items of [
     [topic], [topic, second, {...topic,id:"new"}], [topic,{...second,id:"new"}],

@@ -6,8 +6,9 @@ function amountKey(value) {
 
 const noteText = topic => (topic.note || "").replace(/\r\n?/g, "\n");
 
-export function checkedDeals(report, source, item, {year, as_of, note}) {
+export function checkedDeals(report, source, item, {year, as_of, note, name, direction_id}) {
   if (!item || report?.year !== year || report.as_of !== as_of || noteText(item) !== note) return;
+  if ((name != null && item.name !== name) || (direction_id != null && item.direction_id !== direction_id)) return;
   const row = report.rows.find(entry => entry.id === item.id);
   if (!row?.deals || row.problems.length) return;
   if (row.revision === item.revision) return row;
@@ -25,11 +26,17 @@ export function copyAmount(result) {
 
 export function sameCrmInputs(source, model) {
   if (!source || source.year !== model.year || source.as_of !== model.as_of) return false;
+  const byName = source.items.some(item => item.kind === "topic" && /^\s*-\s*Deal\b/im.test(activeNote(noteText(item))));
+  if (byName) {
+    const directions = new Map(source.items.filter(item => item.kind === "direction").map(item => [item.id, item.name]));
+    if (model.items.some(item => item.kind === "direction" && directions.get(item.id) !== item.name)) return false;
+  }
   const topics = new Map(source.items.filter(item => item.kind === "topic").map(item => [item.id, item]));
   for (const item of model.items) {
     if (item.kind !== "topic") continue;
     const old = topics.get(item.id);
     if (!old || amountKey(old.amount) !== amountKey(item.amount) || noteText(old) !== noteText(item)) return false;
+    if (byName && (old.name !== item.name || old.direction_id !== item.direction_id)) return false;
     topics.delete(item.id);
   }
   return topics.size === 0;
@@ -87,13 +94,16 @@ export function noteParts(note) {
   return parts;
 }
 
-function activeLinks(note, appending=false) {
+function activeNote(note, appending=false) {
   const parts = noteParts(note.replace(/\r\n?/g, "\n"));
   if (appending && parts.some(part => part.unclosed)) {
     throw new Error("Сначала закройте комментарий в примечании символами */, иначе новые ссылки не будут учтены.");
   }
-  const active = parts.map(({text, comment}) => comment ? text.replace(/[^\n]/g, "") : text).join("");
-  return new Set(active.split("\n").map(linkKey));
+  return parts.map(({text, comment}) => comment ? text.replace(/[^\n]/g, "") : text).join("");
+}
+
+function activeLinks(note, appending=false) {
+  return new Set(activeNote(note, appending).split("\n").map(linkKey));
 }
 
 export function linkedDeals(deals, note) {
