@@ -1267,7 +1267,9 @@ def testReadBitrixPageReturnsHtmlPage() -> None:
     assert "viewport-sticky-table-header" in body
     assert 'setupViewportStickyTableHeader(".snapshot-table-wrap", ".snapshot-table")' in body
     assert "translateX(${-wrapper.scrollLeft}px)" in body
-    assert "min-width: 190ch" in body
+    assert "min-width: 210ch" in body
+    assert 'Продукты<br><input data-bitrix-filter="products">' in body
+    assert "formatSnapshotValue(deal.products)" in body
     assert "width: 50ch" in body
     assert "deal-col-fixed" in body
     assert "min-width: 1040px" not in body
@@ -1815,7 +1817,8 @@ def testCaptureBitrixDealSnapshotEndpointStoresDeals(monkeypatch) -> None:
         lambda **kwargs: {
             "auth_mode": "webhook_path",
             "total": 1,
-            "items": [{"id": 501, "title": "Deal #501"}],
+            "items": [{"id": 501, "title": "Deal #501", "ufProduct": 17}],
+            "deal_product_fields": {"ufProduct": {"17": "КОТ ПОДПИСКА"}},
         },
     )
     monkeypatch.setattr(
@@ -1847,10 +1850,11 @@ def testCaptureBitrixDealSnapshotEndpointStoresDeals(monkeypatch) -> None:
     monkeypatch.setattr(
         app_module,
         "createBitrixDealSnapshot",
-        lambda deals, capturedForDate, dictionaries=None: {
+        lambda deals, capturedForDate, dictionaries, productFields: {
             "snapshot_run_id": 10,
             "captured_for_date": capturedForDate,
             "total_deals": len(deals),
+            "products": db_module.bitrixDealProductLabels(deals[0], productFields),
         },
     )
     monkeypatch.setattr(
@@ -1869,6 +1873,7 @@ def testCaptureBitrixDealSnapshotEndpointStoresDeals(monkeypatch) -> None:
     assert response.status_code == 200
     assert response.json()["snapshot_run_id"] == 10
     assert response.json()["total_deals"] == 1
+    assert response.json()["products"] == ["КОТ ПОДПИСКА"]
     assert response.json()["lead_snapshot"]["total_items"] == 1
     assert response.json()["invoice_snapshot"]["total_items"] == 1
 
@@ -2093,6 +2098,7 @@ def testExportBitrixDealSnapshotEndpointReturnsAnsiCsv(monkeypatch) -> None:
                     "deal_id": 501,
                     "title": "Сделка",
                     "stage_name": "Новая",
+                    "products": "КОТ ПОДПИСКА" if filters["products"] == "подписка" else None,
                     "assigned_by_name": "Иванов Иван",
                     "opportunity": 1234.6,
                     "category_name": "Продажи",
@@ -2104,11 +2110,13 @@ def testExportBitrixDealSnapshotEndpointReturnsAnsiCsv(monkeypatch) -> None:
         },
     )
 
-    response = client.get("/api/bitrix/deal-snapshots/export?captured_for_date=2026-05-06")
+    response = client.get("/api/bitrix/deal-snapshots/export?captured_for_date=2026-05-06&products=подписка")
 
     assert response.status_code == 200
     assert response.headers["content-type"] == "text/csv; charset=windows-1251"
     assert "bitrix-deals-2026-05-06.csv" in response.headers["content-disposition"]
+    assert ";Стадия;Продукты;Ответственный;" in response.content.decode("cp1251")
+    assert ";Новая;КОТ ПОДПИСКА;Иванов Иван;" in response.content.decode("cp1251")
     assert "Иванов Иван" in response.content.decode("cp1251")
     assert ";1235;" in response.content.decode("cp1251")
 

@@ -12890,8 +12890,8 @@ BITRIX_PAGE_HTML = """<!doctype html>
     }
 
     .snapshot-table {
-      width: max(100%, 190ch);
-      min-width: 190ch;
+      width: max(100%, 210ch);
+      min-width: 210ch;
       border-collapse: collapse;
       font-size: 0.92rem;
       table-layout: fixed;
@@ -13063,6 +13063,7 @@ BITRIX_PAGE_HTML = """<!doctype html>
               <col class="deal-col-title">
               <col class="deal-col-fixed">
               <col class="deal-col-fixed">
+              <col class="deal-col-fixed">
               <col class="deal-col-amount">
               <col class="deal-col-fixed">
               <col class="deal-col-fixed">
@@ -13074,6 +13075,7 @@ BITRIX_PAGE_HTML = """<!doctype html>
                 <th>ID<br><input data-bitrix-filter="deal_id"></th>
                 <th>Название<br><input data-bitrix-filter="title"></th>
                 <th>Стадия<br><select data-bitrix-filter="stage_name"><option value=""></option></select></th>
+                <th>Продукты<br><input data-bitrix-filter="products"></th>
                 <th>Ответственный<br><select data-bitrix-filter="assigned_by_name"><option value=""></option></select></th>
                 <th class="amount-header">Сумма<br><input data-bitrix-filter="opportunity"></th>
                 <th>Компания<br><input data-bitrix-filter="company_name"></th>
@@ -13373,7 +13375,7 @@ BITRIX_PAGE_HTML = """<!doctype html>
 
     function renderBitrixDealSnapshotRows(deals) {
       if (!Array.isArray(deals) || !deals.length) {
-        bitrixDealSnapshotTableBody.innerHTML = '<tr><td colspan="9">Сделки не найдены.</td></tr>';
+        bitrixDealSnapshotTableBody.innerHTML = '<tr><td colspan="10">Сделки не найдены.</td></tr>';
         return;
       }
       bitrixDealSnapshotTableBody.innerHTML = deals.map((deal) => `
@@ -13381,6 +13383,7 @@ BITRIX_PAGE_HTML = """<!doctype html>
           <td class="mono"><a href="https://sms-it.bitrix24.ru/crm/deal/details/${encodeURIComponent(deal.deal_id ?? "")}/" target="_blank" rel="noreferrer">${formatSnapshotValue(deal.deal_id)}</a></td>
           <td>${formatSnapshotValue(deal.title)}</td>
           <td>${formatSnapshotValue(deal.stage_name || deal.stage_id)}</td>
+          <td>${formatSnapshotValue(deal.products)}</td>
           <td>${formatSnapshotValue(deal.assigned_by_name || deal.assigned_by_id)}</td>
           <td class="mono amount-cell">${formatIntegerAmount(deal.opportunity)}</td>
           <td>${formatSnapshotValue(deal.company_name || deal.company_id)}</td>
@@ -20997,7 +21000,7 @@ def finalizeBitrixCaptureEntity(session: dict[str, object], entity: str) -> dict
         )
         dictionaries["assigned_by_names"] = assignedByNames
         dictionaries["company_names"] = companyNames
-        return createBitrixDealSnapshot(items, capturedForDate, dictionaries)
+        return createBitrixDealSnapshot(items, capturedForDate, dictionaries, session.get("deal_product_fields"))
 
     assignedByIds = collectBitrixIntegerField(items, "assignedById")
     companyIds = collectBitrixIntegerField(items, "companyId")
@@ -21114,6 +21117,7 @@ def _captureBitrixSnapshotPage(payload: BitrixCapturePagePayload) -> dict[str, o
     try:
         if entity == "deal":
             pagePayload = fetchBitrixDealsPage(config.bitrixPortalUrl, config.bitrixCredential, start=payload.start)
+            session["deal_product_fields"] = pagePayload.get("deal_product_fields")
         elif entity == "lead":
             pagePayload = fetchBitrixLeadsPage(config.bitrixPortalUrl, config.bitrixCredential, start=payload.start)
         else:
@@ -21197,6 +21201,7 @@ def captureBitrixDealSnapshot() -> dict[str, object]:
         payload = fetchAllBitrixDeals(
             portalUrl=config.bitrixPortalUrl,
             credential=config.bitrixCredential,
+            includeProducts=True,
         )
         dealItems = payload.get("items") or []
         categoryIds = [
@@ -21272,7 +21277,7 @@ def captureBitrixDealSnapshot() -> dict[str, object]:
         )
         invoiceDictionaries["assigned_by_names"] = crmAssignedByNames
         invoiceDictionaries["company_names"] = crmCompanyNames
-        snapshot = createBitrixDealSnapshot(dealItems, capturedForDate, dictionaries)
+        snapshot = createBitrixDealSnapshot(dealItems, capturedForDate, dictionaries, payload.get("deal_product_fields"))
         leadSnapshot = createBitrixCrmSnapshot("lead", leadItems, capturedForDate, leadDictionaries)
         invoiceSnapshot = createBitrixCrmSnapshot("invoice", invoiceItems, capturedForDate, invoiceDictionaries)
     except requests.HTTPError as error:
@@ -21393,6 +21398,7 @@ def buildBitrixDealSnapshotFilters(
     *,
     deal_id: str | None = None,
     title: str | None = None,
+    products: str | None = None,
     stage_id: str | None = None,
     stage_name: str | None = None,
     assigned_by_id: str | None = None,
@@ -21409,6 +21415,7 @@ def buildBitrixDealSnapshotFilters(
     return {
         "deal_id": deal_id,
         "title": title,
+        "products": products,
         "stage_id": stage_id,
         "stage_name": stage_name,
         "assigned_by_id": assigned_by_id,
@@ -21452,6 +21459,7 @@ def getBitrixDealSnapshotItemsApi(
     page_size: int = Query(1000, ge=1, le=5000),
     deal_id: str | None = Query(None),
     title: str | None = Query(None),
+    products: str | None = Query(None),
     stage_id: str | None = Query(None),
     stage_name: str | None = Query(None),
     assigned_by_id: str | None = Query(None),
@@ -21475,6 +21483,7 @@ def getBitrixDealSnapshotItemsApi(
         filters=buildBitrixDealSnapshotFilters(
             deal_id=deal_id,
             title=title,
+            products=products,
             stage_id=stage_id,
             stage_name=stage_name,
             assigned_by_id=assigned_by_id,
@@ -21506,6 +21515,7 @@ def exportBitrixDealSnapshotItemsApi(
     captured_for_date: str | None = Query(None),
     deal_id: str | None = Query(None),
     title: str | None = Query(None),
+    products: str | None = Query(None),
     stage_id: str | None = Query(None),
     stage_name: str | None = Query(None),
     assigned_by_id: str | None = Query(None),
@@ -21525,6 +21535,7 @@ def exportBitrixDealSnapshotItemsApi(
     filters = buildBitrixDealSnapshotFilters(
         deal_id=deal_id,
         title=title,
+        products=products,
         stage_id=stage_id,
         stage_name=stage_name,
         assigned_by_id=assigned_by_id,
@@ -21558,7 +21569,7 @@ def exportBitrixDealSnapshotItemsApi(
 
     output = io.StringIO()
     writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
-    writer.writerow(["ID", "Название", "Стадия", "Ответственный", "Сумма", "Компания", "Воронка", "Создана", "Обновлена"])
+    writer.writerow(["ID", "Название", "Стадия", "Продукты", "Ответственный", "Сумма", "Компания", "Воронка", "Создана", "Обновлена"])
     for row in rows:
         amount = row.get("opportunity")
         roundedAmount = ""
@@ -21571,6 +21582,7 @@ def exportBitrixDealSnapshotItemsApi(
             row.get("deal_id") or "",
             row.get("title") or "",
             row.get("stage_name") or row.get("stage_id") or "",
+            row.get("products") or "",
             row.get("assigned_by_name") or row.get("assigned_by_id") or "",
             roundedAmount,
             row.get("company_name") or row.get("company_id") or "",

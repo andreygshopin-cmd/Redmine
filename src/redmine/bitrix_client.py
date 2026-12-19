@@ -251,6 +251,25 @@ def buildBitrixFieldValueMap(fieldInfo: object) -> dict[object, str]:
     return valueMap
 
 
+def fetchBitrixDealProductFields(portalUrl: str, credential: str) -> dict[str, dict[object, str]]:
+    fields = fetchBitrixCrmItemFields(portalUrl, credential, BITRIX_DEAL_ENTITY_TYPE_ID)
+    return {
+        key: buildBitrixFieldValueMap(info)
+        for key, info in fields.items()
+        if any(normalizeBitrixFieldLabel(label) == "продукты" for label in extractBitrixFieldLabels(info))
+    }
+
+
+def buildBitrixDealSelectFields(portalUrl: str, credential: str) -> tuple[list[str], dict[str, dict[object, str]]]:
+    try:
+        products = fetchBitrixDealProductFields(portalUrl, credential)
+    except Exception:
+        raise RuntimeError("Не удалось получить поля сделок CRM. Срез не сохранен; повторите загрузку.") from None
+    if not products:
+        raise RuntimeError("В CRM не найдено поле «Продукты» сделки. Срез не сохранен.")
+    return [*BITRIX_DEALS_SELECT_FIELDS, *products], products
+
+
 def resolveBitrixInvoiceExtraFieldsFromMetadata(fields: dict[str, object]) -> dict[str, object]:
     """Keep the established snapshot field selection and enumeration mapping in one place."""
     targetLabelsByKey = {
@@ -360,13 +379,17 @@ def fetchBitrixDeals(
     }
 
 
-def fetchAllBitrixDeals(portalUrl: str, credential: str) -> dict[str, object]:
-    return fetchAllBitrixCrmItems(
+def fetchAllBitrixDeals(portalUrl: str, credential: str, *, includeProducts: bool = False) -> dict[str, object]:
+    selectFields, products = buildBitrixDealSelectFields(portalUrl, credential) if includeProducts else (BITRIX_DEALS_SELECT_FIELDS, {})
+    payload = fetchAllBitrixCrmItems(
         portalUrl,
         credential,
         entityTypeId=BITRIX_DEAL_ENTITY_TYPE_ID,
-        selectFields=BITRIX_DEALS_SELECT_FIELDS,
+        selectFields=selectFields,
     )
+    if includeProducts:
+        payload["deal_product_fields"] = products
+    return payload
 
 
 def buildCrmItemListCommand(entityTypeId, selectFields, start, filters=None):
@@ -528,13 +551,16 @@ def fetchBitrixCrmItemsPage(
 
 
 def fetchBitrixDealsPage(portalUrl: str, credential: str, start: int = 0) -> dict[str, object]:
-    return fetchBitrixCrmItemsPage(
+    selectFields, products = buildBitrixDealSelectFields(portalUrl, credential)
+    payload = fetchBitrixCrmItemsPage(
         portalUrl,
         credential,
         entityTypeId=BITRIX_DEAL_ENTITY_TYPE_ID,
-        selectFields=BITRIX_DEALS_SELECT_FIELDS,
+        selectFields=selectFields,
         start=start,
     )
+    payload["deal_product_fields"] = products
+    return payload
 
 
 def fetchBitrixLeadsPage(portalUrl: str, credential: str, start: int = 0) -> dict[str, object]:

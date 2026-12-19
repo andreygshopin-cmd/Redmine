@@ -121,20 +121,8 @@ def net_amount(value, currency):
 DEAL_FIELDS = ["id", "title", "opportunity", "currencyId", "categoryId", "stageId"]
 
 
-def deal_product_fields(fields):
-    return {key: crm.buildBitrixFieldValueMap(info) for key, info in fields.items()
-            if any(crm.normalizeBitrixFieldLabel(label) == "продукты" for label in crm.extractBitrixFieldLabels(info))}
-
-
 def deal_products(item, fields):
-    products = set()
-    for key, names in fields.items():
-        value = item.get(key)
-        for entry in value if isinstance(value, list) else [value]:
-            label = db._formatBitrixCustomFieldValue(entry, names)
-            if label:
-                products.add(label.strip().casefold())
-    return products
+    return {label.casefold() for label in db.bitrixDealProductLabels(item, fields)}
 
 
 def pipeline_deals(selectors, portal, credential, fetch, select, all_deals):
@@ -257,7 +245,7 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False, c
     deal_select = list(DEAL_FIELDS)
     if needs_deal_products:
         try:
-            product_fields = deal_product_fields(crm.fetchBitrixCrmItemFields(portal, credential, 2))
+            product_fields = crm.fetchBitrixDealProductFields(portal, credential)
         except Exception:
             product_fields = {}
         deal_select.extend(product_fields)

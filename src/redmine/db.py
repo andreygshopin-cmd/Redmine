@@ -573,6 +573,7 @@ def ensureBitrixDealSnapshotTables() -> None:
                         snapshot_run_id BIGINT NOT NULL REFERENCES bitrix_deal_snapshot_runs(id) ON DELETE CASCADE,
                         deal_id BIGINT NOT NULL,
                         title TEXT,
+                        products TEXT,
                         stage_id TEXT,
                         stage_name TEXT,
                         assigned_by_id BIGINT,
@@ -591,6 +592,7 @@ def ensureBitrixDealSnapshotTables() -> None:
                 )
             )
             connection.execute(text("ALTER TABLE bitrix_deal_snapshot_items ADD COLUMN IF NOT EXISTS stage_name TEXT"))
+            connection.execute(text("ALTER TABLE bitrix_deal_snapshot_items ADD COLUMN IF NOT EXISTS products TEXT"))
             connection.execute(text("ALTER TABLE bitrix_deal_snapshot_items ADD COLUMN IF NOT EXISTS category_name TEXT"))
             connection.execute(text("ALTER TABLE bitrix_deal_snapshot_items ADD COLUMN IF NOT EXISTS assigned_by_name TEXT"))
             connection.execute(text("ALTER TABLE bitrix_deal_snapshot_items ADD COLUMN IF NOT EXISTS company_id BIGINT"))
@@ -5454,6 +5456,19 @@ def _formatBitrixCustomFieldValue(value: object, valueMap: Mapping[object, str] 
     return str(value)
 
 
+def bitrixDealProductLabels(
+    item: Mapping[str, object], fields: Mapping[str, Mapping[object, str]],
+) -> list[str]:
+    labels = []
+    for key, names in fields.items():
+        value = item.get(key)
+        for entry in value if isinstance(value, list) else [value]:
+            label = (_formatBitrixCustomFieldValue(entry, names) or "").strip()
+            if label and label not in labels:
+                labels.append(label)
+    return labels
+
+
 def _readBitrixInvoiceExtraField(
     item: Mapping[str, object],
     fieldKey: str,
@@ -5494,6 +5509,7 @@ def createBitrixDealSnapshot(
     deals: Sequence[dict[str, object]],
     capturedForDate: str,
     dictionaries: Mapping[str, dict[object, str]] | None = None,
+    productFields: Mapping[str, Mapping[object, str]] | None = None,
 ) -> dict[str, object]:
     if engine is None:
         raise RuntimeError("DATABASE_URL is not set")
@@ -5517,6 +5533,7 @@ def createBitrixDealSnapshot(
             {
                 "deal_id": dealId,
                 "title": deal.get("title"),
+                "products": ", ".join(bitrixDealProductLabels(deal, productFields or {})) or None,
                 "stage_id": stageId,
                 "stage_name": stageNames.get(f"{categoryId or 0}:{stageId}") or stageNames.get(stageId),
                 "assigned_by_id": assignedById,
@@ -5584,10 +5601,10 @@ def createBitrixDealSnapshot(
         insertStatement = text(
             """
             INSERT INTO bitrix_deal_snapshot_items (
-                snapshot_run_id, deal_id, title, stage_id, stage_name, assigned_by_id, assigned_by_name, opportunity,
+                snapshot_run_id, deal_id, title, products, stage_id, stage_name, assigned_by_id, assigned_by_name, opportunity,
                 currency_id, company_id, company_name, category_id, category_name, created_time, updated_time, raw_payload
             ) VALUES (
-                :snapshot_run_id, :deal_id, :title, :stage_id, :stage_name, :assigned_by_id, :assigned_by_name, :opportunity,
+                :snapshot_run_id, :deal_id, :title, :products, :stage_id, :stage_name, :assigned_by_id, :assigned_by_name, :opportunity,
                 :currency_id, :company_id, :company_name, :category_id, :category_name, :created_time, :updated_time, CAST(:raw_payload AS JSONB)
             )
             """
@@ -5901,6 +5918,7 @@ def getBitrixDealSnapshotItems(
         for fieldName, columnName in {
             "deal_id": "CAST(deal_id AS TEXT)",
             "title": "title",
+            "products": "products",
             "stage_id": "stage_id",
             "stage_name": "COALESCE(stage_name, stage_id)",
             "assigned_by_id": "CAST(assigned_by_id AS TEXT)",
@@ -5930,7 +5948,7 @@ def getBitrixDealSnapshotItems(
         rows = connection.execute(
             text(
                 f"""
-                SELECT id, snapshot_run_id, deal_id, title, stage_id, stage_name, assigned_by_id, assigned_by_name,
+                SELECT id, snapshot_run_id, deal_id, title, products, stage_id, stage_name, assigned_by_id, assigned_by_name,
                        opportunity, currency_id, company_id, company_name, category_id, category_name, created_time, updated_time
                 FROM bitrix_deal_snapshot_items
                 WHERE {whereSql}

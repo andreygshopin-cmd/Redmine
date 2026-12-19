@@ -56,6 +56,23 @@ def test_incomplete_pipeline_line_is_reported_instead_of_ignored(note, crm):
     assert not crm["rest_calls"]
 
 
+@pytest.mark.parametrize("product,expected", [
+    ("КОТ ПОДПИСКА", []), ("КОТ ПОДДЕРЖКА", []), ("КОТ", [10]),
+])
+def test_kot_pipeline_excludes_either_selected_deal_product(crm, monkeypatch, product, expected):
+    note = ("CRM: Воронка = КОТ; Стадия = Согласование договора\n"
+            "- CRM: Продукты =  КОТ ПОДПИСКА\n- CRM: Продукты =  КОТ ПОДДЕРЖКА ")
+    def rest(portal, credential, method, payload):
+        if method == "crm.category.list":
+            return {"result": {"categories": [{"id": 2, "name": "КОТ"}]}}
+        return {"result": [{"STATUS_ID": "C2:BUDGET", "NAME": "Согласование договора"}]}
+    monkeypatch.setattr(check.crm, "callBitrixRestMethod", rest)
+    crm["deals"][0]["product"] = [5, product]
+    row = report([topic(note=note, url="")])["rows"][0]
+    assert not row["problems"]
+    assert row["deal_ids"] == expected
+
+
 def test_pipeline_and_stage_are_an_exact_pair(crm):
     row = report([topic(note="CRM: Воронка = pipeline a; Стадия = next year budget", url="")])["rows"][0]
     assert row["deal_ids"] == [10]
