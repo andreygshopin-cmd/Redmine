@@ -414,14 +414,14 @@ def direction_workbook(direction, year, as_of, rows):
     sheet.title = "Дела и решения"
     sheet.freeze_panes = "C3"
     sheet.sheet_properties.outlinePr.summaryBelow = False
-    sheet.merge_cells("A1:I1")
+    sheet.merge_cells("A1:J1")
     sheet["A1"] = f"{direction['name']} · план на {year} год · на {as_of} · суммы в млн ₽"
     sheet["A1"].data_type = "s"
     sheet["A1"].font = Font(bold=True, size=14, color="24475E")
     sheet.row_dimensions[1].height = 28
-    sheet.append(["Тип", "Название", "План, млн ₽", "CRM, млн ₽", "ID сделки", "Уверенность",
+    sheet.append(["Тип", "Название", "План, млн ₽", "CRM, млн ₽", "ID сделки", "Заказчик", "Уверенность",
                   "Ожидаемая дата", "Примечание", "Уточнение"])
-    for cell, width in zip(sheet[2], [17, 52, 18, 18, 14, 17, 22, 52, 44]):
+    for cell, width in zip(sheet[2], [17, 52, 18, 18, 14, 36, 17, 22, 52, 44]):
         sheet.column_dimensions[cell.column_letter].width = width
         cell.fill = PatternFill("solid", fgColor="375D77")
         cell.font = Font(bold=True, color="FFFFFF")
@@ -439,7 +439,7 @@ def direction_workbook(direction, year, as_of, rows):
                 cell.data_type = "s"
             if cell.column in (3, 4):
                 cell.number_format = '#,##0.00######'
-            cell.alignment = Alignment(vertical="top", wrap_text=cell.column in (2, 8, 9),
+            cell.alignment = Alignment(vertical="top", wrap_text=cell.column in (2, 6, 9, 10),
                                        indent=1 if detail and cell.column == 2 else 0)
             if not detail:
                 cell.fill = PatternFill("solid", fgColor="E4EFF5")
@@ -458,13 +458,14 @@ def direction_workbook(direction, year, as_of, rows):
         else:
             status = "; ".join(row["problems"])
             if not status and not row["deals"] and not row["unlinked_invoice_count"]:
-                status = "Нет сделок"
+                status = "Нет сделок с ненулевой суммой" if row["deal_count"] else "Нет сделок"
         append(["Решение" if decision else "Дело", item["name"], event_amount(item["kind"], item["amount"]),
-                None, None, CONFIDENCE[item["confidence"]], item["expected_date"], item.get("note", ""), status])
+                row["deal_total"] if row else None, None, None, CONFIDENCE[item["confidence"]],
+                item["expected_date"], item.get("note", ""), status])
         if not row:
             continue
         for deal in row["deals"]:
-            append(["Сделка", deal["title"], None, deal["amount"], deal["id"], None, None, None,
+            append(["Сделка", deal["title"], None, deal["amount"], deal["id"], deal.get("customer"), None, None, None,
                     "Сумма сделки без счетов" if deal["uses_deal_amount"] else f'Счетов: {len(deal["invoices"])}'],
                    detail=True, link=deal["url"])
         if row["unlinked_invoice_count"]:

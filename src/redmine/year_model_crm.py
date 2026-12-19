@@ -224,7 +224,8 @@ def deal_breakdown(ids, invoices, titles, portal, amounts, fallback, fallback_er
             "unlinked_invoice_amount": None if unlinked_amount is None else float(unlinked_amount / 1_000_000)}
 
 
-def reconcile(topics, year, portal, credential, *, include_deal_details=False, check_coverage=False):
+def reconcile(topics, year, portal, credential, *, include_deal_details=False, check_coverage=False,
+              include_companies=False):
     sources = {topic["id"]: topic_sources(topic, portal) for topic in topics}
     linked = [topic for topic in topics if has_included_source(sources[topic["id"]])]
     report = {"rows": [], "duplicate_pairs": [], "checked_topics": len(linked), "skipped_topics": len(topics) - len(linked),
@@ -242,7 +243,8 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False, c
                                           selectFields=select, filters=filters, batchPages=True)["items"]
 
     product_fields = {}
-    deal_select = list(DEAL_FIELDS)
+    extra_fields = ["companyId"] if include_companies else []
+    deal_select = [*DEAL_FIELDS, *extra_fields]
     if needs_deal_products:
         try:
             product_fields = crm.fetchBitrixDealProductFields(portal, credential)
@@ -323,7 +325,7 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False, c
         for start in range(0, len(missing_ids), 50):
             chunk = missing_ids[start:start + 50]
             try:
-                found = fetch(2, ["id", "title", *product_fields], {"@id": chunk})
+                found = fetch(2, ["id", "title", *extra_fields, *product_fields], {"@id": chunk})
                 deals.update({int(item["id"]): item for item in found if int(item["id"]) in chunk})
             except Exception:
                 continue
@@ -436,6 +438,9 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False, c
         if include_deal_details:
             row.update(deal_breakdown(ids, row["invoices"], titles, portal, amounts,
                                       fallback_amounts, fallback_errors, selection_incomplete))
+            if include_companies:
+                for detail in row["deals"]:
+                    detail["company_id"] = crm._normalizeBitrixId(deals.get(detail["id"], {}).get("companyId"))
             if any(not titles.get(deal_id) for deal_id in ids):
                 row["problems"].append("Не удалось получить названия некоторых сделок CRM.")
         report["rows"].append(row)
@@ -477,7 +482,22 @@ def check_model(data, portal, credential):
 
 def direction_deals(events, year, portal, credential):
     topics = [item for item in events if item["kind"] == "topic"]
-    report = reconcile(topics, year, portal, credential, include_deal_details=True)
+    report = reconcile(topics, year, portal, credential, include_deal_details=True, include_companies=True)
+    for row in report["rows"]:
+        row["deals"] = [deal for deal in row["deals"] if deal["amount"] not in (None, 0)]
+        # Sum the exported deals in rubles, not the rounded cells or the separate unlinked invoices.
+        total = sum((Decimal(deal["amount_rub"]) for deal in row["deals"]), Decimal(0))
+        row["deal_total"] = total / 1_000_000 if row["deals"] or not row["problems"] else None
+    deals = [deal for row in report["rows"] for deal in row["deals"] if deal["company_id"]]
+    if deals:
+        ids = {deal["company_id"] for deal in deals}
+        names = db.getBitrixCompanyNamesByIds(sorted(ids))
+        missing = ids - names.keys()
+        if missing:
+            names.update(crm.fetchBitrixCompanyNames(portal, credential, sorted(missing)))
+        for deal in deals:
+            company_id = deal["company_id"]
+            deal["customer"] = names.get(company_id) or f"Компания №{company_id}"
     return {row["id"]: row for row in report["rows"]}
 
 

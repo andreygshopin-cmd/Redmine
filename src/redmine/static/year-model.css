@@ -242,6 +242,7 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 .cost-team-title{font-weight:500;margin:0 0 4px}
 .edit-fields .full{grid-column:1/-1}
 .edit-fields textarea{min-height:90px;resize:vertical}
+#topicNote{min-height:calc(90px + 2lh)}
 .note-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;margin-bottom:6px;font-size:14px}
 .crm-deals-link{border:0;background:none;color:var(--blue);text-decoration:underline;padding:0;font:inherit}
 #crmDealsDialog{width:820px}

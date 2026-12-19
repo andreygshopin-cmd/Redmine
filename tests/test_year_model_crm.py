@@ -372,7 +372,18 @@ def test_direction_excel_includes_all_events_and_groups_deals_without_other_dire
     monkeypatch.setattr(model, "loadConfig", lambda: SimpleNamespace(bitrixPortalUrl=PORTAL, bitrixCredential="test"))
     plan = snapshot(client)
     direction = plan["directions"][0]
-    crm["deals"][0]["title"] = "=unsafe"
+    crm["deals"][0].update(title="=unsafe", companyId="7")
+    crm["deals"][1]["companyId"] = 8
+    lookups = []
+    def local_names(ids):
+        lookups.append(ids)
+        return {7: "Компания А"}
+    def company_list(portal, credential, method, payload):
+        assert method == "crm.company.list"
+        assert payload["filter"] == {"@ID": [8]}
+        return {"result": [{"ID": "8", "TITLE": "=Компания Б"}]}
+    monkeypatch.setattr(db, "getBitrixCompanyNamesByIds", local_names)
+    monkeypatch.setattr(check.crm, "callBitrixRestMethod", company_list)
     crm["invoices"][0]["net"] = "1234567.89"
     crm["invoices"].append({"id": 8, "begindate": "2027-01-03", "currencyId": "RUB",
                             "net": "250000", "product": [5]})
@@ -387,8 +398,15 @@ def test_direction_excel_includes_all_events_and_groups_deals_without_other_dire
     sheet = load_workbook(BytesIO(response.content)).active
     assert [row[1] for row in sheet.values if row[0] == "Дело"] == ["Topic 0", "Topic 1", "Topic 2", "Hidden topic"]
     assert [row[1] for row in sheet.values if row[0] == "Решение"] == ["Decision"]
+    assert sheet["F2"].value == "Заказчик"
+    assert lookups == [[7, 8]]
+    assert all("companyId" in call[2] for call in crm["calls"] if call[0] == 2)
+    assert next(row[3] for row in sheet.values if row[1] == "Hidden topic") == 3.73456789
+    assert all(row[3] is None for row in sheet.values if row[1] in ("Decision", "Topic 0"))
     details = [row for row in sheet if row[0].value == "Сделка"]
     assert [(row[4].value, row[3].value) for row in details] == [(10, 1.23456789), (20, 2.5)]
+    assert [row[5].value for row in details] == ["Компания А", "=Компания Б"]
+    assert details[1][5].data_type == "s"
     assert details[0][4].hyperlink.target == topic()["url"]
     assert details[0][1].data_type == "s"
     assert sheet.row_dimensions[details[0][0].row].outlineLevel == 1
@@ -397,6 +415,30 @@ def test_direction_excel_includes_all_events_and_groups_deals_without_other_dire
     assert client.get(url.replace("2027", "2029")).status_code == 404
     user["roles"] = ["User"]
     assert client.get(url).status_code == 403
+
+
+def test_direction_export_filters_empty_deals_but_keeps_negative_and_fallback_amounts(crm, monkeypatch):
+    crm["deals"].extend([{**crm["deals"][0], "id": 40, "companyId": 99},
+                         {**crm["deals"][0], "id": 50, "companyId": 99}])
+    crm["deals"][0]["companyId"] = 99
+    crm["deals"][2]["companyId"] = 7
+    crm["invoices"] = [
+        {**crm["invoices"][0], "net": None},
+        {**crm["invoices"][1], "net": "-999999.99"},
+        {**crm["invoices"][0], "id": 4, "parentId2": 40, "begindate": "2026-07-01"},
+        {**crm["invoices"][0], "id": 5, "parentId2": 50, "net": "0"},
+    ]
+    def local_names(ids):
+        assert ids == [7]
+        return {7: "Клиент"}
+    monkeypatch.setattr(db, "getBitrixCompanyNamesByIds", local_names)
+    note = "\n".join(f"{PORTAL}/crm/deal/details/{i}/" for i in [10, 20, 30, 40, 50])
+    result = check.direction_deals([topic(kind="topic", note=note)], 2027, PORTAL, "test")["t"]
+    assert result["problems"] and "Счет №1" in result["problems"][0]
+    assert [deal["id"] for deal in result["deals"]] == [20, 30]
+    assert result["deals"][1]["customer"] == "Клиент"
+    assert result["deal_total"] == Decimal("4.00000001")
+    assert all("companyId" in call[2] for call in crm["calls"] if call[0] == 2)
 
 
 def test_endpoint_checks_all_topics_but_filters_display_and_sanitizes_crm_errors(environment, monkeypatch):

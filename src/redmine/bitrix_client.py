@@ -1058,31 +1058,22 @@ def fetchBitrixAllUserNames(portalUrl: str, credential: str, neededUserIds: list
 
 def fetchBitrixCompanyNames(portalUrl: str, credential: str, companyIds: list[int]) -> dict[object, str]:
     companyNames: dict[object, str] = {}
-    uniqueCompanyIds: list[int] = []
-    for value in companyIds:
-        try:
-            companyId = int(value or 0)
-        except (TypeError, ValueError):
-            continue
-        if companyId > 0:
-            uniqueCompanyIds.append(companyId)
-
-    uniqueCompanyIds = sorted(set(uniqueCompanyIds))
-    for companyId in uniqueCompanyIds:
+    uniqueCompanyIds = sorted({key for value in companyIds if (key := _normalizeBitrixId(value))})
+    for chunk in _chunkValues(uniqueCompanyIds, BITRIX_PAGE_SIZE):
         try:
             companyPayload = callBitrixRestMethod(
                 portalUrl,
                 credential,
-                "crm.company.get",
-                {"id": companyId},
+                "crm.company.list",
+                {"select": ["ID", "TITLE"], "filter": {"@ID": chunk}},
             )
-        except Exception:
+        except (requests.RequestException, RuntimeError, ValueError):
             continue
-
-        company = companyPayload.get("result") or {}
-        title = str(company.get("TITLE") or company.get("title") or "").strip()
-        if title:
-            companyNames[companyId] = title
+        for item in companyPayload.get("result") or []:
+            company = normalizeBitrixCompany(item)
+            title = str(company["title"]).strip()
+            if company["id"] in chunk and title:
+                companyNames[company["id"]] = title
 
     return companyNames
 
