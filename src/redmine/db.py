@@ -5456,7 +5456,7 @@ def _formatBitrixCustomFieldValue(value: object, valueMap: Mapping[object, str] 
     return str(value)
 
 
-def bitrixDealProductLabels(
+def bitrixProductLabels(
     item: Mapping[str, object], fields: Mapping[str, Mapping[object, str]],
 ) -> list[str]:
     labels = []
@@ -5533,7 +5533,7 @@ def createBitrixDealSnapshot(
             {
                 "deal_id": dealId,
                 "title": deal.get("title"),
-                "products": ", ".join(bitrixDealProductLabels(deal, productFields or {})) or None,
+                "products": ", ".join(bitrixProductLabels(deal, productFields or {})) or None,
                 "stage_id": stageId,
                 "stage_name": stageNames.get(f"{categoryId or 0}:{stageId}") or stageNames.get(stageId),
                 "assigned_by_id": assignedById,

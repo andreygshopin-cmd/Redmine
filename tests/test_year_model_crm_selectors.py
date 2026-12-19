@@ -24,6 +24,9 @@ def report(topics):
     ("", " //CRM: Воронка = Pipeline A; Стадия = Signed", False),
     ("", "//CRM: Продукты = Test product", False),
     ("", "//" + PORTAL + "/crm/deal/details/10/", False),
+    ("", "/* CRM: Продукты = Test product\n" + PORTAL + "/crm/deal/details/10/\n*/", False),
+    ("", "/* CRM: Продукты = Test product", False),
+    ("", "/* текст */" + PORTAL + "/crm/deal/details/10/", True),
     ("", "-CRM: Продукты = Test product", False),
     ("", "-CRM: Воронка = Pipeline A; Стадия = Signed", False),
     ("", "-" + PORTAL + "/crm/deal/details/10/", False),
@@ -49,11 +52,48 @@ def test_crm_name_only_star_is_special(value, pattern, expected):
     assert check.matches_name(value, pattern) is expected
 
 
-def test_product_wildcard_uses_report_name_deduplicates_and_matches_export(crm):
+def test_block_comments_hide_rules_exclusions_and_links_but_keep_line_numbers():
+    note = "\r\n".join([
+        " // /* строка отключена",
+        "/* CRM: Воронка = Нет стадии",
+        PORTAL + "/crm/deal/details/10/",
+        "- CRM: Продукты = *",
+        "*/ CRM: Продукты = АСУРЭО-ТП /* без крупных */",
+        "/* игнорировать */ - CRM: Продукты = Test product /* текст */",
+        PORTAL + "/crm/deal/details/20/ /* активная ссылка */",
+        "CRM: Воронка = Без стадии",
+    ])
+    source = check.topic_sources(topic(url="", note=note), PORTAL)
+    assert source["products"] == {"АСУРЭО-ТП"}
+    assert source["deal_ids"] == {20}
+    assert source["excluded_products"] == {"Test product"}
+    assert len(source["problems"]) == 1 and "№8" in source["problems"][0]
+
+
+def test_exact_and_wildcard_selection_and_exclusion_for_each_product(crm):
+    crm["deals"][0]["product"] = ["Postgres", "Централизация"]
+    crm["invoices"][0].update(product=["Postgres", {"VALUE": "АСУРЭО-ТП"}, "Централизация"])
+    crm["invoices"][1].update(parentId2=10, product=["АСУРЭО-ТП крупные", 5])
+    crm["invoices"].append({**crm["invoices"][0], "id": 5, "product": [9, "асурэо-тп"], "kot": "АСУРЭО-ТП"})
+    exact = "CRM: Продукты = АСУРЭО-ТП"
+    rows = report([topic(id="only", note=exact, url=""),
+                   topic(id="both", note=exact + "*\n" + exact, url=""),
+                   topic(id="large", note="- " + exact),
+                   topic(id="none", note="- " + exact + "*")])["rows"]
+    assert [row["crm_amount"] for row in rows] == [2, 4.5, 2.5, 0]
+    assert [[i["id"] for i in row["invoices"]] for row in rows] == [[1, 5], [1, 2, 5], [2], []]
+    crm["deals"][0]["product"].append("АСУРЭО-ТП крупные")
+    assert report([topic(note="- " + exact)])["rows"][0]["crm_amount"] == 2.5
+    crm["deals"][0]["product"].append("АСУРЭО-ТП")
+    assert report([topic(note="- " + exact)])["rows"][0]["deal_ids"] == []
+
+
+def test_product_wildcard_deduplicates_and_matches_export(crm):
     crm["invoices"][0]["product"] = "АСУРЭО-ТП"
     crm["invoices"][1].update(product="АСУРЭО", energy="асурэо-тп 2027")
     crm["invoices"].append({**crm["invoices"][0], "id": 5, "product": "Другое АСУРЭО-ТП"})
-    note = "CRM: Продукты = АСУРЭО-ТП*\nCRM: Продукты = АСУРЭО-ТП\n//-CRM: Продукты = *"
+    note = ("CRM: Продукты = АСУРЭО-ТП* /* пояснение */\nCRM: Продукты = АСУРЭО-ТП\n"
+            "/*\n-CRM: Продукты = *\nCRM: Продукты = Другое*\n*/")
     item = topic(note=note, url="", kind="topic")
     row = check.reconcile([item], 2027, PORTAL, "test", check_coverage=True)["rows"][0]
     assert [invoice["id"] for invoice in row["invoices"]] == [1, 2]

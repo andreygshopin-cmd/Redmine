@@ -1854,7 +1854,7 @@ def testCaptureBitrixDealSnapshotEndpointStoresDeals(monkeypatch) -> None:
             "snapshot_run_id": 10,
             "captured_for_date": capturedForDate,
             "total_deals": len(deals),
-            "products": db_module.bitrixDealProductLabels(deals[0], productFields),
+            "products": db_module.bitrixProductLabels(deals[0], productFields),
         },
     )
     monkeypatch.setattr(

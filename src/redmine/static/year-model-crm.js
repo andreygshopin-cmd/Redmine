@@ -73,13 +73,36 @@ export function selectionAmount(deals) {
 
 const linkKey = line => line.trim().replace(/\/$/, "");
 
+// Mirrors NOTE_COMMENTS on the server. An unfinished block runs to the end of the note.
+export function noteParts(note) {
+  const comments = /^[^\S\n]*\/\/[^\n]*|\/\*[\s\S]*?(\*\/|(?![\s\S]))/gm;
+  const parts = [];
+  let start = 0;
+  for (const match of note.matchAll(comments)) {
+    if (match.index > start) parts.push({text:note.slice(start, match.index)});
+    parts.push({text:match[0], comment:true, unclosed:match[1] === ""});
+    start = match.index + match[0].length;
+  }
+  if (start < note.length) parts.push({text:note.slice(start)});
+  return parts;
+}
+
+function activeLinks(note, appending=false) {
+  const parts = noteParts(note.replace(/\r\n?/g, "\n"));
+  if (appending && parts.some(part => part.unclosed)) {
+    throw new Error("Сначала закройте комментарий в примечании символами */, иначе новые ссылки не будут учтены.");
+  }
+  const active = parts.map(({text, comment}) => comment ? text.replace(/[^\n]/g, "") : text).join("");
+  return new Set(active.split("\n").map(linkKey));
+}
+
 export function linkedDeals(deals, note) {
-  const lines = new Set(note.split("\n").map(linkKey));
+  const lines = activeLinks(note);
   return deals.filter(deal => lines.has(linkKey(deal.url)));
 }
 
 function appendLinks(note, deals) {
-  const lines = new Set(note.split("\n").map(linkKey));
+  const lines = activeLinks(note, true);
   const links = [];
   for (const {url} of deals) {
     const key = linkKey(url);

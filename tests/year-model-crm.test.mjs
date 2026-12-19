@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, sameCrmInputs, selectionAmount, visibleCrmReport, withDealLinks} from "../src/redmine/static/year-model-crm.js";
+import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, noteParts, sameCrmInputs, selectionAmount, visibleCrmReport, withDealLinks} from "../src/redmine/static/year-model-crm.js";
 
 const link = "https://crm.example.org/crm/deal/details/10/";
 const data = {name:"Поставка", direction_id:"d", amount:"2.00000001", confidence:"high",
@@ -49,6 +49,24 @@ test("group link keeps amount and notes, skips existing links and preserves comm
   assert.throws(()=>withDealLinks(updated,deals), /уже есть/);
   assert.deepEqual(linkedDeals(deals,note),[deals[0]]);
   assert.deepEqual(linkedDeals(deals,updated.note),deals);
+});
+
+test("comment highlighting preserves URLs, text, inline and multi-line comments", () => {
+  const block = "/*\n" + deals[1].url + "\n*/";
+  const note = " // /* отключено\n" + block + "\n" + link + " /* текст *//**/";
+  const parts = noteParts(note);
+  assert.equal(parts.map(part => part.text).join(""), note);
+  assert.deepEqual(parts.filter(part => part.comment).map(part => part.text),
+    [" // /* отключено", block, "/* текст */", "/**/"]);
+  assert.deepEqual(linkedDeals(deals, note), [deals[0]]);
+  assert.equal(withDealLinks({...topic,note}, deals).note, note + "\n" + deals[1].url);
+});
+
+test("unfinished block stays commented and cannot swallow a newly appended link", () => {
+  const note = "/* незакрытый блок\n" + link;
+  assert.deepEqual(linkedDeals(deals, note), []);
+  assert.throws(()=>withDealLinks({...topic,note}, deals), /закройте комментарий/);
+  assert.deepEqual(linkedDeals(deals, note + "\n*/\n" + link), [deals[0]]);
 });
 
 test("oversized groups never truncate notes or save only some links", () => {

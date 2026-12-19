@@ -99,20 +99,20 @@ def test_distinct_invoice_products_of_same_deal_still_show_shared_deal(crm):
     assert [deal["id"] for deal in report["duplicate_pairs"][0]["deals"]] == [10]
 
 
-def test_combined_invoice_product_matches_summary_group_as_a_whole(crm):
+def test_invoice_products_are_not_joined_to_match_a_filter(crm):
     crm["invoices"][0]["product"] = [5, 9]
     rows = check.reconcile([topic(id="simple", note="Продукты: Test product", url=""),
                             topic(id="combined", note="Продукты: Test product, Other product", url="")], 2027, PORTAL, "test")["rows"]
-    assert [row["invoice_amount"] for row in rows] == [2.5, 1]
+    assert [row["invoice_amount"] for row in rows] == [3.5, 0]
 
 
-def test_longer_invoice_product_field_and_tie_priority_match_summary(crm):
+def test_invoice_product_filter_checks_all_fields_regardless_of_length(crm):
     crm["invoices"][0].update(kot="Test product", product=[9], energy="Longest energy product")
     crm["invoices"][1].update(kot="Same length!", product=[5])
     rows = check.reconcile([topic(id="energy", note="Продукты: Longest energy product", url=""),
                             topic(id="kot", note="Продукты: Same length!", url=""),
                             topic(id="simple", note="Продукты: Test product", url="")], 2027, PORTAL, "test")["rows"]
-    assert [row["invoice_amount"] for row in rows] == [1, 2.5, 0]
+    assert [row["invoice_amount"] for row in rows] == [1, 2.5, 3.5]
 
 
 def test_invoice_without_deal_is_included_in_product_total(crm):

@@ -60,11 +60,17 @@ def parse_source_line(line, number, portal, problems, excluded=False):
     return {"products": products, "deal_ids": deal_ids, "pipelines": pipelines}
 
 
+# Keep in sync with noteParts in year-model-crm.js. Only a leading // comments out a line.
+NOTE_COMMENTS = re.compile(r"^[^\S\n]*//[^\n]*|/\*.*?(?:\*/|\Z)", re.M | re.S)
+
+
 def topic_sources(topic, portal):
     source = {key: set() for key in ("products", "deal_ids", "pipelines",
                                      "excluded_products", "excluded_deal_ids", "excluded_pipelines")}
     problems = source["problems"] = []
-    note = topic.get("note") or ""
+    note = (topic.get("note") or "").replace("\r\n", "\n").replace("\r", "\n")
+    # Keep line numbers for diagnostics, even inside a multi-line block.
+    note = NOTE_COMMENTS.sub(lambda match: "\n" * match[0].count("\n"), note)
     for number, line in enumerate(note.splitlines() + [topic.get("url") or ""], 1):
         line = line.strip()
         if line.startswith("//"):
@@ -91,13 +97,7 @@ def invoice_fields(fields, include_products):
              if include_products and key in all_names}
     if include_products and not names:
         raise ReconciliationError("В CRM не найдены поля продукта счета. Сверка не выполнена.")
-    maps = {key: resolved["invoice_extra_field_value_maps"][key] for key in names}
-    return net_field, names, maps
-
-
-def invoice_product(item, names, maps):
-    formatted = {key: db._readBitrixInvoiceExtraField(item, key, names, maps) for key in names}
-    return db.bitrixInvoiceReportProduct(formatted)
+    return net_field, {name: resolved["invoice_extra_field_value_maps"][key] for key, name in names.items()}
 
 
 def crm_amount(value, currency, field, entity):
@@ -132,7 +132,7 @@ def matches_name(value, pattern):
 
 
 def deal_product_matches(item, fields, patterns):
-    labels = db.bitrixDealProductLabels(item, fields)
+    labels = db.bitrixProductLabels(item, fields)
     return bool(fields) and any(matches_name(name, pattern) for name in labels or [""] for pattern in patterns)
 
 
@@ -318,13 +318,13 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False, c
     available_ids = sorted(set().union(*requested_deals.values()) & deals.keys())
     invoices = {}
     invoice_error = None
-    product_field_names, product_maps = {}, {}
+    invoice_product_fields = {}
     all_year_invoices = check_coverage or bool(product_names)
     if all_year_invoices or available_ids:
         try:
             fields = crm.fetchBitrixCrmItemFields(portal, credential, 31)
-            net_field, product_field_names, product_maps = invoice_fields(fields, needs_product_fields)
-            select = ["id", "parentId2", "begindate", "currencyId", net_field, *product_field_names.values()]
+            net_field, invoice_product_fields = invoice_fields(fields, needs_product_fields)
+            select = ["id", "parentId2", "begindate", "currencyId", net_field, *invoice_product_fields]
             if include_deal_details:
                 select.append("title")
             year_filter = {">=begindate": f"{year}-01-01", "<begindate": f"{year + 1}-01-01"}
@@ -348,8 +348,9 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False, c
     by_product, by_deal = {}, {}
     for invoice_id, item in invoices.items():
         if needs_product_fields:
-            product = invoice_product(item, product_field_names, product_maps)
-            by_product.setdefault((product or "").strip().casefold(), set()).add(invoice_id)
+            # Index each Bitrix value, not the combined label used in the invoice report.
+            for product in db.bitrixProductLabels(item, invoice_product_fields) or [""]:
+                by_product.setdefault(product.casefold(), set()).add(invoice_id)
         deal_id = int(item.get("parentId2") or 0)
         if deal_id > 0:
             by_deal.setdefault(deal_id, set()).add(invoice_id)

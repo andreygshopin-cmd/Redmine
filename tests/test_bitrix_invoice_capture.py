@@ -94,7 +94,7 @@ def test_deal_products_captured_as_labels_in_both_paths(capture_session, monkeyp
     monkeypatch.setattr(crm, "fetchBitrixCrmItemsPage", page)
     monkeypatch.setattr(crm, "fetchAllBitrixCrmItems", page)
     full = crm.fetchAllBitrixDeals(PORTAL, "test", includeProducts=True)
-    assert db.bitrixDealProductLabels(full["items"][0], full["deal_product_fields"]) == [
+    assert db.bitrixProductLabels(full["items"][0], full["deal_product_fields"]) == [
         "КОТ ПОДДЕРЖКА", "КОТ ПОДПИСКА"]
     monkeypatch.setattr(app_module, "getBitrixUserNamesByIds", lambda ids: {})
     monkeypatch.setattr(app_module, "getBitrixCompanyNamesByIds", lambda ids: {})

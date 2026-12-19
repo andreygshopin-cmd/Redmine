@@ -1,4 +1,4 @@
-import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, sameCrmInputs, selectionAmount, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=4";
+import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, noteParts, sameCrmInputs, selectionAmount, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=5";
 
 (() => {
   "use strict";
@@ -342,17 +342,34 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, sa
   }
   const checkbox = (name,label,checked=false) => `<label class="checkbox-field full"><input type="checkbox" name="${name}" ${checked ? 'checked' : ''}>${label}</label>`;
   const crmNoteTemplates = [
-    ["CRM: Продукты = АСУРЭО-ТП", "Счета по продукту, как в сводном отчете."],
-    ["CRM: Продукты = АСУРЭО-ТП*", "АСУРЭО-ТП и любые названия с таким началом. Звёздочка заменяет любое число символов, в том числе ноль. Работает и в воронке, стадии и исключениях."],
+    ["CRM: Продукты = АСУРЭО-ТП", "Точное совпадение с одним из продуктов счета, без учета регистра. «АСУРЭО-ТП крупные» не подходит. Счет учитывается один раз."],
+    ["CRM: Продукты = АСУРЭО-ТП*", "Подойдут и «АСУРЭО-ТП», и «АСУРЭО-ТП крупные». Звёздочка заменяет любое число символов, в том числе ноль. Работает и в воронке, стадии и исключениях."],
     ["CRM: Воронка = КОТ; Стадия = В бюджете на след. год", "Сделки с указанными воронкой и стадией."],
     ["https://sms-it.bitrix24.ru/crm/deal/details/ID/", "Отдельная сделка. Замените ID ее номером."],
     ["//CRM: Воронка=КОТ;Стадия=В бюджете на след. год", "Комментарий: вся строка игнорируется, в том числе ссылки."],
-    ["-CRM: Продукты = КОТ ПОДДЕРЖКА", "Если продукт указан в одном из продуктовых полей сделки, исключить её целиком. Иначе исключить только счета с этим продуктом для отчета."],
+    ["/* Комментарий */", "Серый текст между /* и */ не участвует в сверке. Можно отключить часть строки или несколько строк сразу."],
+    ["-CRM: Продукты = КОТ ПОДДЕРЖКА", "Если совпал хотя бы один продукт сделки, исключить её целиком. Иначе исключить только те счета, где совпал хотя бы один продукт."],
     ["-CRM: Воронка = КОТ; Стадия = В бюджете на след. год", "Исключить сделки указанной воронки и стадии."],
     ["-https://sms-it.bitrix24.ru/crm/deal/details/35355/", "Исключить отдельную сделку. Замените номер на нужный."],
   ];
   function crmNoteLegend() {
-    return `<section class="crm-note-help full" aria-label="Форматы примечания CRM"><strong>Привязка темы к CRM</strong><p>Нажмите на формат, чтобы вставить его первой строкой. Затем укажите нужные значения.</p>${crmNoteTemplates.map(([template,description],index)=>`<div><button type="button" class="crm-note-template" data-crm-template="${index}" title="Вставить первой строкой">${esc(template)}</button><small>${esc(description)}</small></div>`).join("")}<p>Обычные строки объединяют источники без повторов. Строки с // не учитываются. Исключения действуют только в этой теме, независимо от порядка строк.</p></section>`;
+    return `<section class="crm-note-help full" aria-label="Форматы примечания CRM"><strong>Привязка темы к CRM</strong><p>Нажмите на формат, чтобы вставить его первой строкой. Затем укажите нужные значения.</p>${crmNoteTemplates.map(([template,description],index)=>`<div><button type="button" class="crm-note-template" data-crm-template="${index}" title="Вставить первой строкой">${esc(template)}</button><small>${esc(description)}</small></div>`).join("")}<p>Проверяем каждое значение в полях «КОТ ПРОДУКТЫ», «Продукты», «Продукты (энергетика)». Результаты объединяем без повторов. Исключения действуют только в этой теме, независимо от порядка строк.</p></section>`;
+  }
+  function highlightNote(note) {
+    const preview = note.previousElementSibling;
+    function syncScroll() {
+      preview.scrollTop = note.scrollTop;
+      preview.scrollLeft = note.scrollLeft;
+    }
+    function render() {
+      preview.innerHTML = noteParts(note.value).map(({text, comment}) =>
+        comment ? `<span class="crm-comment">${esc(text)}</span>` : esc(text)
+      ).join("") + (note.value.endsWith("\n") ? "\u200b" : "");
+      syncScroll();
+    }
+    note.addEventListener("input", render);
+    note.addEventListener("scroll", syncScroll);
+    render();
   }
   function closeCrmDeals() {
     crmDealsController?.abort(); crmDealsController=null;
@@ -648,7 +665,8 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, sa
     }
     fields += checkbox("attention","Обратить внимание",d.attention === true);
     if (kind === "topic") {
-      fields += `<div class="full"><div class="note-heading"><label for="topicNote">Примечание</label><button type="button" class="crm-deals-link" id="showCrmDeals">Показать сделки</button></div><textarea id="topicNote" name="note" maxlength="12001">${esc(d.note)}</textarea></div>`;
+      fields += `<div class="full"><div class="note-heading"><label for="topicNote">Примечание</label><button type="button" class="crm-deals-link" id="showCrmDeals">Показать сделки</button></div>
+        <div class="topic-note-editor"><div class="topic-note-preview" aria-hidden="true"></div><textarea id="topicNote" name="note" maxlength="12001" spellcheck="false">${esc(d.note)}</textarea></div></div>`;
       fields += crmNoteLegend();
     } else fields += field("note",kind === "direction" || kind === "team" ? "Комментарий" : "Примечание",d.note,{textarea:true,full:true});
     if (costPeriod) {
@@ -672,6 +690,7 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, sa
     $("editFields").querySelectorAll("input,select,textarea,[data-crm-template]").forEach(el=>el.disabled=historical);
     $("editor").classList.toggle("event-editor",kind === "topic" || kind === "decision");
     $("editor").showModal();
+    if ($("topicNote")) highlightNote($("topicNote"));
     $("editorBody").scrollTop=0;
   }
   function writeItem(kind, item, data, deleted=false) {
@@ -789,6 +808,7 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, sa
     const value=template+(note.value ? "\n"+note.value : "");
     if (value.length>note.maxLength) {$("editError").textContent=`В примечании допустимо не более ${note.maxLength} символов. Освободите место для новой строки.`;return;}
     note.value=value;note.focus();note.setSelectionRange(template.length,template.length);note.scrollTop=0;
+    note.dispatchEvent(new Event("input", {bubbles:true}));
     $("editError").textContent="";
   });
   $("crmCoverageBody").addEventListener("change",event=>{
