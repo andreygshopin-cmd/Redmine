@@ -461,6 +461,7 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False, c
                 coverage["problems"].extend(errors[item["id"]] for item in deal["invoices"] if item["id"] in errors)
             elif Decimal(deal["amount_rub"]):
                 deal["partial"] = deal["id"] in covered
+                deal["topic_amount"] = format(Decimal(deal["amount_rub"]).scaleb(-6), ".8f").rstrip("0").rstrip(".")
                 coverage["deals"].append(deal)
         coverage["deals"].sort(key=lambda deal: -abs(Decimal(deal["amount_rub"])))
         coverage["total_rub"] = str(sum((Decimal(deal["amount_rub"]) for deal in coverage["deals"]), Decimal(0)))

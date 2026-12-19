@@ -355,6 +355,11 @@
     } else if (deal.amount === 0) {
       title += '<small class="crm-deal-amount-source">Нет счетов за выбранный год</small>';
     }
+    if (coverage && !isHistorical()) {
+      title = `<div class="crm-coverage-deal">${title}
+        <button type="button" class="button" data-create-deal-topic="${esc(deal.id)}"
+          aria-label="Создать дело: ${esc(deal.title)}">Создать дело</button></div>`;
+    }
     return `<tr><td>${deal.id == null ? "—" : crmLink(deal)}</td><td>${title}</td>
       <td class="number">${amount}</td></tr>` + (invoices.length
       ? `<tr id="${rowId}" hidden><td colspan="3" class="crm-invoice-detail">${crmInvoiceTable(invoices)}</td></tr>` : "");
@@ -408,6 +413,17 @@
       if (crmDealsController === active) crmDealsController=null;
     }
   }
+  function createDealTopic(dealId) {
+    if (!model || isHistorical() || busy || crmReport?.year !== model.year) return;
+    const deal = crmReport.coverage?.deals.find(row=>String(row.id) === dealId);
+    if (!deal) return;
+    openEditor("topic", null, "", {
+      name:deal.title, amount:deal.topic_amount, note:deal.url,
+      expected_date:deal.invoices[0].date.slice(0,10), date_precision:"day",
+    });
+    $("editorTitle").textContent = "Создать дело";
+    if (!model.directions.length) $("editError").textContent = "Сначала добавьте направление в модель.";
+  }
   function openEditor(kind, item=null, directionId="", defaults={}, costPeriod=null) {
     if (!model || costPeriod && costFormulas[item?.team_role]) return;
     editing = {kind,item,costPeriod}; $("editError").textContent=""; $("history").hidden=true; $("history").innerHTML="";
@@ -418,6 +434,7 @@
       fields += field("target",d.company ? "Собственная цель компании, млн ₽" : "Целевая выручка, млн ₽", editAmount(d.target), {required:true,full:true,extra:'inputmode="decimal"',note:d.company ? "При консолидации к ней добавляются цели всех направлений." : ""});
     } else {
       const directions = model.directions.filter(dir=>!d.team_role || dir.id === d.direction_id).map(dir=>[dir.id,dir.name]);
+      if (!d.direction_id && !directionId && directions.length !== 1) directions.unshift(["","Выберите направление"]);
       fields += field("direction_id","Направление",d.direction_id || directionId,{required:true,full:true,choices:directions});
       if (kind === "team") {
         if (costFormulas[d.team_role]) fields += `<p class="field-note full">${costFormulas[d.team_role]}</p>`;
@@ -567,6 +584,8 @@
     $("editError").textContent="";
   });
   $("crmCheck").addEventListener("click",event=>{
+    const create = event.target.closest("[data-create-deal-topic]");
+    if (create) { createDealTopic(create.dataset.createDealTopic); return; }
     const button=event.target.closest("[data-crm-topic]");
     if(button){const item=model?.items.find(item=>item.id===button.dataset.crmTopic);if(item)openEditor("topic",item);}
   });

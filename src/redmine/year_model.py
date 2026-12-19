@@ -26,16 +26,21 @@ MONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май"
 YEAR_COST_KEYS = ("previous_year_cost", "next_year_cost")
 
 
-def money(value):
+def money(value, *, places=6):
     try:
         amount = Decimal(str(value).replace(" ", "").replace("\u00a0", "").replace(",", "."))
     except (InvalidOperation, ValueError):
         raise ValueError("Введите корректную сумму в млн ₽") from None
     if not amount.is_finite() or abs(amount) > Decimal("1000000000"):
         raise ValueError("Сумма должна быть конечным числом в пределах ±1 000 000 000 млн ₽")
-    if amount.as_tuple().exponent < -6:
-        raise ValueError("Допустимо не более 6 знаков после запятой")
+    if amount.as_tuple().exponent < -places:
+        raise ValueError(f"Допустимо не более {places} знаков после запятой")
     return amount
+
+
+def event_amount(kind, value):
+    # One kopeck is 0.00000001 in the model's millions of rubles.
+    return money(value, places=8 if kind == "topic" else 6)
 
 
 def team_costs(item):
@@ -163,10 +168,10 @@ def validate_item(kind, year, data, items, old, delete):
         precision = data.get("date_precision", "month")
         if precision not in {"month", "day"}:
             raise ValueError("Неизвестная точность даты")
-        amount = money(data.get("amount", 0))
+        amount = event_amount(kind, data.get("amount", 0))
         if kind == "topic" and amount < 0:
             raise ValueError("Стоимость темы не может быть отрицательной")
-        clean.update(confidence=confidence, amount=str(amount), expected_date=expected.isoformat(), date_precision=precision)
+        clean.update(confidence=confidence, amount=format(amount, "f"), expected_date=expected.isoformat(), date_precision=precision)
         if kind == "decision":
             clean["adjust_revenue"] = boolean_value(
                 data.get("adjust_revenue", (old or {}).get("adjust_revenue", False)), "Включить в выручку")
@@ -255,7 +260,7 @@ def summarize(items, confidence, without_crm=False):
             bucket = {"high": 0, "fact": 0, "medium": 1, "low": 2}.get(event["confidence"])
             if bucket is None:
                 continue
-            amount = money(event["amount"])
+            amount = event_amount(event["kind"], event["amount"])
             if event["kind"] == "decision":
                 totals = revenue if event.get("adjust_revenue", False) else costs
                 totals[bucket] += amount
@@ -558,7 +563,7 @@ def register_year_model(app, require_user, has_roles, render_html):
                 summary.append([direction["name"], label, *values])
             for item in direction["events"]:
                 events.append([direction["name"], "Тема" if item["kind"] == "topic" else "Решение", item["name"],
-                               CONFIDENCE[item["confidence"]], float(money(item["amount"])), item["expected_date"], item.get("note", ""), "Да" if item.get("attention") else "Нет",
+                               CONFIDENCE[item["confidence"]], float(event_amount(item["kind"], item["amount"])), item["expected_date"], item.get("note", ""), "Да" if item.get("attention") else "Нет",
                                ("Да" if item.get("adjust_revenue") else "Нет") if item["kind"] == "decision" else None])
             for item in direction["teams"]:
                 teams.append([direction["name"], item["name"], item["previous_year_cost"], *item["monthly_costs"], item["next_year_cost"],

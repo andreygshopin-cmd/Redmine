@@ -477,6 +477,7 @@ def test_model_coverage_finds_only_unassigned_amounts_even_across_hidden_topics(
     whole, partial = coverage["deals"]
     assert whole["title"] == "Entirely missing" and whole["amount_rub"] == "31234"
     assert partial["amount_rub"] == "1500.13" and len(partial["invoices"]) == 1
+    assert partial["topic_amount"] == "0.00150013"
     assert partial["invoices"][0]["url"] == PORTAL + "/crm/type/31/details/5/"
     assert len([c for c in crm["calls"] if c[0] == 2]) == 1
     assert len([c for c in crm["calls"] if c[0] == 31 and ">=begindate" in c[1]]) == 1

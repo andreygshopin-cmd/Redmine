@@ -6,8 +6,8 @@
   <title>Модель года · СМС</title>
   <link rel="icon" href="https://sms-it.ru/favicon.ico" sizes="any">
   <style></style>
-  <link rel="stylesheet" href="/static/year-model.css?v=23">
-  <script src="/static/year-model.js?v=27" defer></script>
+  <link rel="stylesheet" href="/static/year-model.css?v=24">
+  <script src="/static/year-model.js?v=28" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -65,9 +65,9 @@
       <div class="crm-check-heading"><h2 id="crmCheckTitle">Контроль изменений CRM</h2><button id="refreshCrm" class="button" type="button">Обновить сверку</button></div>
       <div id="crmDuplicates" class="crm-duplicates" hidden></div>
       <p id="crmCheckStatus" role="status" aria-live="polite">Сверка еще не выполнена.</p>
-      <details id="crmCoverage" hidden>
+      <details id="crmCoverage" open hidden>
         <summary id="crmCoverageTitle">Неучтенные сделки</summary>
-        <p>Раскройте сделку, чтобы увидеть счета за выбранный год, не вошедшие ни в одну тему. Учитываются и темы, скрытые фильтрами. Суммы указаны без НДС.</p>
+        <p>Раскройте сделку, чтобы увидеть счета за выбранный год, не вошедшие ни в одну тему. Учитываются и темы, скрытые фильтрами. «Создать дело» заполняет новую тему неучтённой суммой без НДС и ссылкой на всю сделку.</p>
         <p class="check-problem" id="crmCoverageProblems"></p>
         <div class="crm-deals-list" id="crmCoverageBody"></div>
       </details>

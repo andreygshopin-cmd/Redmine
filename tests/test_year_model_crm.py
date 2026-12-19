@@ -1,4 +1,5 @@
 from decimal import Decimal
+from io import BytesIO
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -323,6 +324,33 @@ def test_money_parser_and_missing_field():
 def test_comma_separated_links():
     source = check.topic_sources(topic(note=f'{PORTAL}/crm/deal/details/10/,{PORTAL}/crm/deal/details/20/'), PORTAL)
     assert source["deal_ids"] == {10, 20}
+
+
+@pytest.mark.parametrize("rubles,millions", [("125000.13", "0.12500013"), ("0.01", "0.00000001"), ("10000000", "10")])
+def test_create_topic_from_unassigned_deal_preserves_kopecks_and_link(environment, crm, rubles, millions):
+    from openpyxl import load_workbook
+
+    client, _, _ = environment
+    crm["invoices"][0]["net"] = rubles
+    plan = snapshot(client)
+    deal = next(d for d in check.check_model(plan, PORTAL, "test")["coverage"]["deals"] if d["id"] == 10)
+    assert deal["topic_amount"] == millions
+    data = {"name": deal["title"], "amount": deal["topic_amount"].replace(".", ","), "note": deal["url"],
+            "direction_id": plan["directions"][0]["id"], "confidence": "high", "date_precision": "day",
+            "expected_date": deal["invoices"][0]["date"][:10]}
+    response = client.post("/api/year-model/items", json={"year": 2027, "kind": "topic", "data": data})
+    assert response.status_code == 200
+    updated = snapshot(client)
+    item = next(row for row in updated["items"] if row["id"] == response.json()["id"])
+    assert item["amount"] == millions
+    assert item["note"] == PORTAL + "/crm/deal/details/10/"
+    report = check.check_model(updated, PORTAL, "test")
+    assert [row["id"] for row in report["coverage"]["deals"]] == [20]
+    assert report["rows"][0]["deviation_percent"] == 0
+    book = load_workbook(BytesIO(client.get("/api/year-model/export?year=2027").content))
+    exported = next(row for row in book["Темы и решения"].values if row[2] == deal["title"])
+    assert Decimal(str(exported[4])) == Decimal(millions)
+    assert exported[6] == deal["url"]
 
 
 def test_endpoint_checks_all_topics_but_filters_display_and_sanitizes_crm_errors(environment, monkeypatch):
