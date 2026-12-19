@@ -353,6 +353,52 @@ def test_create_topic_from_unassigned_deal_preserves_kopecks_and_link(environmen
     assert exported[6] == deal["url"]
 
 
+def test_preview_and_check_have_exact_amount_for_copy(crm):
+    crm["invoices"][0]["net"] = "1234567.89"
+    note = topic()["url"]
+    result = check.preview_deals(note, "", 2027, PORTAL, "test")
+    assert result["copy_amount"] == "1.23456789"
+    assert check.reconcile([topic()], 2027, PORTAL, "test")["rows"][0]["copy_amount"] == result["copy_amount"]
+    crm["invoices"][0]["net"] = None
+    assert check.preview_deals(note, "", 2027, PORTAL, "test")["copy_amount"] is None
+
+
+def test_direction_excel_includes_all_events_and_groups_deals_without_other_directions(environment, crm, monkeypatch):
+    from types import SimpleNamespace
+    from openpyxl import load_workbook
+    from src.redmine import year_model as model
+
+    client, user, _ = environment
+    monkeypatch.setattr(model, "loadConfig", lambda: SimpleNamespace(bitrixPortalUrl=PORTAL, bitrixCredential="test"))
+    plan = snapshot(client)
+    direction = plan["directions"][0]
+    crm["deals"][0]["title"] = "=unsafe"
+    crm["invoices"][0]["net"] = "1234567.89"
+    crm["invoices"].append({"id": 8, "begindate": "2027-01-03", "currencyId": "RUB",
+                            "net": "250000", "product": [5]})
+    for kind, name, note in [("topic", "Hidden topic", "CRM: Продукты = Test product"),
+                             ("decision", "Decision", topic()["url"])]:
+        data = {"name": name, "direction_id": direction["id"], "confidence": "none", "amount": "12.5",
+                "expected_date": "2028-02-13", "note": note}
+        assert client.post("/api/year-model/items", json={"year": 2027, "kind": kind, "data": data}).status_code == 200
+    url = f"/api/year-model/directions/{direction['id']}/export?year=2027&confidence=fact&without_crm=true"
+    response = client.get(url)
+    assert response.status_code == 200
+    sheet = load_workbook(BytesIO(response.content)).active
+    assert [row[1] for row in sheet.values if row[0] == "Дело"] == ["Topic 0", "Topic 1", "Topic 2", "Hidden topic"]
+    assert [row[1] for row in sheet.values if row[0] == "Решение"] == ["Decision"]
+    details = [row for row in sheet if row[0].value == "Сделка"]
+    assert [(row[4].value, row[3].value) for row in details] == [(10, 1.23456789), (20, 2.5)]
+    assert details[0][4].hyperlink.target == topic()["url"]
+    assert details[0][1].data_type == "s"
+    assert sheet.row_dimensions[details[0][0].row].outlineLevel == 1
+    assert [row[3] for row in sheet.values if row[0] == "Счета"] == [0.25]
+    assert len([call for call in crm["calls"] if call[0] == 31]) == 1
+    assert client.get(url.replace("2027", "2029")).status_code == 404
+    user["roles"] = ["User"]
+    assert client.get(url).status_code == 403
+
+
 def test_endpoint_checks_all_topics_but_filters_display_and_sanitizes_crm_errors(environment, monkeypatch):
     client, user, _ = environment
     seen = []

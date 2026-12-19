@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {sameCrmInputs, visibleCrmReport, withDealLink} from "../src/redmine/static/year-model-crm.js";
+import {checkedDeals, copyAmount, sameCrmInputs, visibleCrmReport, withDealLink} from "../src/redmine/static/year-model-crm.js";
 
 const link = "https://crm.example.org/crm/deal/details/10/";
 const data = {name:"Поставка", direction_id:"d", amount:"2.00000001", confidence:"high",
@@ -8,6 +8,28 @@ const data = {name:"Поставка", direction_id:"d", amount:"2.00000001", co
 const topic = {...data, id:"t", revision:5, kind:"topic"};
 const second = {...topic, id:"u", name:"Поддержка", amount:"2.0"};
 const plan = {year:2027, as_of:"2026-12-19", items:[topic,second]};
+
+test("copy exact amounts including zero, without overwriting on incomplete or empty selections", () => {
+  const row = {problems:[], deals:[{}], copy_amount:"1.23456789"};
+  assert.equal(copyAmount(row),"1,23456789");
+  assert.equal(copyAmount({...row,copy_amount:"0"}),"0");
+  assert.equal(copyAmount({...row,deals:[],unlinked_invoice_count:1}),"1,23456789");
+  assert.throws(()=>copyAmount({...row,deals:[]}),/нет сделок/);
+  assert.throws(()=>copyAmount({...row,problems:["Недоступно"]}),/Недоступно/);
+  assert.throws(()=>copyAmount({...row,copy_amount:null}));
+});
+
+test("a deferred CRM report cannot supply amounts for a changed saved note or draft", () => {
+  const row = {id:topic.id, revision:topic.revision, problems:[], deals:[{}]};
+  const report = {year:plan.year,rows:[row]};
+  const payload = {year:plan.year,note:topic.note};
+  const edited = {...topic,name:"Другое название",revision:6};
+  assert.equal(checkedDeals(report,plan,edited,payload),row);
+  const changed = {...payload,note:topic.note+"\n"+link};
+  assert.equal(checkedDeals(report,plan,edited,changed),undefined);
+  assert.equal(checkedDeals(report,plan,{...edited,note:changed.note},changed),undefined);
+  assert.equal(checkedDeals(report,plan,edited,{...payload,year:2028}),undefined);
+});
 
 test("append one active CRM link without changing the amount, existing rules or other fields", () => {
   const note = [data.note, "//" + link, "- " + link, "Комментарий"].join("\n");

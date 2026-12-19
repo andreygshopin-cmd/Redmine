@@ -32,6 +32,8 @@ main{padding:22px 24px 36px}
 .crm-check{background:#fff;border:1px solid var(--line);border-radius:8px;padding:16px 18px;margin:18px 0}
 .crm-check-heading{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
 .crm-check h2{font-size:18px;color:#17436a;margin:0}
+#crmSync{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 16px;color:#b32a20}
+#crmSync .button{color:var(--blue)}
 #crmCheckStatus{font-size:14px;color:var(--muted);margin:10px 0 0}
 #crmCoverage{margin-top:12px;border-top:1px solid var(--line);padding-top:12px}
 #crmCoverage summary{cursor:pointer;font-size:15px;color:var(--blue);font-weight:600}
@@ -220,6 +222,11 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 .edit-fields .checkbox-field input{width:17px;height:17px;min-height:0;padding:0;margin:0;accent-color:var(--blue)}
 .field-note{font-size:14px;color:var(--muted);margin:0}
 .decision-amount{display:flex;flex-direction:column;gap:10px;min-width:0}
+.topic-amount{display:flex;gap:8px;align-items:flex-end;min-width:0}
+.topic-amount label{flex:1;min-width:0}
+.topic-amount .button{font-size:13px;line-height:1.15;white-space:normal;flex:0 0 116px;padding:4px 8px;min-height:40px;color:var(--blue)}
+#copyStatus{font-size:13px;margin:0;grid-column:1/-1}
+#copyStatus:empty{display:none}
 .decision-explanation{font-size:13px;line-height:1.45}
 .cost-team-title{font-weight:500;margin:0 0 4px}
 .edit-fields .full{grid-column:1/-1}
@@ -317,7 +324,9 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 .lane-toggle{flex:none;width:25px;height:25px;display:inline-flex;align-items:center;justify-content:center;border:1px solid #cbdce5;border-radius:4px;background:#f4f8fa;font-size:18px;line-height:1;padding:0}
 .lane-toggle:hover{background:#dfeef5}
 .direction-heading .direction-name{min-width:0;overflow-wrap:anywhere}
-.direction-label{padding:12px 10px 8px}
+.direction-label{padding:12px 10px 8px;display:flex;flex-direction:column;overflow:auto}
+.direction-label .direction-export{margin-top:auto;align-self:flex-start;padding:5px 9px;color:var(--blue);font-size:13px}
+.is-collapsed .direction-export{display:none}
 .direction-meta{margin-left:32px}
 .lane-actions{margin-left:32px}
 .is-collapsed .direction-label{min-height:0;height:44px;padding:8px 10px;flex:initial}

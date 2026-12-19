@@ -398,6 +398,80 @@ class CrmDealPreviewPayload(BaseModel):
     url: str = Field(default="", max_length=2000)
 
 
+def excel_response(book, filename):
+    stream = BytesIO()
+    book.save(stream)
+    return Response(stream.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}.xlsx"', "Cache-Control": "no-store"})
+
+
+def direction_workbook(direction, year, as_of, rows):
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Дела и решения"
+    sheet.freeze_panes = "C3"
+    sheet.sheet_properties.outlinePr.summaryBelow = False
+    sheet.merge_cells("A1:I1")
+    sheet["A1"] = f"{direction['name']} · план на {year} год · на {as_of} · суммы в млн ₽"
+    sheet["A1"].data_type = "s"
+    sheet["A1"].font = Font(bold=True, size=14, color="24475E")
+    sheet.row_dimensions[1].height = 28
+    sheet.append(["Тип", "Название", "План, млн ₽", "CRM, млн ₽", "ID сделки", "Уверенность",
+                  "Ожидаемая дата", "Примечание", "Уточнение"])
+    for cell, width in zip(sheet[2], [17, 52, 18, 18, 14, 17, 22, 52, 44]):
+        sheet.column_dimensions[cell.column_letter].width = width
+        cell.fill = PatternFill("solid", fgColor="375D77")
+        cell.font = Font(bold=True, color="FFFFFF")
+
+    index = 2
+
+    def append(values, *, detail=False, link=None):
+        nonlocal index
+        index += 1
+        if detail:
+            sheet.row_dimensions[index].outlineLevel = 1
+        for column, value in enumerate(values, 1):
+            cell = sheet.cell(index, column, value)
+            if isinstance(value, str):
+                cell.data_type = "s"
+            if cell.column in (3, 4):
+                cell.number_format = '#,##0.00######'
+            cell.alignment = Alignment(vertical="top", wrap_text=cell.column in (2, 8, 9),
+                                       indent=1 if detail and cell.column == 2 else 0)
+            if not detail:
+                cell.fill = PatternFill("solid", fgColor="E4EFF5")
+                cell.font = Font(bold=True, color="24475E")
+        if link:
+            sheet.cell(index, 5).hyperlink = link
+            sheet.cell(index, 5).style = "Hyperlink"
+
+    for item in direction["events"]:
+        decision = item["kind"] == "decision"
+        row = rows.get(item["id"])
+        if decision:
+            status = "Выручка" if item.get("adjust_revenue") else "Затраты"
+        elif not row:
+            status = "Без привязки к CRM"
+        else:
+            status = "; ".join(row["problems"])
+            if not status and not row["deals"] and not row["unlinked_invoice_count"]:
+                status = "Нет сделок"
+        append(["Решение" if decision else "Дело", item["name"], event_amount(item["kind"], item["amount"]),
+                None, None, CONFIDENCE[item["confidence"]], item["expected_date"], item.get("note", ""), status])
+        if not row:
+            continue
+        for deal in row["deals"]:
+            append(["Сделка", deal["title"], None, deal["amount"], deal["id"], None, None, None,
+                    "Сумма сделки без счетов" if deal["uses_deal_amount"] else f'Счетов: {len(deal["invoices"])}'],
+                   detail=True, link=deal["url"])
+        if row["unlinked_invoice_count"]:
+            append(["Счета", "Счета без сделки", None, row["unlinked_invoice_amount"]], detail=True)
+    return book
+
+
 def register_year_model(app, require_user, has_roles, render_html):
     def access(request: Request, response: Response):
         response.headers["Cache-Control"] = "private, no-store"
@@ -535,6 +609,16 @@ def register_year_model(app, require_user, has_roles, render_html):
     def delete(entity_id: str, payload: WritePayload, user=Depends(access)):
         return write(payload, user, entity_id, True)
 
+    @app.get("/api/year-model/directions/{direction_id}/export", dependencies=[Depends(access)])
+    def export_direction(direction_id: str, year: int = Query(ge=2000, le=2100), as_of: date | None = None):
+        plan = query_model(year, as_of, ",".join(CONFIDENCE))
+        direction = next((item for item in plan["directions"] if item["id"] == direction_id), None)
+        if not direction:
+            raise HTTPException(404, "Направление не найдено в выбранном срезе")
+        rows = run_crm_check(year_model_crm.direction_deals, direction["events"], year)
+        book = direction_workbook(direction, year, plan["as_of"], rows)
+        return excel_response(book, f"direction-{year}")
+
     @app.get("/api/year-model/export", dependencies=[Depends(access)])
     def export(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None, without_crm: bool = False):
         from openpyxl import Workbook
@@ -587,7 +671,4 @@ def register_year_model(app, require_user, has_roles, render_html):
                 cell.fill = PatternFill("solid", fgColor="375D77")
             for column in sheet.columns:
                 sheet.column_dimensions[column[0].column_letter].width = min(58, max(18, max(len(str(c.value or "")) for c in column) + 2))
-        stream = BytesIO()
-        book.save(stream)
-        return Response(stream.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        headers={"Content-Disposition": f'attachment; filename="year-model-{payload["year"]}.xlsx"', "Cache-Control": "no-store"})
+        return excel_response(book, f"year-model-{payload['year']}")

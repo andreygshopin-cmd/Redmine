@@ -6,6 +6,23 @@ function amountKey(value) {
 
 const noteText = topic => (topic.note || "").replace(/\r\n?/g, "\n");
 
+export function checkedDeals(report, source, item, {year, note}) {
+  if (!item || report?.year !== year || noteText(item) !== note) return;
+  const row = report.rows.find(entry => entry.id === item.id);
+  if (!row?.deals || row.problems.length) return;
+  if (row.revision === item.revision) return row;
+  // The pending edits may have changed a note while the previous report is still displayed.
+  const old = source?.items.find(entry => entry.id === item.id && entry.revision === row.revision);
+  if (old && noteText(old) === note) return row;
+}
+
+export function copyAmount(result) {
+  if (result.problems.length) throw new Error(result.problems.join("; "));
+  if (!result.deals.length && !result.unlinked_invoice_count) throw new Error("По текущему примечанию нет сделок или счетов.");
+  if (result.copy_amount == null || Number(result.copy_amount) < 0) throw new Error("Не удалось получить неотрицательную сумму CRM.");
+  return result.copy_amount.replace(".", ",");
+}
+
 export function sameCrmInputs(source, model) {
   if (!source || source.year !== model.year || source.as_of !== model.as_of) return false;
   const topics = new Map(source.items.filter(item => item.kind === "topic").map(item => [item.id, item]));

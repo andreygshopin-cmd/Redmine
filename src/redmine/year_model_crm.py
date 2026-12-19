@@ -202,6 +202,10 @@ def duplicate_topic_pairs(topics, topic_deals, portal):
             for pair, deal_ids in sorted(pairs.items())]
 
 
+def topic_amount(millions):
+    return format(millions, ".8f").rstrip("0").rstrip(".")
+
+
 def deal_breakdown(ids, invoices, titles, portal, amounts, fallback, fallback_errors, incomplete=False):
     grouped, totals, invalid = {}, {}, set()
     for invoice in sorted(invoices, key=lambda item: (item["date"], item["id"])):
@@ -432,6 +436,7 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False, c
                                "revision": topic.get("revision"),
                                "topic_amount": float(expected), "invoice_amount": None if problems else float(invoice_total),
                                "crm_amount": None if problems else float(actual),
+                               "copy_amount": None if problems else topic_amount(actual),
                                "fallback_deal_amount": float(deal_total),
                                "fallback_deals": [fallback_details[deal_id] for deal_id in sorted(ids) if deal_id in fallback_details],
                                "deviation_percent": None if problems or percent is None else float(percent),
@@ -461,7 +466,7 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False, c
                 coverage["problems"].extend(errors[item["id"]] for item in deal["invoices"] if item["id"] in errors)
             elif Decimal(deal["amount_rub"]):
                 deal["partial"] = deal["id"] in covered
-                deal["topic_amount"] = format(Decimal(deal["amount_rub"]).scaleb(-6), ".8f").rstrip("0").rstrip(".")
+                deal["topic_amount"] = topic_amount(Decimal(deal["amount_rub"]).scaleb(-6))
                 coverage["deals"].append(deal)
         coverage["deals"].sort(key=lambda deal: -abs(Decimal(deal["amount_rub"])))
         coverage["total_rub"] = str(sum((Decimal(deal["amount_rub"]) for deal in coverage["deals"]), Decimal(0)))
@@ -482,11 +487,18 @@ def check_model(data, portal, credential):
     return report
 
 
+def direction_deals(events, year, portal, credential):
+    topics = [item for item in events if item["kind"] == "topic"]
+    report = reconcile(topics, year, portal, credential, include_deal_details=True)
+    return {row["id"]: row for row in report["rows"]}
+
+
 def preview_deals(note, url, year, portal, credential):
     topic = {"id": "preview", "name": "", "direction_id": "", "amount": "0", "note": note, "url": url}
     report = reconcile([topic], year, portal, credential, include_deal_details=True)
     row = report["rows"][0] if report["rows"] else {}
     return {"year": year, "deals": row.get("deals", []), "problems": row.get("problems", []),
+            **({"copy_amount": row["copy_amount"]} if row else {}),
             "crm_amount": row.get("crm_amount", 0), "unlinked_invoice_count": row.get("unlinked_invoice_count", 0),
             "unlinked_invoices": row.get("unlinked_invoices", []),
             "unlinked_invoice_amount": row.get("unlinked_invoice_amount", 0)}
