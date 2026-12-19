@@ -223,6 +223,8 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False):
             fields = crm.fetchBitrixCrmItemFields(portal, credential, 31)
             net_field, product_field_names, product_maps = invoice_fields(fields, needs_product_fields)
             select = ["id", "parentId2", "begindate", "currencyId", net_field, *product_field_names.values()]
+            if include_deal_details:
+                select.append("title")
             year_filter = {">=begindate": f"{year}-01-01", "<begindate": f"{year + 1}-01-01"}
             # Product topics select invoices directly. Never expand them to every invoice of their deals.
             filters = [year_filter] if product_names else [
@@ -317,6 +319,9 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False):
             continue
         detail = {"id": invoice_id, "deal_id": int(item.get("parentId2") or 0) or None, "date": item.get("begindate"),
                   "amount_without_vat_rub": None}
+        if include_deal_details:
+            detail["title"] = item.get("title") or f"Счет №{invoice_id}"
+            detail["url"] = f"{portal.rstrip('/')}/crm/type/31/details/{invoice_id}/"
         try:
             amount = net_amount(item.get(net_field), item.get("currencyId"))
             amounts[invoice_id] = amount
@@ -350,24 +355,25 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False):
                                "invoices": [invoice_details[invoice_id] for invoice_id in sorted(selected)]}
         if include_deal_details:
             totals_by_deal = {}
+            invoices_by_deal = {}
             invalid_deals = set()
-            unlinked_count = 0
-            for invoice_id in selected:
-                deal_id = invoice_details[invoice_id]["deal_id"]
+            for invoice in sorted(row["invoices"], key=lambda item: item["date"]):
+                invoice_id, deal_id = invoice["id"], invoice["deal_id"]
+                invoices_by_deal.setdefault(deal_id, []).append(invoice)
                 totals_by_deal[deal_id] = totals_by_deal.get(deal_id, Decimal(0)) + amounts.get(invoice_id, Decimal(0))
                 if invoice_id in errors:
                     invalid_deals.add(deal_id)
-                if deal_id is None:
-                    unlinked_count += 1
             row["deals"] = [
                 {"id": deal_id, "title": titles.get(deal_id) or f"Сделка №{deal_id}",
                  "url": f"{portal.rstrip('/')}/crm/deal/details/{deal_id}/",
+                 "invoices": invoices_by_deal.get(deal_id, []),
                  "amount": None if selection_incomplete or deal_id in invalid_deals or deal_id in fallback_errors
                  else float((totals_by_deal.get(deal_id, Decimal(0)) + fallback_amounts.get(deal_id, Decimal(0))) / Decimal(1000000)),
                  "uses_deal_amount": deal_id in fallback_amounts}
                 for deal_id in sorted(ids)
             ]
-            row["unlinked_invoice_count"] = unlinked_count
+            row["unlinked_invoices"] = invoices_by_deal.get(None, [])
+            row["unlinked_invoice_count"] = len(row["unlinked_invoices"])
             row["unlinked_invoice_amount"] = (
                 None if selection_incomplete or None in invalid_deals
                 else float(totals_by_deal.get(None, Decimal(0)) / Decimal(1000000)))
@@ -383,4 +389,5 @@ def preview_deals(note, url, year, portal, credential):
     row = report["rows"][0] if report["rows"] else {}
     return {"year": year, "deals": row.get("deals", []), "problems": row.get("problems", []),
             "crm_amount": row.get("crm_amount", 0), "unlinked_invoice_count": row.get("unlinked_invoice_count", 0),
+            "unlinked_invoices": row.get("unlinked_invoices", []),
             "unlinked_invoice_amount": row.get("unlinked_invoice_amount", 0)}

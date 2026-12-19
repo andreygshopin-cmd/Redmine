@@ -210,12 +210,22 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 #crmDealsBody{overflow:auto;min-height:0;padding:0 22px 18px;overscroll-behavior:contain}
 #crmDealsBody table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:14px}
 #crmDealsBody th,#crmDealsBody td{padding:9px 10px;text-align:left;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
-#crmDealsBody th{position:sticky;top:0;background:#edf3f7}
+#crmDealsBody>table>thead th{position:sticky;top:0;background:#edf3f7;z-index:1}
 #crmDealsBody th:first-child{width:9ch}
 #crmDealsBody th:last-child{width:16ch}
 #crmDealsBody .number{text-align:right;font-variant-numeric:tabular-nums}
 #crmDealsBody tfoot td{position:sticky;bottom:0;background:#edf3f7;font-weight:600}
 .crm-deal-amount-source{display:block;color:var(--muted);font-size:12px}
+.crm-invoice-toggle{display:flex;align-items:baseline;gap:8px;width:100%;padding:0;text-align:left;background:none;border:0;color:var(--blue)}
+.crm-invoice-toggle::before{content:"";flex:none;border:5px solid transparent;border-left:7px solid currentColor;border-right:0}
+.crm-invoice-toggle[aria-expanded=true]::before{transform:rotate(90deg)}
+.crm-invoice-toggle:hover span,.crm-invoice-toggle[aria-expanded=true] span{color:var(--text);font-weight:500}
+#crmDealsBody .crm-invoice-detail{padding:0 0 0 22px;background:#f6fafc;border-left:3px solid #b6cedb}
+#crmDealsBody .crm-invoices{font-size:13px}
+#crmDealsBody .crm-invoices th{color:var(--blue);font-weight:500;background:#e8f1f5}
+#crmDealsBody .crm-invoices th:first-child{width:12ch}
+#crmDealsBody .crm-invoices th:last-child{width:21ch}
+#crmDealsBody .crm-invoices tr:last-child td{border-bottom:0}
 #crmDealsBody .error{color:#a72f26}
 .crm-note-help{border:1px solid var(--line);border-radius:6px;background:#f5f8fa;padding:12px;font-size:13px;line-height:1.45}
 .crm-note-help p{margin:4px 0 8px;color:var(--muted)}
@@ -254,6 +264,12 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 
 }
 @media(max-width:600px){.page-heading span{display:none}
+#crmDealsBody{padding-inline:8px}
+#crmDealsBody td,#crmDealsBody th{padding:7px 4px}
+#crmDealsBody th:first-child,#crmDealsBody .crm-invoices th:first-child{width:7ch}
+#crmDealsBody th:last-child{width:10ch}
+#crmDealsBody .crm-invoices th:last-child{width:14ch}
+#crmDealsBody .crm-invoice-detail{padding-left:4px}
 .topbar{gap:12px}
 .brand img{max-width:105px}
 .home{font-size:12px;padding:7px}

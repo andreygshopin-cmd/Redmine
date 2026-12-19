@@ -323,6 +323,36 @@
     crmDealsController?.abort(); crmDealsController=null;
     $("crmDealsDialog").close();
   }
+  const crmAmount = value => value == null ? "—" : fmt(value);
+  const invoiceRub = new Intl.NumberFormat("ru-RU", {minimumFractionDigits:2, maximumFractionDigits:2});
+  const crmLink = item => `<a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(item.id)}</a>`;
+  function crmInvoiceTable(invoices) {
+    const rows = invoices.map(invoice => {
+      const date = String(invoice.date || "").slice(0,10).split("-").reverse().join(".");
+      const amount = invoice.amount_without_vat_rub;
+      return `<tr><td>${crmLink(invoice)}</td><td>${esc(invoice.title)}
+        <small class="crm-deal-amount-source">Выставлен: ${esc(date)}</small></td>
+        <td class="number">${amount == null ? "—" : invoiceRub.format(amount)}</td></tr>`;
+    }).join("");
+    return `<table class="crm-invoices"><thead><tr><th>ID счета</th><th>Название счета</th>
+      <th class="number">Без НДС, ₽</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+  function crmDealRows(deal) {
+    const invoices = deal.invoices || [];
+    const rowId = `crm-invoices-${deal.id ?? "unlinked"}`;
+    let title = esc(deal.title);
+    if (invoices.length) {
+      title = `<button type="button" class="crm-invoice-toggle" aria-expanded="false" aria-controls="${rowId}">
+        <span>${title}<small class="crm-deal-amount-source">Счетов: ${invoices.length}</small></span></button>`;
+    } else if (deal.uses_deal_amount) {
+      title += '<small class="crm-deal-amount-source">Сумма сделки (нет счетов)</small>';
+    } else if (deal.amount === 0) {
+      title += '<small class="crm-deal-amount-source">Нет счетов за выбранный год</small>';
+    }
+    return `<tr><td>${deal.id == null ? "—" : crmLink(deal)}</td><td>${title}</td>
+      <td class="number">${crmAmount(deal.amount)}</td></tr>` + (invoices.length
+      ? `<tr id="${rowId}" hidden><td colspan="3" class="crm-invoice-detail">${crmInvoiceTable(invoices)}</td></tr>` : "");
+  }
   async function showCrmDeals() {
     if (!model || editing?.kind !== "topic" || crmDealsController) return;
     const fields = $("editForm").elements;
@@ -339,10 +369,11 @@
       if (crmDealsController !== active) return;
       const deals = result.deals || [], problems = result.problems || [];
       $("crmDealsStatus").textContent = `Год: ${result.year}. Сделок: ${deals.length}. ${problems.length ? "Проверьте предупреждения; данные могут быть неполными." : ""}`;
-      const amount = value => value == null ? "—" : fmt(value);
-      const dealRows = deals.map(deal=>`<tr><td><a href="${esc(deal.url)}" target="_blank" rel="noopener noreferrer">${esc(deal.id)}</a></td><td>${esc(deal.title)}${deal.uses_deal_amount ? '<small class="crm-deal-amount-source">Сумма сделки (нет счетов)</small>' : ""}</td><td class="number">${amount(deal.amount)}</td></tr>`).join("");
-      const unlinked = result.unlinked_invoice_count ? `<tr><td>—</td><td>Счета без сделки (${result.unlinked_invoice_count})</td><td class="number">${amount(result.unlinked_invoice_amount)}</td></tr>` : "";
-      $("crmDealsBody").innerHTML = `${problems.length ? `<p class="error" role="alert">${problems.map(esc).join("; ")}</p>` : ""}${deals.length || unlinked ? `<table><thead><tr><th>ID</th><th>Название сделки</th><th class="number">Сумма, млн ₽</th></tr></thead><tbody>${dealRows}${unlinked}</tbody><tfoot><tr><td colspan="2">Итого CRM</td><td class="number">${amount(result.crm_amount)}</td></tr></tfoot></table>` : problems.length ? "" : "<p>По текущим условиям сделки не найдены.</p>"}`;
+      const dealRows = deals.map(crmDealRows).join("");
+      const unlinked = result.unlinked_invoice_count ? crmDealRows({
+        title:"Счета без сделки", amount:result.unlinked_invoice_amount, invoices:result.unlinked_invoices,
+      }) : "";
+      $("crmDealsBody").innerHTML = `${problems.length ? `<p class="error" role="alert">${problems.map(esc).join("; ")}</p>` : ""}${deals.length || unlinked ? `<table><thead><tr><th>ID</th><th>Название сделки</th><th class="number">Сумма, млн ₽</th></tr></thead><tbody>${dealRows}${unlinked}</tbody><tfoot><tr><td colspan="2">Итого CRM</td><td class="number">${crmAmount(result.crm_amount)}</td></tr></tfoot></table>` : problems.length ? "" : "<p>По текущим условиям сделки не найдены.</p>"}`;
     } catch (error) {
       if (error.name !== "AbortError" && crmDealsController === active) $("crmDealsStatus").textContent = `Не удалось получить сделки. ${error.message}`;
     } finally {
@@ -526,6 +557,13 @@
   $("addDirection").addEventListener("click",()=>openEditor("direction"));
   $("editForm").addEventListener("submit",event=>{event.preventDefault();save();});
   ["closeCrmDeals","cancelCrmDeals"].forEach(id=>$(id).addEventListener("click",closeCrmDeals));
+  $("crmDealsBody").addEventListener("click",event=>{
+    const toggle = event.target.closest(".crm-invoice-toggle");
+    if (!toggle) return;
+    const detail = $(toggle.getAttribute("aria-controls"));
+    detail.hidden = !detail.hidden;
+    toggle.setAttribute("aria-expanded", String(!detail.hidden));
+  });
   $("crmDealsDialog").addEventListener("cancel",event=>{event.preventDefault();closeCrmDeals();});
   $("editFields").addEventListener("input",event=>{
     const input=event.target;

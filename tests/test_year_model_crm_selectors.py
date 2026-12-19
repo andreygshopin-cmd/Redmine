@@ -335,7 +335,34 @@ def test_preview_matches_reconciliation_and_fetches_product_deal_titles(crm):
     assert (2, {"@id": [20]}, ["id", "title"]) in crm["calls"]
     assert [deal["amount"] for deal in result["deals"]] == [2.5, 5]
     assert [deal["uses_deal_amount"] for deal in result["deals"]] == [False, True]
+    assert [[item["id"] for item in deal["invoices"]] for deal in result["deals"]] == [[2], []]
     assert result["crm_amount"] == expected["crm_amount"] == 7.5
+
+
+def test_preview_breakdown_only_includes_counted_invoices_in_date_order(crm):
+    crm["invoices"][0].update(title="March", begindate="2027-03-20T00:00:00+04:00")
+    crm["invoices"].extend([
+        {**crm["invoices"][0], "id": 5, "title": "February", "begindate": "2027-02-01", "net": "3210,75|RUB"},
+        {**crm["invoices"][0], "id": 6, "title": "Other product", "product": [9]},
+        {**crm["invoices"][0], "id": 7, "title": "Zero", "begindate": "2027-03-21", "net": "0"},
+    ])
+    note = "CRM: Продукты = Test product"
+    result = check.preview_deals(note, "", 2027, PORTAL, "test")
+    first, second = result["deals"]
+    assert [item["id"] for item in first["invoices"]] == [5, 1, 7]
+    assert first["invoices"][0] == {
+        "id": 5, "title": "February", "deal_id": 10, "date": "2027-02-01",
+        "amount_without_vat_rub": "3210.75", "url": PORTAL + "/crm/type/31/details/5/",
+    }
+    assert first["invoices"][2]["amount_without_vat_rub"] == "0"
+    assert first["amount"] == 1.00321075
+    assert [item["id"] for item in second["invoices"]] == [2]
+    assert result["unlinked_invoices"] == []
+    invoice_calls = [fields for entity, _, fields in crm["calls"] if entity == 31]
+    assert len(invoice_calls) == 1 and "title" in invoice_calls[0]
+    expected = report([topic(note=note, url="")])["rows"][0]
+    assert result["crm_amount"] == expected["crm_amount"]
+    assert "url" not in expected["invoices"][0]
 
 
 def test_preview_invalid_invoice_amount_is_not_zero(crm):
@@ -345,6 +372,7 @@ def test_preview_invalid_invoice_amount_is_not_zero(crm):
     assert result["problems"]
     assert result["crm_amount"] is None
     assert [deal["amount"] for deal in result["deals"]] == [None, 2.5]
+    assert result["deals"][0]["invoices"][0]["amount_without_vat_rub"] is None
 
 
 def test_preview_link_only_calculates_selected_year_invoices(crm):
@@ -352,13 +380,15 @@ def test_preview_link_only_calculates_selected_year_invoices(crm):
     assert [deal["id"] for deal in result["deals"]] == [10]
     assert not result["problems"]
     assert result["deals"][0]["amount"] == result["crm_amount"] == 1
+    assert [item["id"] for item in result["deals"][0]["invoices"]] == [1]
     assert any(call[0] == 31 for call in crm["calls"])
 
 
 def test_preview_comments_only_is_empty(crm):
     result = check.preview_deals("//CRM: Продукты = Test product", "", 2027, PORTAL, "test")
     assert result == {"year": 2027, "deals": [], "problems": [],
-                      "crm_amount": 0, "unlinked_invoice_count": 0, "unlinked_invoice_amount": 0}
+                      "crm_amount": 0, "unlinked_invoice_count": 0, "unlinked_invoice_amount": 0,
+                      "unlinked_invoices": []}
     assert not crm["calls"] and not crm["rest_calls"]
 
 
@@ -376,6 +406,8 @@ def test_preview_includes_unlinked_invoices_in_crm_total(crm):
     result = check.preview_deals("CRM: Продукты = Test product", "", 2027, PORTAL, "test")
     assert [deal["amount"] for deal in result["deals"]] == [2.5]
     assert result["unlinked_invoice_count"] == 1
+    assert [item["id"] for item in result["unlinked_invoices"]] == [1]
+    assert [item["id"] for item in result["deals"][0]["invoices"]] == [2]
     assert result["unlinked_invoice_amount"] == 1
     assert result["crm_amount"] == 3.5
 
@@ -384,5 +416,6 @@ def test_preview_deal_with_only_other_year_invoices_has_zero_contribution(crm):
     crm["invoices"] = [{"id": 1, "parentId2": 10, "begindate": "2026-01-01", "net": "100", "currencyId": "RUB"}]
     result = check.preview_deals("", topic()["url"], 2027, PORTAL, "test")
     assert result["deals"][0]["amount"] == 0
+    assert result["deals"][0]["invoices"] == []
     assert not result["deals"][0]["uses_deal_amount"]
     assert result["crm_amount"] == 0
