@@ -6,7 +6,7 @@ from itertools import combinations
 import re
 from urllib.parse import urlsplit
 
-from src.redmine import bitrix_analysis, bitrix_client as crm, db
+from src.redmine import bitrix_client as crm, db
 
 
 class ReconciliationError(ValueError):
@@ -251,16 +251,12 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False, c
 
     product_fields = {}
     deal_select = list(DEAL_FIELDS)
-    if needs_deal_products or check_coverage:
+    if needs_deal_products:
         try:
-            fields = crm.fetchBitrixCrmItemFields(portal, credential, 2)
+            product_fields = deal_product_fields(crm.fetchBitrixCrmItemFields(portal, credential, 2))
         except Exception:
-            fields = {}
-        if needs_deal_products:
-            product_fields = deal_product_fields(fields)
-            deal_select.extend(product_fields)
-        if check_coverage:
-            deal_select.extend(name for name in ("closed", "stageSemanticId") if name in fields)
+            product_fields = {}
+        deal_select.extend(product_fields)
     # Full control uses one shared pool. Preview of an edited note only fetches the requested deals.
     all_deals = {int(item["id"]): item for item in fetch(2, deal_select, {})} if check_coverage else None
     selectors = {selector for source in linked_sources for selector in source["pipelines"] | source["excluded_pipelines"]}
@@ -382,16 +378,7 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False, c
     # Only a successful all-time search can prove that a deal has no invoices.
     fallback_amounts, fallback_errors, fallback_details = {}, {}, {}
     requested = set().union(*requested_deals.values())
-    coverage_candidates, unknown_status = set(), set()
-    if check_coverage:
-        for key, deal in deals.items():
-            if key in by_deal or key in requested or deal.get("opportunity") in (None, "", 0, "0", "0.00"):
-                continue
-            if not deal.get("stageSemanticId") and deal.get("closed") in (None, ""):
-                unknown_status.add(key)
-            elif bitrix_analysis._isOpen(deal):
-                coverage_candidates.add(key)
-    candidates = sorted(((requested | coverage_candidates) & deals.keys()) - by_deal.keys()) if not invoice_error else []
+    candidates = sorted((requested & deals.keys()) - by_deal.keys()) if not invoice_error else []
     # For broad selections one paged list of parent IDs is cheaper than many all-time searches.
     chunks = [candidates] if len(candidates) > 100 else crm._chunkValues(candidates, 50)
     for chunk in chunks:
@@ -464,22 +451,17 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False, c
         if invoice_error or any(selection_problems(key) for key in topic_deals):
             coverage["problems"].append(invoice_error or "Отбор по части тем неполный. Проверьте правила CRM во всех темах.")
             return report
-        if unknown_status:
-            coverage["problems"].append(f"Не удалось определить статус сделок без счетов за год: {len(unknown_status)}. "
-                                        "Их суммы не включены в список.")
         covered = set().union(*topic_deals.values())
         remaining = [invoice for key, invoice in invoice_details.items()
                      if key not in selected_ids and invoice["deal_id"]]
-        missing = {invoice["deal_id"] for invoice in remaining} | ((coverage_candidates - covered) & fallback_amounts.keys())
-        details = deal_breakdown(missing, remaining, titles, portal, amounts, fallback_amounts, fallback_errors)
+        missing = {invoice["deal_id"] for invoice in remaining}
+        details = deal_breakdown(missing, remaining, titles, portal, amounts, {}, {})
         for deal in details["deals"]:
             if deal["amount_rub"] is None:
                 coverage["problems"].extend(errors[item["id"]] for item in deal["invoices"] if item["id"] in errors)
             elif Decimal(deal["amount_rub"]):
                 deal["partial"] = deal["id"] in covered
                 coverage["deals"].append(deal)
-        coverage["problems"].extend(f"Сделка №{key}: {fallback_errors[key]}" for key in sorted(
-            (coverage_candidates - covered) & fallback_errors.keys()))
         coverage["deals"].sort(key=lambda deal: -abs(Decimal(deal["amount_rub"])))
         coverage["total_rub"] = str(sum((Decimal(deal["amount_rub"]) for deal in coverage["deals"]), Decimal(0)))
     return report

@@ -472,10 +472,9 @@ def test_model_coverage_finds_only_unassigned_amounts_even_across_hidden_topics(
     assert [i["id"] for i in row["deals"][0]["invoices"]] == [1]
     coverage = report["coverage"]
     assert not coverage["problems"]
-    assert Decimal(coverage["total_rub"]) == Decimal("5032734.13")
-    assert [(d["id"], d["partial"]) for d in coverage["deals"]] == [(30, False), (60, False), (10, True)]
-    fallback, whole, partial = coverage["deals"]
-    assert fallback["uses_deal_amount"] and not fallback["invoices"]
+    assert Decimal(coverage["total_rub"]) == Decimal("32734.13")
+    assert [(d["id"], d["partial"]) for d in coverage["deals"]] == [(60, False), (10, True)]
+    whole, partial = coverage["deals"]
     assert whole["title"] == "Entirely missing" and whole["amount_rub"] == "31234"
     assert partial["amount_rub"] == "1500.13" and len(partial["invoices"]) == 1
     assert partial["invoices"][0]["url"] == PORTAL + "/crm/type/31/details/5/"
@@ -487,8 +486,8 @@ def test_coverage_even_without_any_topics_skips_zero_totals_and_other_years(crm)
     crm["invoices"].append({**crm["invoices"][0], "id": 5, "net": "-1000000"})
     result = check.reconcile([], 2027, PORTAL, "test", check_coverage=True)
     assert not result["rows"]
-    assert [d["id"] for d in result["coverage"]["deals"]] == [30, 20]
-    assert result["coverage"]["total_rub"] == "7500000"
+    assert [d["id"] for d in result["coverage"]["deals"]] == [20]
+    assert result["coverage"]["total_rub"] == "2500000"
 
 
 def test_coverage_excluded_deal_without_invoices_can_be_assigned_to_another_topic(crm):
@@ -512,13 +511,15 @@ def test_unknown_unassigned_invoice_amount_is_not_shown_as_zero(crm):
     crm["invoices"][1]["net"] = None
     coverage = check.reconcile([topic()], 2027, PORTAL, "test", check_coverage=True)["coverage"]
     assert "№2" in coverage["problems"][0]
-    assert [deal["id"] for deal in coverage["deals"]] == [30]
+    assert coverage["deals"] == []
 
 
-def test_missing_deal_status_never_assumes_open(crm):
-    crm["deals"][2].pop("closed")
+def test_coverage_never_counts_deal_amounts_or_queries_other_years(crm):
+    crm["deals"][2]["closed"] = "N"
+    crm["invoices"] = [invoice for invoice in crm["invoices"] if invoice["begindate"][:4] != "2027"]
     coverage = check.reconcile([], 2027, PORTAL, "test", check_coverage=True)["coverage"]
-    assert coverage["problems"] and [deal["id"] for deal in coverage["deals"]] == [20, 10]
+    assert coverage == {"deals": [], "total_rub": "0", "problems": []}
+    assert all(">=begindate" in filters for entity, filters, _ in crm["calls"] if entity == 31)
 
 
 @pytest.mark.parametrize("broken_batch", [False, True])

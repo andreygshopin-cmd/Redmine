@@ -28,11 +28,8 @@ def crm(monkeypatch):
         {"id": 20, "title": "Second contract", "product": [5], "categoryId": 2, "stageId": "C2:SIGNED", "opportunity": "4000000", "currencyId": "RUB"},
         {"id": 30, "title": "Third contract", "product": [9], "categoryId": 3, "stageId": "C3:BUDGET", "opportunity": "5000000", "currencyId": "RUB"},
     ], "calls": [], "rest_calls": []}
-    for deal in state["deals"]:
-        deal["closed"] = "N"
     def fields(portal, credential, entity):
-        return {"closed": {}, "stageSemanticId": {},
-                "product": {"title": "Продукты", "items": [{"ID": 5, "VALUE": "Test product"}]}} if entity == 2 else {
+        return {"product": {"title": "Продукты", "items": [{"ID": 5, "VALUE": "Test product"}]}} if entity == 2 else {
             "net": {"title": "Цена без НДС"},
             "product": {"title": "Продукты", "items": [{"ID": 5, "VALUE": "Test product"}, {"ID": 9, "VALUE": "Other product"}]},
             "kot": {"title": "КОТ ПРОДУКТЫ"}, "energy": {"title": "Продукты (энергетика)"}}
