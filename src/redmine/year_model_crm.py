@@ -86,7 +86,7 @@ def invoice_fields(fields, include_products):
     net_field = all_names.get("amount_without_vat")
     if not net_field:
         raise ReconciliationError("В CRM не найдено поле «Цена без НДС». Сверка не выполнена.")
-    names = {key: all_names[key] for key in ("kot_products", "products", "energy_products")
+    names = {key: all_names[key] for key in crm.BITRIX_PRODUCT_FIELD_LABELS
              if include_products and key in all_names}
     if include_products and not names:
         raise ReconciliationError("В CRM не найдены поля продукта счета. Сверка не выполнена.")
@@ -335,7 +335,7 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False, c
         selected = product_invoices[topic_id]
         if names:
             if not product_fields:
-                source["problems"].append("В CRM не найдено поле «Продукты» сделки. Исключения не проверены.")
+                source["problems"].append("В CRM не найдены поля продуктов сделки. Исключения не проверены.")
             excluded_invoices = set().union(*(by_product.get(name, set()) for name in names))
             selected.difference_update(excluded_invoices)
             parents = {int(invoices[i].get("parentId2") or 0) for i in selected} - {0} - excluded_deals[topic_id]

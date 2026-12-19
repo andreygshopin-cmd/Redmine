@@ -56,10 +56,11 @@ def test_incomplete_pipeline_line_is_reported_instead_of_ignored(note, crm):
     assert not crm["rest_calls"]
 
 
+@pytest.mark.parametrize("has_invoices", [False, True])
 @pytest.mark.parametrize("product,expected", [
     ("КОТ ПОДПИСКА", []), ("КОТ ПОДДЕРЖКА", []), ("КОТ", [10]),
 ])
-def test_kot_pipeline_excludes_either_selected_deal_product(crm, monkeypatch, product, expected):
+def test_kot_pipeline_excludes_either_selected_deal_product(crm, monkeypatch, product, expected, has_invoices):
     note = ("CRM: Воронка = КОТ; Стадия = Согласование договора\n"
             "- CRM: Продукты =  КОТ ПОДПИСКА\n- CRM: Продукты =  КОТ ПОДДЕРЖКА ")
     def rest(portal, credential, method, payload):
@@ -67,10 +68,22 @@ def test_kot_pipeline_excludes_either_selected_deal_product(crm, monkeypatch, pr
             return {"result": {"categories": [{"id": 2, "name": "КОТ"}]}}
         return {"result": [{"STATUS_ID": "C2:BUDGET", "NAME": "Согласование договора"}]}
     monkeypatch.setattr(check.crm, "callBitrixRestMethod", rest)
-    crm["deals"][0]["product"] = [5, product]
+    original = check.crm.fetchBitrixCrmItemFields
+    def fields(portal, credential, entity):
+        metadata = original(portal, credential, entity)
+        if entity == 2:
+            metadata["ufKot"] = {"title": "КОТ ПРОДУКТЫ", "items": [{"ID": 78, "VALUE": product}]}
+        return metadata
+    monkeypatch.setattr(check.crm, "fetchBitrixCrmItemFields", fields)
+    crm["deals"][0].update(product=None, ufKot=["78"])
+    if not has_invoices:
+        crm["invoices"] = []
     row = report([topic(note=note, url="")])["rows"][0]
     assert not row["problems"]
     assert row["deal_ids"] == expected
+    assert row["crm_amount"] == ((1 if has_invoices else 3) if expected else 0)
+    preview = check.preview_deals(note, "", 2027, PORTAL, "test")
+    assert [deal["id"] for deal in preview["deals"]] == expected
 
 
 def test_pipeline_and_stage_are_an_exact_pair(crm):

@@ -79,13 +79,18 @@ def test_deal_products_captured_as_labels_in_both_paths(capture_session, monkeyp
     fields = {
         "ufDeal": {"listLabel": "Продукты", "items": [
             {"ID": "5", "VALUE": "КОТ ПОДДЕРЖКА"}, {"ID": 9, "VALUE": "КОТ ПОДПИСКА"}]},
-        "ufOther": {"title": "КОТ ПРОДУКТЫ"},
+        "ufKot": {"title": "КОТ ПРОДУКТЫ", "items": [{"ID": "45", "VALUE": "КОТ ПОДДЕРЖКА"}]},
+        "ufEnergy": {"formLabel": "Продукты (энергетика)"},
+        "ufOther": {"title": "Продукты конкурентов"},
     }
     monkeypatch.setattr(crm, "fetchBitrixCrmItemFields", lambda *args: fields)
     def page(*args, **kwargs):
         assert kwargs["entityTypeId"] == 2
-        assert "ufDeal" in kwargs["selectFields"] and "ufOther" not in kwargs["selectFields"]
-        return {"items": [{"id": 1, "ufDeal": [5, "9", 5]}, {"id": 2, "ufDeal": []}], "total": 2}
+        assert {"ufDeal", "ufKot", "ufEnergy"} <= set(kwargs["selectFields"])
+        assert "ufOther" not in kwargs["selectFields"]
+        return {"items": [{"id": 1, "ufDeal": [5, "9", 5], "ufKot": 45},
+                          {"id": 2, "ufDeal": []}, {"id": 3, "ufKot": "45"},
+                          {"id": 4, "ufEnergy": ["АСУРЭО-ТП"]}], "total": 4}
     monkeypatch.setattr(crm, "fetchBitrixCrmItemsPage", page)
     monkeypatch.setattr(crm, "fetchAllBitrixCrmItems", page)
     full = crm.fetchAllBitrixDeals(PORTAL, "test", includeProducts=True)
@@ -101,17 +106,18 @@ def test_deal_products_captured_as_labels_in_both_paths(capture_session, monkeyp
     monkeypatch.setattr(db, "ensureBitrixDealSnapshotTables", lambda: None)
     result = app_module.captureBitrixSnapshotPage(app_module.BitrixCapturePagePayload(
         session_id=capture_session["session_id"], entity="deal", start=0))
-    assert result["done"] and result["snapshot"]["total_deals"] == 2
+    assert result["done"] and result["snapshot"]["total_deals"] == 4
     sql, rows = connection.execute.call_args.args
     assert ":products" in str(sql)
-    assert [row["products"] for row in rows] == ["КОТ ПОДДЕРЖКА, КОТ ПОДПИСКА", None]
+    assert [row["products"] for row in rows] == [
+        "КОТ ПОДДЕРЖКА, КОТ ПОДПИСКА", None, "КОТ ПОДДЕРЖКА", "АСУРЭО-ТП"]
 
 
 def test_deal_missing_product_field_preserves_previous_snapshot(capture_session, monkeypatch):
-    monkeypatch.setattr(crm, "fetchBitrixCrmItemFields", lambda *args: {"other": {"title": "КОТ ПРОДУКТЫ"}})
+    monkeypatch.setattr(crm, "fetchBitrixCrmItemFields", lambda *args: {"other": {"title": "Продукты конкурентов"}})
     save = MagicMock()
     monkeypatch.setattr(app_module, "createBitrixDealSnapshot", save)
-    with pytest.raises(HTTPException, match="Продукты"):
+    with pytest.raises(HTTPException, match="поля продуктов"):
         app_module.captureBitrixSnapshotPage(app_module.BitrixCapturePagePayload(
             session_id=capture_session["session_id"], entity="deal", start=0))
     save.assert_not_called()

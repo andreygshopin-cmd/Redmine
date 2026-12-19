@@ -46,12 +46,15 @@ BITRIX_INVOICE_SELECT_FIELDS = [
     "closedate",
     "parentId2",
 ]
-BITRIX_INVOICE_EXTRA_FIELD_LABELS = {
-    "amount_includes_vat": "Сумма с НДС?",
-    "amount_without_vat": "Цена без НДС",
+BITRIX_PRODUCT_FIELD_LABELS = {
     "kot_products": "КОТ ПРОДУКТЫ",
     "products": "Продукты",
     "energy_products": "Продукты (энергетика)",
+}
+BITRIX_INVOICE_EXTRA_FIELD_LABELS = {
+    "amount_includes_vat": "Сумма с НДС?",
+    "amount_without_vat": "Цена без НДС",
+    **BITRIX_PRODUCT_FIELD_LABELS,
     "stage_group": "Группа стадий",
     "pipeline_stage_invoice": "Воронка/стадия/счет",
 }
@@ -253,10 +256,11 @@ def buildBitrixFieldValueMap(fieldInfo: object) -> dict[object, str]:
 
 def fetchBitrixDealProductFields(portalUrl: str, credential: str) -> dict[str, dict[object, str]]:
     fields = fetchBitrixCrmItemFields(portalUrl, credential, BITRIX_DEAL_ENTITY_TYPE_ID)
+    labels = {normalizeBitrixFieldLabel(label) for label in BITRIX_PRODUCT_FIELD_LABELS.values()}
     return {
         key: buildBitrixFieldValueMap(info)
         for key, info in fields.items()
-        if any(normalizeBitrixFieldLabel(label) == "продукты" for label in extractBitrixFieldLabels(info))
+        if any(normalizeBitrixFieldLabel(label) in labels for label in extractBitrixFieldLabels(info))
     }
 
 
@@ -266,7 +270,7 @@ def buildBitrixDealSelectFields(portalUrl: str, credential: str) -> tuple[list[s
     except Exception:
         raise RuntimeError("Не удалось получить поля сделок CRM. Срез не сохранен; повторите загрузку.") from None
     if not products:
-        raise RuntimeError("В CRM не найдено поле «Продукты» сделки. Срез не сохранен.")
+        raise RuntimeError("В CRM не найдены поля продуктов сделки. Срез не сохранен.")
     return [*BITRIX_DEALS_SELECT_FIELDS, *products], products
 
 
