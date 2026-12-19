@@ -83,15 +83,15 @@ def test_reference_balance_and_decisions():
     for confidence, amount in [("high", "60"), ("medium", "30"), ("low", "30")]:
         items.append({"id": confidence, "kind": "topic", "direction_id": "d", "name": confidence,
                       "confidence": confidence, "amount": amount, "expected_date": "2027-04-01"})
-    summary = model.summarize(items, model.DEFAULT_CONFIDENCE)[0]["summary"]
+    summary = model.summarize(items, model.DEFAULT_CONFIDENCE, year=2027)[0]["summary"]
     assert summary["balance"] == [-30, 0, 30]
     items[0]["target"] = "9000"
-    assert model.summarize(items, model.DEFAULT_CONFIDENCE)[0]["summary"]["balance"] == [-30, 0, 30]
+    assert model.summarize(items, model.DEFAULT_CONFIDENCE, year=2027)[0]["summary"]["balance"] == [-30, 0, 30]
     items.extend([
         {"id": "r1", "kind": "decision", "direction_id": "d", "name": "Cost", "confidence": "medium", "amount": "-5", "expected_date": "2027-05-01"},
         {"id": "r2", "kind": "decision", "direction_id": "d", "name": "Return", "confidence": "low", "amount": "2", "expected_date": "2027-05-01", "adjust_revenue": True},
     ])
-    summary = model.summarize(items, model.DEFAULT_CONFIDENCE)[0]["summary"]
+    summary = model.summarize(items, model.DEFAULT_CONFIDENCE, year=2027)[0]["summary"]
     assert summary["costs"] == [-90, -5, 0]
     assert summary["revenue"] == [60, 30, 32]
     assert summary["revenue_total"] == [60, 90, 122]
@@ -299,14 +299,13 @@ def test_invalid_topic_values_rejected(environment, change):
 
 
 @pytest.mark.parametrize("kind", ["topic", "decision"])
-@pytest.mark.parametrize("expected_date", ["2025-12-31", "2028-02-29", "2030-07-12"])
+@pytest.mark.parametrize("expected_date", ["2026-12-31", "2028-01-01", "2028-02-29", "2030-07-12"])
 def test_events_can_use_dates_outside_plan_year(environment, kind, expected_date):
     from openpyxl import load_workbook
 
     client, _, _ = environment
-    direction = snapshot(client)["directions"][0]
-    summary_key = "revenue" if kind == "topic" else "costs"
-    previous_total = direction["summary"][summary_key][0]
+    before = snapshot(client)["directions"]
+    direction = before[0]
     data = {"name": "Outside plan year", "direction_id": direction["id"], "confidence": "high",
             "amount": "2", "expected_date": expected_date, "date_precision": "day"}
     response = client.post("/api/year-model/items", json={"year": 2027, "kind": kind, "data": data})
@@ -316,17 +315,33 @@ def test_events_can_use_dates_outside_plan_year(environment, kind, expected_date
     event = next(event for direction in plan["directions"] for event in direction["events"] if event["id"] == item_id)
     assert event["expected_date"] == expected_date
     assert event["year"] == 2027
-    updated_direction = next(item for item in plan["directions"] if item["id"] == direction["id"])
-    assert updated_direction["summary"][summary_key][0] == pytest.approx(previous_total + 2)
+    if kind == "topic":
+        assert [d["summary"] for d in plan["directions"]] == [d["summary"] for d in before]
+    else:
+        assert plan["directions"][0]["summary"]["costs"][0] == direction["summary"]["costs"][0] + 2
     assert not snapshot(client, year=int(expected_date[:4]))["items"]
     book = load_workbook(BytesIO(client.get("/api/year-model/export?year=2027").content))
     row = next(row for row in book["Темы и решения"].values if row[2] == data["name"])
     assert row[5] == expected_date
+    revenue = {row[0]: list(row[2:]) for row in book["Резюме"].values if row[1] == "Выручка"}
+    assert revenue == {d["name"]: d["summary"]["revenue"] for d in before}
     response = client.put(f"/api/year-model/items/{item_id}", json={
         "year": 2027, "kind": kind, "revision": event["revision"],
         "data": {**data, "expected_date": "2024-02-29"}})
     assert response.status_code == 200, response.text
     assert next(item for item in snapshot(client)["items"] if item["id"] == item_id)["expected_date"] == "2024-02-29"
+
+
+def test_revenue_includes_both_ends_of_plan_year():
+    items = [{"id": "d", "kind": "direction", "name": "Test", "target": "100"}]
+    for day, confidence, amount in [("2026-12-31", "fact", "1"), ("2027-01-01", "high", "2"),
+                                    ("2027-12-31", "medium", "4"), ("2028-01-01", "low", "8")]:
+        items.append({"id": day, "kind": "topic", "direction_id": "d", "name": day,
+                      "confidence": confidence, "amount": amount, "expected_date": day})
+    summary = model.summarize(items, model.DEFAULT_CONFIDENCE, year=2027)[0]["summary"]
+    assert summary["revenue"] == [2, 4, 0]
+    assert summary["revenue_total"] == [2, 6, 6]
+    assert summary["balance"] == [2, 6, 6]
 
 
 def test_create_new_year_and_version_team_and_direction(environment):

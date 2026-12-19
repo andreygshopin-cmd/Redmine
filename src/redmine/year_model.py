@@ -225,7 +225,7 @@ def allocate_team_costs(directions, teams):
     return costs, percent, unallocated
 
 
-def summarize(items, confidence, without_crm=False):
+def summarize(items, confidence, *, year, without_crm=False):
     """Keep full precision; round only at the presentation boundary."""
     directions = sorted([dict(item) for item in items if item["kind"] == "direction"],
                         key=lambda item: (bool(item.get("company")), item.get("order", 0), item["name"]))
@@ -266,7 +266,7 @@ def summarize(items, confidence, without_crm=False):
                 totals[bucket] += amount
                 # Compatibility subtotal; already included in either revenue or costs.
                 decisions[bucket] += amount
-            else:
+            elif date.fromisoformat(event["expected_date"]).year == year:
                 revenue[bucket] += amount
         direction.update(teams=teams, events=events, period_costs=periods,
                          summary={"target": [money(direction["target"]), zero, zero],
@@ -317,7 +317,8 @@ def query_model(year, as_of, confidence, without_crm=False):
     return {"year": year, "as_of": as_of.isoformat(), "today": today.isoformat(), "confidence": selected,
             "next_day_at": store.cutoff_for(today).isoformat(),
             "years": sorted(set(years + [year, today.year, today.year + 1])),
-            "directions": summarize(items, selected, without_crm), "items": items, "without_crm": without_crm,
+            "directions": summarize(items, selected, year=year, without_crm=without_crm),
+            "items": items, "without_crm": without_crm,
             "unit": "млн ₽"}
 
 
