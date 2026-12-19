@@ -465,8 +465,7 @@ def register_year_model(app, require_user, has_roles, render_html):
     @app.get("/api/year-model/crm-check", dependencies=[Depends(access)])
     def crm_check(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None, without_crm: bool = False):
         data = query_model(year, as_of, confidence, without_crm)
-        topics = [item for direction in data["directions"] for item in direction["events"] if item["kind"] == "topic"]
-        return run_crm_check(year_model_crm.reconcile, topics, data["year"])
+        return run_crm_check(year_model_crm.check_model, data)
 
     @app.post("/api/year-model/crm-deals", dependencies=[Depends(access)])
     def crm_deals(payload: CrmDealPreviewPayload):

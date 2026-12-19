@@ -6,7 +6,7 @@ from itertools import combinations
 import re
 from urllib.parse import urlsplit
 
-from src.redmine import bitrix_client as crm, db
+from src.redmine import bitrix_analysis, bitrix_client as crm, db
 
 
 class ReconciliationError(ValueError):
@@ -121,7 +121,23 @@ def net_amount(value, currency):
 DEAL_FIELDS = ["id", "title", "opportunity", "currencyId", "categoryId", "stageId"]
 
 
-def pipeline_deals(selectors, portal, credential, fetch):
+def deal_product_fields(fields):
+    return {key: crm.buildBitrixFieldValueMap(info) for key, info in fields.items()
+            if any(crm.normalizeBitrixFieldLabel(label) == "продукты" for label in crm.extractBitrixFieldLabels(info))}
+
+
+def deal_products(item, fields):
+    products = set()
+    for key, names in fields.items():
+        value = item.get(key)
+        for entry in value if isinstance(value, list) else [value]:
+            label = db._formatBitrixCustomFieldValue(entry, names)
+            if label:
+                products.add(label.strip().casefold())
+    return products
+
+
+def pipeline_deals(selectors, portal, credential, fetch, select, all_deals):
     matched, errors, deals = {}, {}, {}
     if not selectors:
         return matched, errors, deals
@@ -160,7 +176,8 @@ def pipeline_deals(selectors, portal, credential, fetch):
                 errors[selector] = f'Стадия «{stage}» не найдена или неоднозначна в воронке «{pipeline}»'
                 continue
             stage_id = next(iter(stage_ids))
-            found = fetch(2, DEAL_FIELDS, {"categoryId": category_id, "stageId": stage_id})
+            found = all_deals.values() if all_deals is not None else fetch(
+                2, select, {"categoryId": category_id, "stageId": stage_id})
             selected = {int(item["id"]): item for item in found
                         if int(item.get("categoryId") or 0) == category_id and str(item.get("stageId")) == stage_id}
             matched[selector] = set(selected)
@@ -185,23 +202,71 @@ def duplicate_topic_pairs(topics, topic_deals, portal):
             for pair, deal_ids in sorted(pairs.items())]
 
 
-def reconcile(topics, year, portal, credential, *, include_deal_details=False):
+def deal_breakdown(ids, invoices, titles, portal, amounts, fallback, fallback_errors, incomplete=False):
+    grouped, totals, invalid = {}, {}, set()
+    for invoice in sorted(invoices, key=lambda item: (item["date"], item["id"])):
+        invoice_id, deal_id = invoice["id"], invoice["deal_id"]
+        grouped.setdefault(deal_id, []).append(invoice)
+        if invoice_id not in amounts:
+            invalid.add(deal_id)
+        else:
+            totals[deal_id] = totals.get(deal_id, Decimal(0)) + amounts[invoice_id]
+
+    def amount(deal_id):
+        if incomplete or deal_id in invalid or deal_id in fallback_errors:
+            return None
+        return totals.get(deal_id, Decimal(0)) + fallback.get(deal_id, Decimal(0))
+
+    details = []
+    for deal_id in sorted(ids):
+        rubles = amount(deal_id)
+        details.append({"id": deal_id, "title": titles.get(deal_id) or f"Сделка №{deal_id}",
+                        "url": f"{portal.rstrip('/')}/crm/deal/details/{deal_id}/",
+                        "invoices": grouped.get(deal_id, []),
+                        "amount": None if rubles is None else float(rubles / 1_000_000),
+                        "amount_rub": None if rubles is None else str(rubles),
+                        "uses_deal_amount": deal_id in fallback})
+    unlinked = grouped.get(None, [])
+    unlinked_amount = amount(None)
+    return {"deals": details, "unlinked_invoices": unlinked, "unlinked_invoice_count": len(unlinked),
+            "unlinked_invoice_amount": None if unlinked_amount is None else float(unlinked_amount / 1_000_000)}
+
+
+def reconcile(topics, year, portal, credential, *, include_deal_details=False, check_coverage=False):
     sources = {topic["id"]: topic_sources(topic, portal) for topic in topics}
     linked = [topic for topic in topics if has_included_source(sources[topic["id"]])]
     report = {"rows": [], "duplicate_pairs": [], "checked_topics": len(linked), "skipped_topics": len(topics) - len(linked),
               "checked_at": datetime.now(UTC).isoformat(), "year": year}
-    if not linked:
+    if not linked and not check_coverage:
         return report
     linked_sources = [sources[topic["id"]] for topic in linked]
     product_names = {name for source in linked_sources for name in source["products"]}
-    needs_product_fields = bool(product_names or any(source["excluded_products"] for source in linked_sources))
+    needs_deal_products = any(source["excluded_products"] for source in linked_sources)
+    needs_product_fields = bool(product_names or needs_deal_products)
+    include_deal_details = include_deal_details or check_coverage
 
     def fetch(entity, select, filters):
         return crm.fetchAllBitrixCrmItems(portal, credential, entityTypeId=entity,
-                                          selectFields=select, filters=filters)["items"]
+                                          selectFields=select, filters=filters, batchPages=True)["items"]
 
+    product_fields = {}
+    deal_select = list(DEAL_FIELDS)
+    if needs_deal_products or check_coverage:
+        try:
+            fields = crm.fetchBitrixCrmItemFields(portal, credential, 2)
+        except Exception:
+            fields = {}
+        if needs_deal_products:
+            product_fields = deal_product_fields(fields)
+            deal_select.extend(product_fields)
+        if check_coverage:
+            deal_select.extend(name for name in ("closed", "stageSemanticId") if name in fields)
+    # Full control uses one shared pool. Preview of an edited note only fetches the requested deals.
+    all_deals = {int(item["id"]): item for item in fetch(2, deal_select, {})} if check_coverage else None
     selectors = {selector for source in linked_sources for selector in source["pipelines"] | source["excluded_pipelines"]}
-    by_pipeline, pipeline_errors, deals = pipeline_deals(selectors, portal, credential, fetch)
+    by_pipeline, pipeline_errors, deals = pipeline_deals(selectors, portal, credential, fetch, deal_select, all_deals)
+    if check_coverage:
+        deals = all_deals
     excluded_deals, requested_deals = {}, {}
     for topic in linked:
         topic_id = topic["id"]
@@ -210,15 +275,22 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False):
             by_pipeline.get(selector, set()) for selector in source["excluded_pipelines"]))
         requested_deals[topic_id] = (source["deal_ids"] | set().union(*(
             by_pipeline.get(selector, set()) for selector in source["pipelines"]))) - excluded_deals[topic_id]
-    explicit_ids = sorted(set().union(*requested_deals.values()) - deals.keys())
+    explicit_ids = [] if check_coverage else sorted(set().union(*requested_deals.values()) - deals.keys())
     for start in range(0, len(explicit_ids), 50):
-        found = fetch(2, DEAL_FIELDS, {"@id": explicit_ids[start:start + 50]})
+        found = fetch(2, deal_select, {"@id": explicit_ids[start:start + 50]})
         deals.update({int(item["id"]): item for item in found})
+    excluded_products = {key: {name.casefold() for name in sources[key]["excluded_products"]} for key in requested_deals}
+    for key, names in excluded_products.items():
+        if names:
+            excluded_deals[key].update(deal_id for deal_id in requested_deals[key] & deals.keys()
+                                       if names & deal_products(deals[deal_id], product_fields))
+            requested_deals[key].difference_update(excluded_deals[key])
     available_ids = sorted(set().union(*requested_deals.values()) & deals.keys())
     invoices = {}
     invoice_error = None
     product_field_names, product_maps = {}, {}
-    if product_names or available_ids:
+    all_year_invoices = check_coverage or bool(product_names)
+    if all_year_invoices or available_ids:
         try:
             fields = crm.fetchBitrixCrmItemFields(portal, credential, 31)
             net_field, product_field_names, product_maps = invoice_fields(fields, needs_product_fields)
@@ -227,14 +299,14 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False):
                 select.append("title")
             year_filter = {">=begindate": f"{year}-01-01", "<begindate": f"{year + 1}-01-01"}
             # Product topics select invoices directly. Never expand them to every invoice of their deals.
-            filters = [year_filter] if product_names else [
+            filters = [year_filter] if all_year_invoices else [
                 {**year_filter, "@parentId2": available_ids[start:start + 50]}
                 for start in range(0, len(available_ids), 50)]
             for invoice_filter in filters:
                 found = fetch(31, select, invoice_filter)
                 for item in found:
                     if str(item.get("begindate", ""))[:4] == str(year) and (
-                            product_names or int(item.get("parentId2") or 0) in available_ids):
+                            all_year_invoices or int(item.get("parentId2") or 0) in available_ids):
                         invoices[int(item["id"])] = item
         except ReconciliationError as exc:
             invoice_error = str(exc)
@@ -251,19 +323,45 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False):
         deal_id = int(item.get("parentId2") or 0)
         if deal_id > 0:
             by_deal.setdefault(deal_id, set()).add(invoice_id)
+    product_invoices = {key: set().union(*(by_product.get(name.casefold(), set()) for name in sources[key]["products"]))
+                        for key in requested_deals}
+    # Product filters can select an invoice whose parent wasn't selected by link or pipeline.
+    if not check_coverage and (include_deal_details or needs_deal_products):
+        parents = set()
+        for key, ids in product_invoices.items():
+            if include_deal_details or excluded_products[key]:
+                parents.update({int(invoices[i].get("parentId2") or 0) for i in ids} - excluded_deals[key])
+        missing_ids = sorted(parents - deals.keys() - {0})
+        for start in range(0, len(missing_ids), 50):
+            chunk = missing_ids[start:start + 50]
+            try:
+                found = fetch(2, ["id", "title", *product_fields], {"@id": chunk})
+                deals.update({int(item["id"]): item for item in found if int(item["id"]) in chunk})
+            except Exception:
+                continue
     topic_invoices, topic_deals = {}, {}
     for topic in linked:
         topic_id = topic["id"]
         source = sources[topic_id]
-        excluded_invoices = set().union(*(by_product.get(name.casefold(), set()) for name in source["excluded_products"]))
-        # A matching product excludes the entire related deal, not just its matching invoice.
-        excluded_deals[topic_id].update(
-            int(invoices[invoice_id]["parentId2"]) for invoice_id in excluded_invoices
-            if int(invoices[invoice_id].get("parentId2") or 0) > 0)
-        requested_deals[topic_id].difference_update(excluded_deals[topic_id])
-        selected = set().union(*(by_product.get(name.casefold(), set()) for name in source["products"]))
+        names = excluded_products[topic_id]
+        selected = product_invoices[topic_id]
+        if names:
+            if not product_fields:
+                source["problems"].append("В CRM не найдено поле «Продукты» сделки. Исключения не проверены.")
+            excluded_invoices = set().union(*(by_product.get(name, set()) for name in names))
+            selected.difference_update(excluded_invoices)
+            parents = {int(invoices[i].get("parentId2") or 0) for i in selected} - {0} - excluded_deals[topic_id]
+            if parents - deals.keys():
+                source["problems"].append("Не удалось проверить продукты некоторых сделок по счетам.")
+            excluded_deals[topic_id].update(deal_id for deal_id in parents & deals.keys()
+                                            if names & deal_products(deals[deal_id], product_fields))
+            # A deal with all its invoices excluded must not reappear as an invoice-free deal.
+            requested_deals[topic_id].difference_update(
+                deal_id for deal_id in requested_deals[topic_id] & by_deal.keys()
+                if by_deal[deal_id] <= excluded_invoices)
         selected.update(set().union(*(by_deal.get(deal_id, set()) for deal_id in requested_deals[topic_id] & deals.keys())))
-        selected.difference_update(excluded_invoices)
+        if names:
+            selected.difference_update(excluded_invoices)
         selected.difference_update(set().union(*(by_deal.get(deal_id, set()) for deal_id in excluded_deals[topic_id])))
         topic_invoices[topic_id] = selected
         topic_deals[topic_id] = requested_deals[topic_id] | {
@@ -279,25 +377,26 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False):
         problems.extend(f"Сделка №{deal_id} не найдена или недоступна" for deal_id in sorted(requested_deals[topic_id] - deals.keys()))
         return problems
 
-    titles = {}
-    if include_deal_details:
-        titles = {deal_id: item.get("title") for deal_id, item in deals.items()}
-        missing_ids = sorted(deal_id for deal_id in set().union(*topic_deals.values()) if not titles.get(deal_id))
-        for start in range(0, len(missing_ids), 50):
-            chunk = missing_ids[start:start + 50]
-            try:
-                found = fetch(2, ["id", "title"], {"@id": chunk})
-                titles.update({int(item["id"]): item.get("title") for item in found if int(item["id"]) in chunk})
-            except Exception:
-                continue
+    titles = {deal_id: item.get("title") for deal_id, item in deals.items()}
 
     # Only a successful all-time search can prove that a deal has no invoices.
     fallback_amounts, fallback_errors, fallback_details = {}, {}, {}
-    candidates = sorted((set().union(*requested_deals.values()) & deals.keys()) - by_deal.keys()) if not invoice_error else []
-    for start in range(0, len(candidates), 50):
-        chunk = candidates[start:start + 50]
+    requested = set().union(*requested_deals.values())
+    coverage_candidates, unknown_status = set(), set()
+    if check_coverage:
+        for key, deal in deals.items():
+            if key in by_deal or key in requested or deal.get("opportunity") in (None, "", 0, "0", "0.00"):
+                continue
+            if not deal.get("stageSemanticId") and deal.get("closed") in (None, ""):
+                unknown_status.add(key)
+            elif bitrix_analysis._isOpen(deal):
+                coverage_candidates.add(key)
+    candidates = sorted(((requested | coverage_candidates) & deals.keys()) - by_deal.keys()) if not invoice_error else []
+    # For broad selections one paged list of parent IDs is cheaper than many all-time searches.
+    chunks = [candidates] if len(candidates) > 100 else crm._chunkValues(candidates, 50)
+    for chunk in chunks:
         try:
-            existing = fetch(31, ["id", "parentId2"], {"@parentId2": chunk})
+            existing = fetch(31, ["id", "parentId2"], {} if len(chunk) > 100 else {"@parentId2": chunk})
             with_invoices = {int(item.get("parentId2") or 0) for item in existing}
         except Exception:
             fallback_errors.update({deal_id: "Не удалось проверить наличие счетов за все годы. Повторите сверку." for deal_id in chunk})
@@ -315,7 +414,7 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False):
     amounts, errors, invoice_details = {}, {}, {}
     selected_ids = set().union(*topic_invoices.values())
     for invoice_id, item in invoices.items():
-        if invoice_id not in selected_ids:
+        if not check_coverage and invoice_id not in selected_ids:
             continue
         detail = {"id": invoice_id, "deal_id": int(item.get("parentId2") or 0) or None, "date": item.get("begindate"),
                   "amount_without_vat_rub": None}
@@ -343,6 +442,7 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False):
         difference = actual - expected
         percent = abs(difference) / abs(expected) * 100 if expected else (Decimal(0) if actual == 0 else None)
         row = {"id": topic["id"], "name": topic["name"], "direction_id": topic["direction_id"],
+                               "revision": topic.get("revision"),
                                "topic_amount": float(expected), "invoice_amount": None if problems else float(invoice_total),
                                "crm_amount": None if problems else float(actual),
                                "fallback_deal_amount": float(deal_total),
@@ -354,32 +454,48 @@ def reconcile(topics, year, portal, credential, *, include_deal_details=False):
                                "deal_ids": sorted(ids),
                                "invoices": [invoice_details[invoice_id] for invoice_id in sorted(selected)]}
         if include_deal_details:
-            totals_by_deal = {}
-            invoices_by_deal = {}
-            invalid_deals = set()
-            for invoice in sorted(row["invoices"], key=lambda item: item["date"]):
-                invoice_id, deal_id = invoice["id"], invoice["deal_id"]
-                invoices_by_deal.setdefault(deal_id, []).append(invoice)
-                totals_by_deal[deal_id] = totals_by_deal.get(deal_id, Decimal(0)) + amounts.get(invoice_id, Decimal(0))
-                if invoice_id in errors:
-                    invalid_deals.add(deal_id)
-            row["deals"] = [
-                {"id": deal_id, "title": titles.get(deal_id) or f"Сделка №{deal_id}",
-                 "url": f"{portal.rstrip('/')}/crm/deal/details/{deal_id}/",
-                 "invoices": invoices_by_deal.get(deal_id, []),
-                 "amount": None if selection_incomplete or deal_id in invalid_deals or deal_id in fallback_errors
-                 else float((totals_by_deal.get(deal_id, Decimal(0)) + fallback_amounts.get(deal_id, Decimal(0))) / Decimal(1000000)),
-                 "uses_deal_amount": deal_id in fallback_amounts}
-                for deal_id in sorted(ids)
-            ]
-            row["unlinked_invoices"] = invoices_by_deal.get(None, [])
-            row["unlinked_invoice_count"] = len(row["unlinked_invoices"])
-            row["unlinked_invoice_amount"] = (
-                None if selection_incomplete or None in invalid_deals
-                else float(totals_by_deal.get(None, Decimal(0)) / Decimal(1000000)))
+            row.update(deal_breakdown(ids, row["invoices"], titles, portal, amounts,
+                                      fallback_amounts, fallback_errors, selection_incomplete))
             if any(not titles.get(deal_id) for deal_id in ids):
                 row["problems"].append("Не удалось получить названия некоторых сделок CRM.")
         report["rows"].append(row)
+    if check_coverage:
+        coverage = report["coverage"] = {"deals": [], "problems": [], "total_rub": None}
+        if invoice_error or any(selection_problems(key) for key in topic_deals):
+            coverage["problems"].append(invoice_error or "Отбор по части тем неполный. Проверьте правила CRM во всех темах.")
+            return report
+        if unknown_status:
+            coverage["problems"].append(f"Не удалось определить статус сделок без счетов за год: {len(unknown_status)}. "
+                                        "Их суммы не включены в список.")
+        covered = set().union(*topic_deals.values())
+        remaining = [invoice for key, invoice in invoice_details.items()
+                     if key not in selected_ids and invoice["deal_id"]]
+        missing = {invoice["deal_id"] for invoice in remaining} | ((coverage_candidates - covered) & fallback_amounts.keys())
+        details = deal_breakdown(missing, remaining, titles, portal, amounts, fallback_amounts, fallback_errors)
+        for deal in details["deals"]:
+            if deal["amount_rub"] is None:
+                coverage["problems"].extend(errors[item["id"]] for item in deal["invoices"] if item["id"] in errors)
+            elif Decimal(deal["amount_rub"]):
+                deal["partial"] = deal["id"] in covered
+                coverage["deals"].append(deal)
+        coverage["problems"].extend(f"Сделка №{key}: {fallback_errors[key]}" for key in sorted(
+            (coverage_candidates - covered) & fallback_errors.keys()))
+        coverage["deals"].sort(key=lambda deal: -abs(Decimal(deal["amount_rub"])))
+        coverage["total_rub"] = str(sum((Decimal(deal["amount_rub"]) for deal in coverage["deals"]), Decimal(0)))
+    return report
+
+
+def check_model(data, portal, credential):
+    # Coverage is model-wide; confidence and "Нет CRM" only filter the existing variance/overlap checks.
+    topics = [item for item in data["items"] if item["kind"] == "topic"]
+    visible = {event["id"] for direction in data["directions"] for event in direction["events"]
+               if event["kind"] == "topic"}
+    report = reconcile(topics, data["year"], portal, credential, check_coverage=True)
+    report["rows"] = [row for row in report["rows"] if row["id"] in visible]
+    report["duplicate_pairs"] = [pair for pair in report["duplicate_pairs"]
+                                 if all(topic["id"] in visible for topic in pair["topics"])]
+    report["checked_topics"] = len(report["rows"])
+    report["skipped_topics"] = len(visible) - len(report["rows"])
     return report
 
 

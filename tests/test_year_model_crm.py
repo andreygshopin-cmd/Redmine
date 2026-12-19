@@ -28,12 +28,15 @@ def crm(monkeypatch):
         {"id": 20, "title": "Second contract", "product": [5], "categoryId": 2, "stageId": "C2:SIGNED", "opportunity": "4000000", "currencyId": "RUB"},
         {"id": 30, "title": "Third contract", "product": [9], "categoryId": 3, "stageId": "C3:BUDGET", "opportunity": "5000000", "currencyId": "RUB"},
     ], "calls": [], "rest_calls": []}
+    for deal in state["deals"]:
+        deal["closed"] = "N"
     def fields(portal, credential, entity):
-        return {"product": {"title": "Продукты", "items": [{"ID": 5, "VALUE": "Test product"}]}} if entity == 2 else {
+        return {"closed": {}, "stageSemanticId": {},
+                "product": {"title": "Продукты", "items": [{"ID": 5, "VALUE": "Test product"}]}} if entity == 2 else {
             "net": {"title": "Цена без НДС"},
             "product": {"title": "Продукты", "items": [{"ID": 5, "VALUE": "Test product"}, {"ID": 9, "VALUE": "Other product"}]},
             "kot": {"title": "КОТ ПРОДУКТЫ"}, "energy": {"title": "Продукты (энергетика)"}}
-    def fetch(portal, credential, *, entityTypeId, selectFields, filters):
+    def fetch(portal, credential, *, entityTypeId, selectFields, filters, batchPages=False):
         state["calls"].append((entityTypeId, filters, selectFields))
         if entityTypeId == 2:
             items = state["deals"]
@@ -325,20 +328,22 @@ def test_comma_separated_links():
     assert source["deal_ids"] == {10, 20}
 
 
-def test_endpoint_uses_visible_topics_and_sanitizes_crm_errors(environment, monkeypatch):
+def test_endpoint_checks_all_topics_but_filters_display_and_sanitizes_crm_errors(environment, monkeypatch):
     client, user, _ = environment
     seen = []
-    def fake(topics, year, portal, credential):
+    def fake(topics, year, portal, credential, *, check_coverage):
+        assert check_coverage
         seen.append((topics, year))
-        return {"rows": []}
+        return {"rows": topics, "duplicate_pairs": [], "coverage": {"deals": []}}
     monkeypatch.setattr(check, "reconcile", fake)
     user["roles"] = ["Finance"]
-    assert client.get("/api/year-model/crm-check?year=2027&confidence=fact").status_code == 200
-    assert len(seen[0][0]) == 1
-    assert seen[0][0][0]["kind"] == "topic"
-    assert seen[0][0][0]["confidence"] == "fact"
+    response = client.get("/api/year-model/crm-check?year=2027&confidence=fact")
+    assert response.status_code == 200
+    assert all(item["kind"] == "topic" for item in seen[0][0])
+    assert len(seen[0][0]) > 1
+    assert [row["confidence"] for row in response.json()["rows"]] == ["fact"]
     assert seen[0][1] == 2027
-    def failed(*args):
+    def failed(*args, **kwargs):
         raise RuntimeError("https://secret-webhook.example.org/key")
     monkeypatch.setattr(check, "reconcile", failed)
     response = client.get("/api/year-model/crm-check?year=2027")

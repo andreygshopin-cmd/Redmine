@@ -8,6 +8,7 @@ from src.redmine.bitrix_client import (
     BITRIX_DEAL_ENTITY_TYPE_ID,
     BITRIX_LEAD_ENTITY_TYPE_ID,
     BITRIX_PAGE_SIZE,
+    buildCrmItemListCommand,
     callBitrixRestMethod,
     fetchBitrixCrmItemFields,
     fetchBitrixDealDictionaries,
@@ -189,16 +190,6 @@ def _selectAvailableFields(
     return selected or ["id", "title"]
 
 
-def _buildCrmItemListCommand(entityTypeId: int, selectFields: list[str], start: int) -> str:
-    parameters: list[tuple[str, object]] = [
-        ("entityTypeId", entityTypeId),
-        ("order[id]", "DESC"),
-        ("start", start),
-    ]
-    parameters.extend((f"select[{index}]", field) for index, field in enumerate(selectFields))
-    return f"crm.item.list?{urlencode(parameters)}"
-
-
 def _fetchAllCrmItemsFast(
     portalUrl: str,
     credential: str,
@@ -227,7 +218,7 @@ def _fetchAllCrmItemsFast(
 
     for startChunk in _chunks(starts):
         commands = {
-            f"page_{start}": _buildCrmItemListCommand(entityTypeId, selectFields, start)
+            f"page_{start}": buildCrmItemListCommand(entityTypeId, selectFields, start)
             for start in startChunk
         }
         batchPayload = callBitrixRestMethod(

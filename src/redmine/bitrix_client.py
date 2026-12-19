@@ -369,6 +369,34 @@ def fetchAllBitrixDeals(portalUrl: str, credential: str) -> dict[str, object]:
     )
 
 
+def buildCrmItemListCommand(entityTypeId, selectFields, start, filters=None):
+    parameters = [("entityTypeId", entityTypeId), ("order[id]", "DESC"), ("start", start)]
+    parameters.extend((f"select[{index}]", field) for index, field in enumerate(selectFields))
+    for key, value in (filters or {}).items():
+        if isinstance(value, list):
+            parameters.extend((f"filter[{key}][{index}]", entry) for index, entry in enumerate(value))
+        else:
+            parameters.append((f"filter[{key}]", value))
+    return f"crm.item.list?{urlencode(parameters)}"
+
+
+def _remainingCrmPages(portal, credential, entity, fields, filters, total):
+    items = []
+    starts = list(range(BITRIX_PAGE_SIZE, total, BITRIX_PAGE_SIZE))
+    for offsets in _chunkValues(starts, 10):
+        commands = {f"page_{start}": buildCrmItemListCommand(entity, fields, start, filters)
+                    for start in offsets}
+        batch = callBitrixRestMethod(portal, credential, "batch", {"halt": 0, "cmd": commands}, timeout=90)["result"]
+        if batch.get("result_error"):
+            raise RuntimeError("CRM не вернула все страницы пакета.")
+        for start in offsets:
+            page = batch["result"][f"page_{start}"]["items"]
+            if len(page) != min(BITRIX_PAGE_SIZE, total - start):
+                raise RuntimeError("Неполная страница CRM.")
+            items.extend(page)
+    return items
+
+
 def fetchAllBitrixCrmItems(
     portalUrl: str,
     credential: str,
@@ -376,11 +404,13 @@ def fetchAllBitrixCrmItems(
     entityTypeId: int,
     selectFields: list[str] | None = None,
     filters: dict[str, object] | None = None,
+    batchPages: bool = False,
 ) -> dict[str, object]:
     restContext = buildBitrixRestContext(portalUrl, credential)
     items: list[dict[str, object]] = []
     start = 0
     total = 0
+    expectedCount = None
 
     while True:
         payload = {
@@ -400,11 +430,25 @@ def fetchAllBitrixCrmItems(
         )
 
         resultPayload = responsePayload.get("result") or {}
-        pageItems = resultPayload.get("items") or []
+        pageItems = resultPayload["items"] if batchPages else resultPayload.get("items") or []
         items.extend(pageItems)
+        if batchPages and not start:
+            count = responsePayload.get("total", resultPayload.get("total"))
+            expectedCount = int(count) if count is not None else None
         total = int(responsePayload.get("total") or total or len(items))
 
         nextStart = resultPayload.get("next", responsePayload.get("next"))
+        if not start and len(items) == BITRIX_PAGE_SIZE and expectedCount and expectedCount > len(items):
+            # Keep the normal cursor path for portals without batch access or a changing result set.
+            try:
+                rest = _remainingCrmPages(portalUrl, credential, entityTypeId, payload["select"], filters, expectedCount)
+                if len({item["id"] for item in items + rest}) == expectedCount:
+                    items.extend(rest)
+                    break
+            except (requests.RequestException, RuntimeError, KeyError, TypeError, ValueError):
+                pass
+        if batchPages and nextStart is not None and int(nextStart) <= start:
+            raise RuntimeError("CRM вернула повторную страницу.")
         if nextStart is None or not pageItems:
             break
         start = int(nextStart)
@@ -412,11 +456,13 @@ def fetchAllBitrixCrmItems(
         if len(pageItems) < BITRIX_PAGE_SIZE:
             break
 
+    if expectedCount is not None and len({item["id"] for item in items}) != expectedCount:
+        raise RuntimeError("Неполная выборка CRM. Повторите сверку.")
     return {
         "portal_url": portalUrl.rstrip("/"),
         "auth_mode": restContext.authMode,
         "items": items,
-        "total": total or len(items),
+        "total": len(items) if batchPages else total or len(items),
     }
 
 

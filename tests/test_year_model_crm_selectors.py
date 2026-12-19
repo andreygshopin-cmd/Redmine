@@ -248,6 +248,7 @@ def test_exclude_pipeline_removes_product_deals_and_invoice_free_deals(crm):
 
 
 def test_exclude_product_removes_entire_deal_and_matching_unlinked_invoice(crm):
+    crm["deals"][0]["product"] = ["Other product", 5]
     crm["invoices"].extend([
         {"id": 5, "parentId2": 10, "begindate": "2027-01-02", "net": "100", "currencyId": "RUB", "product": [9]},
         {"id": 6, "parentId2": None, "begindate": "2027-01-02", "net": "100", "currencyId": "RUB", "product": [9]},
@@ -266,6 +267,32 @@ def test_exclude_product_removes_entire_deal_and_matching_unlinked_invoice(crm):
     assert row["problems"] == []
     assert result["duplicate_pairs"] == []
     assert result["rows"][1]["problems"]
+
+
+def test_exclude_product_of_deal_without_invoices_and_no_fallback(crm):
+    crm["deals"][0].update(id=9437, product=["АСУРЭО-ТП", 5])
+    note = "CRM: Воронка = Pipeline A; Стадия = Next year budget\n- CRM: Продукты = асурэо-тп"
+    result = check.preview_deals(note, "", 2027, PORTAL, "test")
+    assert result["deals"] == [] and result["crm_amount"] == 0
+    assert not result["problems"]
+    assert not any(call[0] == 31 for call in crm["calls"])
+
+
+def test_deal_product_excludes_invoices_of_a_different_product_even_for_product_only(crm):
+    crm["invoices"][1]["product"] = [9]
+    note = "CRM: Продукты = Other product\n-CRM: Продукты = Test product"
+    result = check.preview_deals(note, "", 2027, PORTAL, "test")
+    assert result["deals"] == [] and result["crm_amount"] == 0
+    assert not result["problems"]
+    assert (2, {"@id": [20]}, ["id", "title", "product"]) in crm["calls"]
+
+
+def test_only_matching_invoices_excluded_if_deal_product_does_not_match(crm):
+    crm["invoices"].append({**crm["invoices"][0], "id": 5, "product": [9], "net": "130000"})
+    result = check.preview_deals("- CRM: Продукты = Other product", topic()["url"], 2027, PORTAL, "test")
+    assert not result["problems"]
+    assert result["crm_amount"] == 1
+    assert [invoice["id"] for invoice in result["deals"][0]["invoices"]] == [1]
 
 
 def test_exclusion_product_fields_are_loaded_even_without_positive_product_filter(crm):
@@ -419,3 +446,122 @@ def test_preview_deal_with_only_other_year_invoices_has_zero_contribution(crm):
     assert result["deals"][0]["invoices"] == []
     assert not result["deals"][0]["uses_deal_amount"]
     assert result["crm_amount"] == 0
+
+
+def test_model_coverage_finds_only_unassigned_amounts_even_across_hidden_topics(crm):
+    crm["invoices"].extend([
+        {**crm["invoices"][0], "id": 5, "title": "Not assigned", "net": "1500.13", "product": [9]},
+        {**crm["invoices"][0], "id": 6, "parentId2": 40, "net": "0", "product": [9]},
+        {**crm["invoices"][0], "id": 7, "parentId2": 50, "begindate": "2026-03-01"},
+        {**crm["invoices"][0], "id": 8, "parentId2": 60, "net": "31234", "product": [9]},
+        {**crm["invoices"][0], "id": 9, "parentId2": None, "net": "9999", "product": [9]},
+    ])
+    crm["deals"].extend([
+        {**crm["deals"][0], "id": 40}, {**crm["deals"][0], "id": 50},
+        {**crm["deals"][0], "id": 60, "title": "Entirely missing", "closed": "Y"},
+        {**crm["deals"][0], "id": 70, "stageSemanticId": "F"},
+        {**crm["deals"][0], "id": 80, "opportunity": "0.00"},
+    ])
+    visible = topic(kind="topic", revision=2, note="- CRM: Продукты = Other product")
+    hidden = topic(id="hidden", kind="topic", url="", note="CRM: Продукты = Test product")
+    report = check.check_model({"year": 2027, "items": [visible, hidden, {"kind": "decision"}],
+                                "directions": [{"events": [visible]}]}, PORTAL, "test")
+    assert report["checked_topics"] == 1 and not report["duplicate_pairs"]
+    row, = report["rows"]
+    assert row["revision"] == 2 and row["crm_amount"] == 1
+    assert [i["id"] for i in row["deals"][0]["invoices"]] == [1]
+    coverage = report["coverage"]
+    assert not coverage["problems"]
+    assert Decimal(coverage["total_rub"]) == Decimal("5032734.13")
+    assert [(d["id"], d["partial"]) for d in coverage["deals"]] == [(30, False), (60, False), (10, True)]
+    fallback, whole, partial = coverage["deals"]
+    assert fallback["uses_deal_amount"] and not fallback["invoices"]
+    assert whole["title"] == "Entirely missing" and whole["amount_rub"] == "31234"
+    assert partial["amount_rub"] == "1500.13" and len(partial["invoices"]) == 1
+    assert partial["invoices"][0]["url"] == PORTAL + "/crm/type/31/details/5/"
+    assert len([c for c in crm["calls"] if c[0] == 2]) == 1
+    assert len([c for c in crm["calls"] if c[0] == 31 and ">=begindate" in c[1]]) == 1
+
+
+def test_coverage_even_without_any_topics_skips_zero_totals_and_other_years(crm):
+    crm["invoices"].append({**crm["invoices"][0], "id": 5, "net": "-1000000"})
+    result = check.reconcile([], 2027, PORTAL, "test", check_coverage=True)
+    assert not result["rows"]
+    assert [d["id"] for d in result["coverage"]["deals"]] == [30, 20]
+    assert result["coverage"]["total_rub"] == "7500000"
+
+
+def test_coverage_excluded_deal_without_invoices_can_be_assigned_to_another_topic(crm):
+    note = "CRM: Воронка = Pipeline B; Стадия = Next year budget\n- CRM: Продукты = Test product"
+    crm["deals"][2]["product"] = [5]
+    topics = [topic(id="excluded", note=note, url=""), topic(id="included", url=PORTAL + "/crm/deal/details/30/")]
+    result = check.reconcile(topics, 2027, PORTAL, "test", check_coverage=True)
+    assert [row["crm_amount"] for row in result["rows"]] == [0, 5]
+    assert [d["id"] for d in result["coverage"]["deals"]] == [20, 10]
+    assert not result["duplicate_pairs"]
+    assert [call[1] for call in crm["calls"] if call[0] == 2] == [{}]
+
+
+def test_coverage_never_claims_missing_assignments_if_selection_failed(crm):
+    bad = topic(note="CRM: Воронка = Missing; Стадия = Unknown")
+    coverage = check.reconcile([bad], 2027, PORTAL, "test", check_coverage=True)["coverage"]
+    assert coverage["problems"] and coverage["total_rub"] is None and not coverage["deals"]
+
+
+def test_unknown_unassigned_invoice_amount_is_not_shown_as_zero(crm):
+    crm["invoices"][1]["net"] = None
+    coverage = check.reconcile([topic()], 2027, PORTAL, "test", check_coverage=True)["coverage"]
+    assert "№2" in coverage["problems"][0]
+    assert [deal["id"] for deal in coverage["deals"]] == [30]
+
+
+def test_missing_deal_status_never_assumes_open(crm):
+    crm["deals"][2].pop("closed")
+    coverage = check.reconcile([], 2027, PORTAL, "test", check_coverage=True)["coverage"]
+    assert coverage["problems"] and [deal["id"] for deal in coverage["deals"]] == [20, 10]
+
+
+@pytest.mark.parametrize("broken_batch", [False, True])
+def test_crm_page_batch_keeps_filter_and_falls_back_if_incomplete(monkeypatch, broken_batch):
+    from urllib.parse import parse_qs, urlsplit
+
+    calls = []
+    def page(start):
+        return {"items": [{"id": i} for i in range(start, min(start + 50, 537))]}
+
+    def rest(portal, credential, method, payload, timeout):
+        calls.append(method)
+        if method == "crm.item.list":
+            start = payload["start"]
+            return {"result": page(start), "total": 537, **({"next": start + 50} if start + 50 < 537 else {})}
+        assert method == "batch"
+        assert len(payload["cmd"]) == 10
+        pages = {}
+        for key, command in payload["cmd"].items():
+            params = parse_qs(urlsplit(command).query)
+            assert params["filter[>=begindate]"] == ["2027-01-01"]
+            assert params["filter[@parentId2][1]"] == ["20"]
+            assert params["select[0]"] == ["id"]
+            pages[key] = page(int(params["start"][0]))
+        if broken_batch:
+            pages.pop("page_100")
+        return {"result": {"result": pages}}
+
+    monkeypatch.setattr(check.crm, "callBitrixRestMethod", rest)
+    result = check.crm.fetchAllBitrixCrmItems(PORTAL, "test", entityTypeId=31, selectFields=["id"],
+        filters={">=begindate": "2027-01-01", "@parentId2": [10, 20]}, batchPages=True)
+    assert [item["id"] for item in result["items"]] == list(range(537))
+    assert len(calls) == (12 if broken_batch else 2)
+
+
+def test_missing_pages_after_batch_failure_never_look_like_a_complete_selection(monkeypatch):
+    def rest(portal, credential, method, payload, timeout):
+        if method == "batch":
+            return {"result": {"result_error": {"page_50": "unavailable"}}}
+        if not payload["start"]:
+            return {"total": 80, "next": 50, "result": {"items": [{"id": i} for i in range(50)]}}
+        return {"result": {"items": []}}
+
+    monkeypatch.setattr(check.crm, "callBitrixRestMethod", rest)
+    with pytest.raises(RuntimeError, match="Неполная выборка"):
+        check.crm.fetchAllBitrixCrmItems(PORTAL, "test", entityTypeId=2, selectFields=["id"], batchPages=True)

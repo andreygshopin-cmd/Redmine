@@ -29,7 +29,7 @@
   let collapsedDirections = new Set(), preferencesReady = false, savedYear = null;
   let preferenceQueue = Promise.resolve(), preferenceRequest = 0;
   let crmController = null, crmReport = null, deviationSaveTimer = null;
-  let crmDealsController = null;
+  let crmDealsController = null, crmCheckPending = null;
   function saveDeviation() {
     clearTimeout(deviationSaveTimer);
     const value=deviationThreshold();
@@ -58,19 +58,23 @@
       return `<tr><td>${esc(model.items.find(item=>item.id===row.direction_id)?.name || "")}</td><td><button class="topic-link" data-crm-topic="${esc(row.id)}">${esc(row.name)}</button><div>Сделок: ${row.deal_count} · счетов: ${row.invoice_count}</div>${fallback.length ? `<details class="fallback-deals"><summary>Без счетов: ${fallback.length} · ${fmt(row.fallback_deal_amount)} млн ₽ из сумм сделок</summary><ul>${fallback.map(deal=>`<li><a href="${esc(deal.url)}" target="_blank" rel="noopener noreferrer">№${esc(deal.id)} · ${esc(deal.title)}</a> — ${fmt(Number(deal.amount_rub)/1000000)} млн ₽</li>`).join("")}</ul></details>` : ''}${row.problems.length ? `<p class="check-problem">${row.problems.map(esc).join("; ")}</p>` : ''}</td><td class="number">${fmt(row.topic_amount)}</td><td class="number">${total === null ? '—' : fmt(total)}</td><td class="number">${row.problems.length ? '—' : row.zero_base ? '∞' : fmt(row.deviation_percent)}</td></tr>`;
     }).join("")}</tbody></table>` : '';
   }
-  async function loadCrmCheck() {
+  function loadCrmCheck() {
+    crmCheckPending = fetchCrmCheck();
+  }
+  async function fetchCrmCheck() {
     if (!model) return;
     crmController?.abort();
     const active = new AbortController(); crmController = active;
     const requestedModel = model;
     crmReport = null; $("crmCheckRows").innerHTML="";
+    $("crmCoverage").hidden = true;
     $("crmDuplicates").hidden=true; $("crmDuplicates").innerHTML="";
     $("crmCheckStatus").textContent="Получаем сделки и счета из CRM…";
     $("refreshCrm").disabled=true;
     try {
       const result = await (await api(`/api/year-model/crm-check?${currentQuery}`,{signal:active.signal})).json();
       if (crmController !== active || model !== requestedModel) return;
-      crmReport=result; renderCrmCheck();
+      crmReport=result; renderCrmCheck(); renderCoverage(result.coverage);
     } catch(error) {
       if (error.name !== "AbortError" && crmController === active) $("crmCheckStatus").textContent=`Сверка не выполнена. ${error.message}`;
     } finally {
@@ -155,7 +159,8 @@
       $('year').reportValidity(); $('asOf').reportValidity(); return;
     }
     controller?.abort();
-    crmController?.abort(); crmController=null; crmReport=null;
+    crmController?.abort(); crmController=null; crmReport=null; crmCheckPending=null;
+    $("crmCoverage").hidden=true;
     $("crmDuplicates").hidden=true; $("crmDuplicates").innerHTML="";
     $("crmCheckRows").innerHTML=""; $("crmCheckStatus").textContent="Ожидаем загрузку модели…"; $("refreshCrm").disabled=true;
     const active = new AbortController(); controller = active;
@@ -312,12 +317,12 @@
     ["CRM: Воронка = КОТ; Стадия = В бюджете на след. год", "Сделки с указанными воронкой и стадией."],
     ["https://sms-it.bitrix24.ru/crm/deal/details/ID/", "Отдельная сделка. Замените ID ее номером."],
     ["//CRM: Воронка=КОТ;Стадия=В бюджете на след. год", "Комментарий: вся строка игнорируется, в том числе ссылки."],
-    ["-CRM: Продукты = КОТ ПОДДЕРЖКА", "Исключить сделки, у которых есть счета этого продукта в выбранном году, и подходящие счета без сделки."],
+    ["-CRM: Продукты = КОТ ПОДДЕРЖКА", "Если продукт есть в поле «Продукты» сделки, исключить ее целиком. Иначе исключить только счета с этим продуктом для отчета."],
     ["-CRM: Воронка = КОТ; Стадия = В бюджете на след. год", "Исключить сделки указанной воронки и стадии."],
     ["-https://sms-it.bitrix24.ru/crm/deal/details/35355/", "Исключить отдельную сделку. Замените номер на нужный."],
   ];
   function crmNoteLegend() {
-    return `<section class="crm-note-help full" aria-label="Форматы примечания CRM"><strong>Привязка темы к CRM</strong><p>Нажмите на формат, чтобы вставить его первой строкой. Затем укажите нужные значения.</p>${crmNoteTemplates.map(([template,description],index)=>`<div><button type="button" class="crm-note-template" data-crm-template="${index}" title="Вставить первой строкой">${esc(template)}</button><small>${esc(description)}</small></div>`).join("")}<p>Обычные строки объединяют источники без повторов. Строки с // не учитываются. Строки с минусом исключают сделки со всеми их счетами из этой темы и проверки общих сделок, независимо от порядка строк.</p></section>`;
+    return `<section class="crm-note-help full" aria-label="Форматы примечания CRM"><strong>Привязка темы к CRM</strong><p>Нажмите на формат, чтобы вставить его первой строкой. Затем укажите нужные значения.</p>${crmNoteTemplates.map(([template,description],index)=>`<div><button type="button" class="crm-note-template" data-crm-template="${index}" title="Вставить первой строкой">${esc(template)}</button><small>${esc(description)}</small></div>`).join("")}<p>Обычные строки объединяют источники без повторов. Строки с // не учитываются. Исключения действуют только в этой теме, независимо от порядка строк.</p></section>`;
   }
   function closeCrmDeals() {
     crmDealsController?.abort(); crmDealsController=null;
@@ -337,21 +342,34 @@
     return `<table class="crm-invoices"><thead><tr><th>ID счета</th><th>Название счета</th>
       <th class="number">Без НДС, ₽</th></tr></thead><tbody>${rows}</tbody></table>`;
   }
-  function crmDealRows(deal) {
+  function crmDealRows(deal, coverage=false) {
     const invoices = deal.invoices || [];
-    const rowId = `crm-invoices-${deal.id ?? "unlinked"}`;
+    const rowId = `crm-${coverage ? "missing" : "invoices"}-${deal.id ?? "unlinked"}`;
+    const amount = coverage ? invoiceRub.format(deal.amount_rub) : crmAmount(deal.amount);
     let title = esc(deal.title);
     if (invoices.length) {
       title = `<button type="button" class="crm-invoice-toggle" aria-expanded="false" aria-controls="${rowId}">
-        <span>${title}<small class="crm-deal-amount-source">Счетов: ${invoices.length}</small></span></button>`;
+        <span>${title}<small class="crm-deal-amount-source">${deal.partial ? "Частично учтена. Осталось счетов" : "Счетов"}: ${invoices.length}</small></span></button>`;
     } else if (deal.uses_deal_amount) {
       title += '<small class="crm-deal-amount-source">Сумма сделки (нет счетов)</small>';
     } else if (deal.amount === 0) {
       title += '<small class="crm-deal-amount-source">Нет счетов за выбранный год</small>';
     }
     return `<tr><td>${deal.id == null ? "—" : crmLink(deal)}</td><td>${title}</td>
-      <td class="number">${crmAmount(deal.amount)}</td></tr>` + (invoices.length
+      <td class="number">${amount}</td></tr>` + (invoices.length
       ? `<tr id="${rowId}" hidden><td colspan="3" class="crm-invoice-detail">${crmInvoiceTable(invoices)}</td></tr>` : "");
+  }
+  function renderCoverage(coverage) {
+    if (!coverage) return;
+    const {deals, problems, total_rub} = coverage;
+    const total = total_rub == null ? "" : ` · ${invoiceRub.format(total_rub)} ₽`;
+    $("crmCoverageTitle").textContent = total_rub == null ? "Неучтенные сделки: проверка не завершена"
+      : `Неучтенные сделки: ${deals.length}${total}${problems.length ? " (неполные данные)" : ""}`;
+    $("crmCoverageProblems").textContent = problems.join("; ");
+    $("crmCoverageBody").innerHTML = deals.length ? `<table><thead><tr><th>ID</th><th>Название сделки</th>
+      <th class="number">Не учтено, ₽</th></tr></thead><tbody>${deals.map(deal=>crmDealRows(deal,true)).join("")}</tbody>
+      <tfoot><tr><td colspan="2">Итого по списку</td><td class="number">${invoiceRub.format(total_rub)}</td></tr></tfoot></table>` : "";
+    $("crmCoverage").hidden = false;
   }
   async function showCrmDeals() {
     if (!model || editing?.kind !== "topic" || crmDealsController) return;
@@ -363,13 +381,23 @@
     $("crmDealsBody").innerHTML = "";
     $("crmDealsDialog").showModal();
     try {
-      const result = await (await api("/api/year-model/crm-deals", {
+      const item = editing.item;
+      const saved = item && (item.note || "").replace(/\r\n?/g,"\n") === payload.note;
+      if (saved && crmController && !crmReport) {
+        $("crmDealsStatus").textContent = "Ждём текущую сверку CRM…";
+        await crmCheckPending;
+        if (crmDealsController !== active) return;
+      }
+      const checked = saved && crmReport?.year === payload.year && crmReport.rows.find(row=>
+        row.id === item.id && row.revision === item.revision && row.deals && !row.problems.length);
+      const result = checked || await (await api("/api/year-model/crm-deals", {
         method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload), signal:active.signal,
       })).json();
       if (crmDealsController !== active) return;
       const deals = result.deals || [], problems = result.problems || [];
-      $("crmDealsStatus").textContent = `Год: ${result.year}. Сделок: ${deals.length}. ${problems.length ? "Проверьте предупреждения; данные могут быть неполными." : ""}`;
-      const dealRows = deals.map(crmDealRows).join("");
+      const source = checked ? `По сверке ${timestamp(crmReport.checked_at)} (Самара).` : "";
+      $("crmDealsStatus").textContent = `Год: ${payload.year}. Сделок: ${deals.length}. ${problems.length ? "Проверьте предупреждения; данные могут быть неполными." : source}`;
+      const dealRows = deals.map(deal=>crmDealRows(deal)).join("");
       const unlinked = result.unlinked_invoice_count ? crmDealRows({
         title:"Счета без сделки", amount:result.unlinked_invoice_amount, invoices:result.unlinked_invoices,
       }) : "";
@@ -557,13 +585,13 @@
   $("addDirection").addEventListener("click",()=>openEditor("direction"));
   $("editForm").addEventListener("submit",event=>{event.preventDefault();save();});
   ["closeCrmDeals","cancelCrmDeals"].forEach(id=>$(id).addEventListener("click",closeCrmDeals));
-  $("crmDealsBody").addEventListener("click",event=>{
+  document.querySelectorAll(".crm-deals-list").forEach(list=>list.addEventListener("click",event=>{
     const toggle = event.target.closest(".crm-invoice-toggle");
     if (!toggle) return;
     const detail = $(toggle.getAttribute("aria-controls"));
     detail.hidden = !detail.hidden;
     toggle.setAttribute("aria-expanded", String(!detail.hidden));
-  });
+  }));
   $("crmDealsDialog").addEventListener("cancel",event=>{event.preventDefault();closeCrmDeals();});
   $("editFields").addEventListener("input",event=>{
     const input=event.target;
