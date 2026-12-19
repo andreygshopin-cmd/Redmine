@@ -41,9 +41,10 @@ main{padding:22px 24px 36px}
 #crmCoverageBody table{min-width:0;margin:0}
 #crmCoverageBody th:nth-child(2){width:auto}
 #crmCoverageBody>table>thead th:last-child{width:clamp(14ch,30%,24ch)}
-.crm-coverage-deal{display:flex;align-items:center;gap:8px 14px;justify-content:space-between}
-.crm-coverage-deal .crm-invoice-toggle{min-width:0}
-.crm-coverage-deal .button{flex:none;padding:6px 12px;color:var(--blue);font-size:13px}
+.crm-coverage-deal{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;justify-content:space-between}
+.crm-coverage-deal .crm-invoice-toggle{min-width:0;flex:1 1 200px}
+.crm-deal-actions{display:flex;flex-wrap:wrap;gap:6px;max-width:100%}
+.crm-deal-actions .button{padding:6px 12px;color:var(--blue);font-size:13px;white-space:normal}
 #crmCheckRows{overflow:auto}
 .crm-check table{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:14px;min-width:720px;font-size:14px}
 .crm-check th,.crm-check td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;overflow-wrap:anywhere}
@@ -198,8 +199,17 @@ button.team-cost:hover{background:#eaf3f8;color:var(--blue)}
 dialog{border:1px solid var(--line);border-radius:12px;padding:0;width:640px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);overflow:hidden;color:var(--text);box-shadow:0 20px 90px #16324a40}
 dialog[open]{display:flex;flex-direction:column}
 dialog.event-editor{height:min(900px,calc(100dvh - 24px))}
-#editForm{display:flex;flex-direction:column;flex:1;min-height:0;max-height:calc(100dvh - 26px)}
-#editorBody{min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 22px 18px}
+#editForm,#linkDealForm{display:flex;flex-direction:column;flex:1;min-height:0;max-height:calc(100dvh - 26px)}
+#editorBody,.link-deal-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 22px 18px}
+#linkDealSource{margin:0 0 14px;overflow-wrap:anywhere;font-weight:500;color:var(--blue)}
+#linkDealChoices{max-height:40dvh;overflow:auto;overscroll-behavior:contain;margin:12px 0}
+#linkDealChoices label{display:flex;align-items:center;gap:10px;padding:9px 10px;border-bottom:1px solid var(--line);font-size:15px;cursor:pointer;overflow-wrap:anywhere}
+#linkDealChoices label:hover{background:#f5f8fa}
+#linkDealChoices label:has(:checked){background:#e8f4fa}
+#linkDealChoices input{flex:none;accent-color:var(--blue)}
+#linkDealChoices small{display:block;color:var(--muted);margin-top:3px}
+#linkDealError:empty,#linkDealEmpty:empty{display:none}
+#linkDealEmpty{margin-bottom:12px;color:var(--blue)}
 dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 .dialog-heading{display:flex;align-items:center;justify-content:space-between;flex-shrink:0;padding:20px 22px}
 .dialog-heading h2{font-size:22px;margin:0;font-weight:500}
@@ -275,8 +285,8 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 
 }
 @media(max-width:600px){.page-heading span{display:none}
-.crm-coverage-deal{flex-direction:column;align-items:flex-start}
-.crm-coverage-deal .button{padding:5px 8px;white-space:normal}
+.crm-deal-actions .button{padding:5px 8px}
+#crmCoverageBody>table>thead th:last-child{width:12ch}
 #crmDealsBody{padding-inline:8px}
 .crm-deals-list td,.crm-deals-list th{padding:7px 4px}
 .crm-deals-list th:first-child,.crm-deals-list .crm-invoices th:first-child{width:7ch}
