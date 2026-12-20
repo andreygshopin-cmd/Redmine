@@ -377,11 +377,15 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     return `<section class="crm-note-help full" aria-label="Форматы примечания CRM"><strong>Привязка темы к CRM</strong>
       <p>Нажмите на формат, чтобы добавить строку в конец примечания. Затем укажите нужные значения.</p>
       <p><span class="crm-valid">Зелёный: правило проверено.</span> <span class="crm-invalid">Красный: ошибка в записи или значение не найдено.</span> Используются срезы на выбранную дату.</p>
-      <div class="crm-filter-options">
-        <label>Группа стадий<select id="crmStageGroup"><option>Сделка в работе</option><option>Сделка успешна</option><option>Сделка провалена</option></select></label>
-        <label>Сделки с счетами<select id="crmInvoiceMode"><option>Любые</option><option>С счетами</option><option>Без счетов</option></select></label>
-      </div>
-      <p>Выбор меняет только новые строки CRM. По умолчанию берём сделки в работе с любым наличием счетов. Наличие счетов проверяем за все годы, суммы счетов берём за год плана.</p>
+      <details class="crm-advanced-options">
+        <summary>Расширенные настройки</summary>
+        <p>При выборе групп сделок и наличия счетов в форматах появятся дополнительные возможности</p>
+        <div class="crm-filter-options">
+          <label>Группа стадий<select id="crmStageGroup"><option>Сделка в работе</option><option>Сделка успешна</option><option>Сделка провалена</option></select></label>
+          <label>Сделки с счетами<select id="crmInvoiceMode"><option>Любые</option><option>С счетами</option><option>Без счетов</option></select></label>
+        </div>
+        <p>Выбор меняет только новые строки CRM. По умолчанию берём сделки в работе с любым наличием счетов. Наличие счетов проверяем за все годы, суммы счетов берём за год плана.</p>
+      </details>
       ${crmNoteTemplates.map(([template,description,kind],index)=>`<div><button type="button" class="crm-note-template" data-crm-template="${index}" title="${kind === "reference" ? "Выбрать направление и дело" : "Добавить в конец примечания"}">${esc(crmTemplate(template, "Сделка в работе", "Любые"))}</button><small>${esc(description)}</small></div>`).join("")}
       <p>Проверяем каждое значение в полях «КОТ ПРОДУКТЫ», «Продукты», «Продукты (энергетика)». Результаты объединяем без повторов. Исключения действуют только в этой теме, независимо от порядка строк.</p></section>`;
   }

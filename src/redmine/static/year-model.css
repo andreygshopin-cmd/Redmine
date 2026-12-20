@@ -287,6 +287,8 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 .crm-note-help p{margin:4px 0 8px;color:var(--muted)}
 .crm-note-help p:last-child{margin:8px 0 0}
 .crm-note-help>div{margin-top:8px}
+.crm-advanced-options{padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:#fff}
+.crm-advanced-options summary{cursor:pointer;color:var(--blue);font-weight:600}
 .crm-filter-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:10px}
 .crm-filter-options select{width:100%;min-width:0}
 .crm-note-help small{display:block;color:var(--muted);margin-top:2px}
