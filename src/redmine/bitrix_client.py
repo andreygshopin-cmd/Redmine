@@ -19,6 +19,7 @@ BITRIX_DEALS_SELECT_FIELDS = [
     "id",
     "title",
     "stageId",
+    "stageSemanticId",
     "assignedById",
     "opportunity",
     "currencyId",

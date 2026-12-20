@@ -56,7 +56,11 @@ def crm(monkeypatch):
         for raw, item in zip(state["invoices"], normalized):
             item["amount_without_vat"] = raw.get("net")
             invoices[item["item_id"]] = store._snapshot_item(item)
-        return store.CrmSnapshots(as_of, as_of, deals, invoices, state.get("stage_catalog", {}))
+        catalog = {}
+        for deal in deals.values():
+            cat = str(deal["category_id"] or 0)
+            catalog.setdefault(cat, {})[deal["stage_id"]] = {"semantics": "P", "name": deal["stage_name"]}
+        return store.CrmSnapshots(as_of, as_of, deals, invoices, state.get("stage_catalog", catalog))
 
     monkeypatch.setattr(store, "read_crm_snapshots", snapshots)
     return state

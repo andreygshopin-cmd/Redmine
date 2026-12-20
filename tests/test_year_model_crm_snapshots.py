@@ -39,7 +39,8 @@ def saved_model(environment, monkeypatch):
             amount_without_vat REAL, currency_id TEXT, kot_products TEXT, products TEXT, energy_products TEXT,
             product_labels TEXT)""")
         conn.exec_driver_sql("""INSERT INTO bitrix_deal_snapshot_runs VALUES
-            (20, '2026-10-01', 1, NULL), (10, '2026-10-11', 1, NULL)""")
+            (20, '2026-10-01', 1, '{"2":{"A":{"name":"В работе","semantics":"P"}}}'),
+            (10, '2026-10-11', 1, '{"2":{"B":{"name":"Подписано","semantics":"P"}}}')""")
         conn.exec_driver_sql("""INSERT INTO bitrix_crm_snapshot_runs VALUES
             (5, '2026-10-03', 'invoice', 2), (6, '2026-10-04', 'lead', 0),
             (3, '2026-10-09', 'invoice', 1)""")
@@ -80,11 +81,29 @@ def test_check_preview_copy_and_excel_use_the_same_as_of_snapshots(
     assert deal[1] == title and deal[3:6] == (amount, 42, customer)
 
 
+def test_old_snapshot_without_groups_never_returns_a_misleading_total(saved_model):
+    client, engine, direction, note = saved_model
+    with engine.begin() as conn:
+        conn.exec_driver_sql("UPDATE bitrix_deal_snapshot_runs SET stage_catalog = NULL WHERE id = 20")
+    params = {"year": 2027, "as_of": "2026-10-04"}
+    row, = client.get("/api/year-model/crm-check", params=params).json()["rows"]
+    assert row["crm_amount"] is None and "новый срез" in row["problems"][0]
+    for line in (note, "CRM: Группа стадий = Сделка успешна", "CRM: Стадия = Пустая стадия"):
+        preview = client.post("/api/year-model/crm-deals", json={**params, "note": line}).json()
+        assert preview["crm_amount"] is None and preview.get("copy_amount") is None
+        rule, = client.post("/api/year-model/crm-note-validation", json={**params, "note": line}).json()["lines"]
+        assert "новый срез" in rule["error"]
+    response = client.get(f"/api/year-model/directions/{direction}/export", params=params)
+    sheet = load_workbook(BytesIO(response.content)).active
+    entry, = (r for r in sheet.values if r[1] == "План")
+    assert entry[3] is None and "новый срез" in entry[9]
+
+
 def test_stage_filter_uses_order_saved_with_each_deal_run(saved_model):
     client, engine, _, _ = saved_model
     with engine.begin() as conn:
         for run, stage, order in [(20, "A", 10), (10, "B", 30)]:
-            catalog = {"2": {stage: {"name": "В работе", "sort": order},
+            catalog = {"2": {stage: {"name": "В работе", "sort": order, "semantics": "P"},
                              "EMPTY": {"name": "В бюджете на след. год", "sort": 20}}}
             conn.execute(text("UPDATE bitrix_deal_snapshot_runs SET stage_catalog = :catalog WHERE id = :id"),
                          {"catalog": json.dumps(catalog), "id": run})

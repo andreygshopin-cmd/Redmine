@@ -5520,7 +5520,7 @@ def createBitrixDealSnapshot(
     ensureBitrixDealSnapshotTables()
     normalizedDeals: list[dict[str, object]] = []
     dictionaryValues = dictionaries or {}
-    stageCatalog = json.dumps(dictionaryValues.get("stage_catalog") or {}, ensure_ascii=False)
+    stageCatalog = {key: dict(stages) for key, stages in (dictionaryValues.get("stage_catalog") or {}).items()}
     stageNames = dictionaryValues.get("stage_names") or {}
     categoryNames = dictionaryValues.get("category_names") or {}
     assignedByNames = dictionaryValues.get("assigned_by_names") or {}
@@ -5531,6 +5531,13 @@ def createBitrixDealSnapshot(
             continue
         categoryId = _toIntOrNone(deal.get("categoryId"))
         stageId = str(deal.get("stageId") or "")
+        stageName = stageNames.get(f"{categoryId or 0}:{stageId}") or stageNames.get(stageId)
+        semantic = str(deal.get("stageSemanticId") or "").upper()
+        if stageId and semantic in {"P", "S", "F"}:
+            stages = stageCatalog.setdefault(str(categoryId or 0), {})
+            entry = stages.get(stageId, {"name": stageName or stageId, "sort": None})
+            if not entry.get("semantics"):
+                stages[stageId] = {**entry, "semantics": semantic}
         assignedById = _toIntOrNone(deal.get("assignedById"))
         companyId = _toIntOrNone(deal.get("companyId"))
         products = bitrixProductLabels(deal, productFields or {})
@@ -5541,7 +5548,7 @@ def createBitrixDealSnapshot(
                 "products": ", ".join(products) or None,
                 "product_labels": json.dumps(products, ensure_ascii=False) if productFields else None,
                 "stage_id": stageId,
-                "stage_name": stageNames.get(f"{categoryId or 0}:{stageId}") or stageNames.get(stageId),
+                "stage_name": stageName,
                 "assigned_by_id": assignedById,
                 "assigned_by_name": assignedByNames.get(assignedById or 0),
                 "opportunity": _toFloatOrNone(deal.get("opportunity")),
@@ -5556,6 +5563,7 @@ def createBitrixDealSnapshot(
             }
         )
 
+    stageCatalogJson = json.dumps(stageCatalog, ensure_ascii=False)
     with engine.begin() as connection:
         existingRunId = connection.execute(
             text(
@@ -5589,7 +5597,7 @@ def createBitrixDealSnapshot(
                     WHERE id = :snapshot_run_id
                     """
                 ),
-                {"snapshot_run_id": snapshotRunId, "total_deals": len(normalizedDeals), "stage_catalog": stageCatalog},
+                {"snapshot_run_id": snapshotRunId, "total_deals": len(normalizedDeals), "stage_catalog": stageCatalogJson},
             )
         else:
             snapshotRunId = int(
@@ -5601,7 +5609,7 @@ def createBitrixDealSnapshot(
                         RETURNING id
                         """
                     ),
-                    {"captured_for_date": capturedForDate, "total_deals": len(normalizedDeals), "stage_catalog": stageCatalog},
+                    {"captured_for_date": capturedForDate, "total_deals": len(normalizedDeals), "stage_catalog": stageCatalogJson},
                 ).scalar_one()
             )
 

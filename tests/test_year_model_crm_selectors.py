@@ -231,6 +231,77 @@ def test_kot_pipeline_excludes_either_selected_deal_product(crm, product, expect
     assert [deal["id"] for deal in preview["deals"]] == expected
 
 
+@pytest.fixture
+def grouped(crm):
+    crm["stage_catalog"] = {
+        "2": {"C2:BUDGET": {"name": "В бюджете", "sort": 10, "semantics": "P"},
+              "C2:SIGNED": {"name": "Подписан", "sort": 20, "semantics": "S"},
+              "C2:LOST": {"name": "Нет потребности", "sort": 30, "semantics": "F"}},
+        "3": {"C3:BUDGET": {"name": "В бюджете", "sort": 10, "semantics": "P"}},
+    }
+    crm["deals"].extend([{**crm["deals"][0], "id": 40, "stageId": "C2:LOST"},
+                         {**crm["deals"][0], "id": 50}])
+    for deal in crm["deals"]:
+        deal.update(company_name="Магнит", product=[5])
+    crm["invoices"].extend([{**crm["invoices"][0], "id": 5, "parentId2": 40},
+                            {**crm["invoices"][2], "id": 6, "parentId2": 50}])
+    return crm
+
+
+@pytest.mark.parametrize("line,ids,amount", [
+    ("Стадия >= В бюджете", [10, 30, 50], 6),
+    ("Группа стадий = Сделка в работе; Сделки с счетами = Любые", [10, 30, 50], 6),
+    ("Сделки с счетами = С счетами", [10, 50], 1),
+    ("Сделки с счетами = Без счетов", [30], 5),
+    ("Группа стадий = Сделка успешна", [20], 2.5),
+    ("Воронка = Pipeline A; Группа стадий = Сделка провалена", [40], 1),
+    ("Стадия >= В бюджете; Группа стадий = Сделка успешна; Сделки с счетами = С счетами", [20], 2.5),
+    ("Сделки со счетами=без счётов; Название компании=магнит", [30], 5),
+    ("Название компании = Магнит; Группа стадий = Сделка успешна; Сделки с счетами = Без счетов", [], 0),
+    ("Продукты = Test product", [10], 1),
+    ("Продукты = Test product; Сделки с счетами = Без счетов", [30], 5),
+    ("Продукты = Test*; Группа стадий = Сделка провалена", [40], 1),
+])
+def test_group_and_invoice_fields_apply_to_each_rule(grouped, line, ids, amount):
+    note = "CRM: " + line
+    row, = report([topic(url="", note=note)])["rows"]
+    assert not row["problems"] and row["deal_ids"] == ids
+    assert row["crm_amount"] == amount
+    assert check.validate_note(note, "", 2027, AS_OF, PORTAL)["lines"] == [{"line": 1, "error": ""}]
+
+
+def test_separate_filters_do_not_mix_conditions_or_filter_explicit_links(grouped):
+    note = ("CRM: Группа стадий = Сделка успешна; Сделки с счетами = С счетами\n"
+            "CRM: Группа стадий = Сделка в работе; Сделки с счетами = Без счетов\n"
+            "CRM: Название компании = Магнит; Группа стадий = Сделка успешна\n"
+            + PORTAL + "/crm/deal/details/40/\n-CRM: Продукты = Test product")
+    row, = report([topic(url="", note=note)])["rows"]
+    assert row["deal_ids"] == [20, 40] and row["crm_amount"] == 3.5
+    result = check.preview_deals(note + "\n- CRM: Группа стадий = Сделка провалена", "", 2027, AS_OF, PORTAL)
+    assert [deal["id"] for deal in result["deals"]] == [20] and result["copy_amount"] == "2.5"
+
+
+@pytest.mark.parametrize("line", [
+    "Группа стадий = *", "Группа стадий = Сделка закрыта", "Сделки с счетами = Да",
+    "Сделки с счетами > Любые", "Группа стадий = Сделка успешна; Группа стадий = Сделка провалена",
+    "Продукты = Test product; Сделки с счетами = ", "Сделки с счетами = Любые; Название компании = ",
+])
+def test_invalid_optional_filters_are_not_treated_as_broader_matches(grouped, line):
+    note = "CRM: " + line
+    assert check.validate_note(note, "", 2027, AS_OF, PORTAL)["lines"][0]["error"]
+    row, = report([topic(url="", note=note)])["rows"]
+    assert row["problems"] and row["crm_amount"] is None
+
+
+def test_incomplete_group_data_only_blocks_relevant_filters(grouped):
+    del grouped["stage_catalog"]["3"]["C3:BUDGET"]["semantics"]
+    note = "CRM: Сделки с счетами = Без счетов"
+    result = check.preview_deals(note, "", 2027, AS_OF, PORTAL)
+    assert "новый срез" in result["problems"][0] and result["crm_amount"] is None
+    scoped = check.preview_deals(note + "; Воронка = Pipeline A", "", 2027, AS_OF, PORTAL)
+    assert scoped["crm_amount"] == 0 and not scoped["problems"]
+
+
 def test_pipeline_and_stage_are_an_exact_pair(crm):
     row = report([topic(note="CRM: Воронка = pipeline a; Стадия = next year budget", url="")])["rows"][0]
     assert row["deal_ids"] == [10]
@@ -252,6 +323,9 @@ def ordered_stages(crm):
               "C3:SIGNED": {"name": "Signed", "sort": 100}},
         "4": {"C4:SIGNED": {"name": "Signed", "sort": 500}},
     }
+    for stages in crm["stage_catalog"].values():
+        for stage in stages.values():
+            stage["semantics"] = "P"
     return crm
 
 
@@ -291,13 +365,13 @@ def test_unknown_order_and_ambiguous_stage_never_produce_a_partial_amount(ordere
     assert "неоднозначна" in check.validate_note(note, "", 2027, AS_OF, PORTAL)["lines"][0]["error"]
 
 
-def test_stage_alone_works_in_old_snapshots_but_order_requires_new_capture(crm):
+def test_stage_alone_works_with_groups_but_order_requires_new_capture(crm):
     row = report([topic(note="CRM: Стадия = Signed", url="")])["rows"][0]
     assert row["deal_ids"] == [20]
     note = "CRM: Продукты = Test product\n- CRM: Стадия < Signed"
     row = report([topic(note=note, url="")])["rows"][0]
-    assert row["crm_amount"] is None and "новый срез" in row["problems"][0]
-    assert "новый срез" in check.validate_note(note, "", 2027, AS_OF, PORTAL)["lines"][1]["error"]
+    assert row["crm_amount"] is None and "неполный порядок" in row["problems"][0]
+    assert "неполный порядок" in check.validate_note(note, "", 2027, AS_OF, PORTAL)["lines"][1]["error"]
 
 
 def test_multiple_pipelines_links_and_products_are_deduplicated(crm):

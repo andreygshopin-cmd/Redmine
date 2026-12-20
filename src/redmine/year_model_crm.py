@@ -1,5 +1,6 @@
 """Reconcile annual-plan topics against the Bitrix snapshots available on a business date."""
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from fnmatch import fnmatchcase
@@ -11,8 +12,65 @@ from urllib.parse import urlsplit
 from src.redmine import year_model_store as store
 
 
-SOURCE_FIELDS = ("products", "deal_ids", "pipelines", "companies")
+SOURCE_FIELDS = ("products", "deal_ids", "pipelines", "companies", "filters")
 STAGE_COMPARISONS = {">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le}
+STAGE_GROUPS = {"сделка в работе": "P", "сделка успешна": "S", "сделка провалена": "F"}
+INVOICE_MODES = {"любые": "any", "с счетами": "with", "со счетами": "with", "без счетов": "without"}
+MISSING_GROUP = "В срезе нет данных о группе стадий. Получите новый срез сделок."
+
+
+@dataclass(frozen=True)
+class CrmFilter:
+    """Conditions on a single CRM line are intersected before combining lines."""
+    pipeline: tuple | None = None
+    company: str | None = None
+    product: str | None = None
+    group: str | None = None
+    invoices: str = "any"
+
+
+def parse_filter(text, *, validate):
+    fields = {}
+    comparison = "="
+    for part in re.split(r"\s*;\s*", text.strip().removesuffix(";")):
+        match = re.fullmatch(r"([^<>:=]+?)\s*(>=|<=|=|>|<|:)\s*([^<>=\s].*)", part)
+        if not match:
+            # Legacy product notes may have free text after a semicolon.
+            if not validate and "продукты" in fields and not re.search(r"[<>=:]|группа\s+стадий|сделки\s+с", part, re.I):
+                continue
+            raise ValueError("проверьте формат условия «Поле = Значение»")
+        key = " ".join(match[1].casefold().replace("ё", "е").split()).replace("сделки со счетами", "сделки с счетами")
+        if key not in {"продукты", "название компании", "воронка", "стадия", "группа стадий", "сделки с счетами"}:
+            raise ValueError(f"неизвестное поле «{match[1]}»")
+        if key in fields:
+            raise ValueError(f"поле «{match[1]}» указано дважды")
+        op, value = match[2], match[3].strip()
+        if value.startswith(("«", '"')):
+            if not value.endswith("»" if value[0] == "«" else '"'):
+                raise ValueError("проверьте кавычки")
+            value = value[1:-1].strip()
+        if not value:
+            raise ValueError(f"заполните поле «{match[1]}»")
+        if key == "стадия" and op in STAGE_COMPARISONS:
+            if "*" in value:
+                raise ValueError("для сравнения по порядку укажите точную стадию без звёздочки")
+            comparison = op
+        elif op != "=" and not (key == "продукты" and op == ":"):
+            raise ValueError(f"для поля «{match[1]}» используйте «=»")
+        if key in ("группа стадий", "сделки с счетами"):
+            choices = STAGE_GROUPS if key == "группа стадий" else INVOICE_MODES
+            choice = " ".join(value.casefold().replace("ё", "е").split())
+            if choice not in choices:
+                raise ValueError(f"для поля «{match[1]}» выберите: {', '.join(choices)}")
+            value = choices[choice]
+        fields[key] = value
+    if fields.keys() == {"воронка"}:
+        raise ValueError("укажите стадию, группу стадий или наличие счетов для воронки")
+    pipeline = None
+    if "стадия" in fields or "воронка" in fields:
+        pipeline = (fields.get("воронка", "*"), fields.get("стадия", "*"), comparison)
+    return CrmFilter(pipeline, fields.get("название компании"), fields.get("продукты"),
+                     fields.get("группа стадий"), fields.get("сделки с счетами", "any"))
 
 
 def has_crm_reference(item):
@@ -26,47 +84,23 @@ def has_included_source(source):
 
 def parse_source_line(line, number, portal, problems, excluded=False, *, validate=False):
     prefix = "-CRM" if excluded else "CRM"
-    company = re.match(r"^CRM\s*:\s*Название\s+компании\b(.*)$", line, re.I)
-    if company:
-        value = company[1].strip()
-        name = value[1:].strip().removesuffix(";").strip() if value.startswith("=") else ""
-        if (name.startswith("«") and name.endswith("»")) or (name.startswith('"') and name.endswith('"')):
-            name = name[1:-1].strip()
-        if not name:
-            problems.append(f"Строка {prefix} №{number}: используйте «{prefix}: Название компании = Магнит»")
+    crm = re.match(r"^CRM\s*:\s*(.*)$", line, re.I)
+    if crm:
+        try:
+            rule = parse_filter(crm[1], validate=validate)
+        except ValueError as exc:
+            problems.append(f"Строка {prefix} №{number}: {exc}")
             return {}
-        return {"companies": {name}}
+        return {"filters": {rule}, "companies": {rule.company} if rule.company else set(),
+                "products": {rule.product} if rule.product else set(),
+                "pipelines": {rule.pipeline} if rule.pipeline else set()}
 
-    products, pipelines, deal_ids = set(), set(), set()
+    products, deal_ids = set(), set()
     for match in re.finditer(r'(?<!\w)(?:CRM[^\S\r\n]*:[^\S\r\n]*)?Продукты[^\S\r\n]*[:=][^\S\r\n]*(?:"([^"\r\n]+)"|«([^»\r\n]+)»|([^\r\n;]+))', line, re.I):
         value = next(value for value in match.groups() if value is not None)
         value = re.split(r"https?://", value, flags=re.I)[0].strip().rstrip("., ")
         if value:
             products.add(value)
-    if re.match(r"\s*CRM\s*:\s*(Воронка|Стадия)\b", line, re.I):
-        parts = re.split(r"\s*;\s*", re.sub(r"^\s*CRM\s*:\s*", "", line, flags=re.I).strip().rstrip(";"))
-        values = {}
-        comparison = "="
-        for part in parts:
-            match = re.fullmatch(r"\s*(Воронка|Стадия)\s*(>=|<=|=|>|<)\s*([^<>=\s].*?)\s*", part, re.I)
-            if not match or match[1].casefold() in values:
-                break
-            field = match[1].casefold()
-            value = match[3].strip('"«»').strip()
-            if not value or (field == "воронка" and match[2] != "="):
-                break
-            values[field] = value
-            if field == "стадия":
-                comparison = match[2]
-        else:
-            if "стадия" in values:
-                if comparison != "=" and "*" in values["стадия"]:
-                    problems.append(f"Строка {prefix} №{number}: для сравнения по порядку укажите точную стадию без звёздочки")
-                    return {}
-                pipelines.add((values.get("воронка", "*"), values["стадия"], comparison))
-        if not pipelines:
-            problems.append(f"Строка {prefix} №{number}: используйте «{prefix}: Стадия >= Название» или "
-                            f"«{prefix}: Воронка = Название; Стадия = Название»")
     for url in re.findall(r'https?://[^\s<>"\[\],;]+', line, re.I):
         try:
             parts = urlsplit(url.rstrip(".,;!)»"))
@@ -82,7 +116,7 @@ def parse_source_line(line, number, portal, problems, excluded=False, *, validat
                 deal_ids.add(int(match[1]))
         elif validate and re.search(r"/crm/deal/", parts.path, re.I):
             problems.append("Некорректная ссылка на сделку CRM: укажите числовой ID")
-    return {"products": products, "deal_ids": deal_ids, "pipelines": pipelines}
+    return {"products": products, "deal_ids": deal_ids, "filters": {CrmFilter(product=p) for p in products}}
 
 
 # Keep in sync with noteParts in year-model-crm.js. Only a leading // comments out a line.
@@ -269,7 +303,8 @@ def pipeline_deals(selectors, deals, stage_catalog):
         stages.setdefault(category, {})[stage_id] = item.get("stage_name") or ""
         stage_deals.setdefault((category, stage_id), set()).add(deal_id)
     for category, names in stages.items():
-        names.update({key: entry["name"] for key, entry in stage_catalog.get(str(category), {}).items()})
+        names.update({key: entry["name"] for key, entry in stage_catalog.get(str(category), {}).items()
+                      if entry.get("name")})
 
     for selector in selectors:
         pipeline, stage, comparison = selector
@@ -310,6 +345,88 @@ def pipeline_deals(selectors, deals, stage_catalog):
             location = f' в воронке «{pipeline}»' if pipeline != "*" else ""
             errors[selector] = f'В срезе нет стадии «{stage}»{location}'
     return matched, errors
+
+
+def stage_groups(snapshots):
+    groups = {key: set() for key in STAGE_GROUPS.values()}
+    unknown = set()
+    for deal_id, item in snapshots.deals.items():
+        stages = snapshots.stage_catalog.get(str(item.get("category_id") or 0), {})
+        semantic = stages.get(item.get("stage_id"), {}).get("semantics")
+        groups.get(semantic, unknown).add(deal_id)
+    return groups, unknown
+
+
+def invoice_scope(snapshots, year):
+    # Presence is independent of the year used for the monetary calculation.
+    with_invoices = {item["deal_id"] for item in snapshots.invoices.values() if item.get("deal_id")}
+    invoices = {key: item for key, item in snapshots.invoices.items()
+                if str(item.get("begin_date"))[:4] == str(year)}
+    return invoices, with_invoices
+
+
+def rule_selections(rules, snapshots, invoices, with_invoices):
+    """Resolve each distinct rule once. Keep whole deals separate from individual invoices."""
+    if not rules:
+        return {}
+    deals = snapshots.deals
+    groups, unknown = stage_groups(snapshots)
+    if not snapshots.stage_catalog or (deals and len(unknown) == len(deals)):
+        return {key: (set(), set(), [MISSING_GROUP]) for key in rules}
+    by_product = products_index(invoices) if any(r.product for r, _ in rules) else {}
+    deals_by_product = products_index(deals) if any(r.product and (neg or r.invoices == "without") for r, neg in rules) else {}
+    by_pipeline, pipeline_errors = pipeline_deals({r.pipeline for r, _ in rules if r.pipeline}, deals,
+                                                 snapshots.stage_catalog)
+    by_company = {}
+    if any(r.company for r, _ in rules):
+        for deal_id, deal in deals.items():
+            name = (deal.get("company_name") or "").strip()
+            if name:
+                by_company.setdefault(name.casefold(), set()).add(deal_id)
+    results = {}
+    for rule, negative in rules:
+        whole, selected, problems = set(), set(), []
+        results[rule, negative] = whole, selected, problems
+        if rule.pipeline in pipeline_errors:
+            problems.append(pipeline_errors[rule.pipeline])
+            continue
+        scope = by_pipeline[rule.pipeline].copy() if rule.pipeline else set(deals)
+        if rule.company:
+            scope.intersection_update(matching_ids(by_company, [rule.company]))
+        if rule.invoices == "with":
+            scope.intersection_update(with_invoices)
+        elif rule.invoices == "without":
+            scope.difference_update(with_invoices)
+        allowed = groups[rule.group or "P"]
+        if not rule.product:
+            if not scope.isdisjoint(unknown):
+                problems.append(MISSING_GROUP)
+                continue
+            whole.update(scope & allowed)
+            continue
+
+        # A product rule normally selects invoices. For deals with no invoices
+        # the only available product is the one recorded on the deal itself.
+        if negative or rule.invoices == "without":
+            whole.update(scope & matching_ids(deals_by_product, [rule.product]))
+        if rule.invoices != "without":
+            keep_unlinked = not (rule.group or rule.pipeline or rule.company) and rule.invoices == "any"
+            for invoice_id in matching_ids(by_product, [rule.product]):
+                parent = invoices[invoice_id].get("deal_id")
+                if parent and parent not in deals:
+                    problems.append(f"В срезе нет сделки №{parent} для проверки группы стадий.")
+                elif not parent and keep_unlinked:
+                    selected.add(invoice_id)
+                elif parent in scope:
+                    if parent in unknown:
+                        problems.append(MISSING_GROUP)
+                        break
+                    if parent in allowed:
+                        selected.add(invoice_id)
+        if not whole.isdisjoint(unknown):
+            problems.append(MISSING_GROUP)
+        whole.intersection_update(allowed)
+    return results
 
 
 def duplicate_topic_pairs(topics, topic_deals, portal):
@@ -380,31 +497,14 @@ def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_
     report["snapshot_dates"] = snapshots.dates
     deals = snapshots.deals
     include_deal_details = include_deal_details or check_coverage
-    selectors = {selector for key in needed for selector in sources[key]["pipelines"] | sources[key]["excluded_pipelines"]}
-    by_pipeline, pipeline_errors = pipeline_deals(selectors, deals, snapshots.stage_catalog)
-    by_company = {}
-    if any(sources[key]["companies"] or sources[key]["excluded_companies"] for key in needed):
-        for deal_id, deal in deals.items():
-            name = (deal.get("company_name") or "").strip()
-            if name:
-                by_company.setdefault(name.casefold(), set()).add(deal_id)
-
-    def deal_ids(source, prefix=""):
-        ids = matching_ids(by_company, source[prefix + "companies"])
-        ids.update(source[prefix + "deal_ids"])
-        for selector in source[prefix + "pipelines"]:
-            ids.update(by_pipeline.get(selector, ()))
-        return ids
-
-    with_invoices = {item["deal_id"] for item in snapshots.invoices.values() if item.get("deal_id")}
-    invoices = {key: item for key, item in snapshots.invoices.items()
-                if str(item.get("begin_date"))[:4] == str(year)}
+    invoices, with_invoices = invoice_scope(snapshots, year)
     by_deal = {}
     for invoice_id, item in invoices.items():
         if item.get("deal_id"):
             by_deal.setdefault(item["deal_id"], set()).add(invoice_id)
-    by_product = products_index(invoices)
-    deals_by_product = products_index(deals)
+    rules = {(rule, negative) for key in needed for negative, field in ((False, "filters"), (True, "excluded_filters"))
+             for rule in sources[key][field]}
+    selections = rule_selections(rules, snapshots, invoices, with_invoices)
     deal_products_known = not deals or any(item["product_labels"] is not None for item in deals.values())
     invoice_products_known = not invoices or any(item["product_labels"] is not None for item in snapshots.invoices.values())
 
@@ -414,24 +514,30 @@ def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_
         if topic_id not in needed or not has_included_source(source):
             continue
         problems = source["problems"]
-        problems.extend(pipeline_errors[key] for key in sorted(source["pipelines"] | source["excluded_pipelines"])
-                        if key in pipeline_errors)
         names = source["excluded_products"]
-        if names and not deal_products_known:
-            problems.append("В срезе сделок нет данных о продуктах. Исключения не проверены.")
-        if (names or source["products"]) and not invoice_products_known:
+        filters = source["filters"] | source["excluded_filters"]
+        if not deal_products_known and (names or any(r.product and r.invoices == "without" for r in filters)):
+            problems.append("В срезе сделок нет данных о продуктах. Отбор не проверен.")
+        if not invoice_products_known and any(r.product and r.invoices != "without" for r in filters):
             problems.append("В срезе счетов нет данных о продуктах. Отбор не проверен.")
-        excluded = deal_ids(source, "excluded_") | matching_ids(deals_by_product, names)
+        requested, excluded = source["deal_ids"].copy(), source["excluded_deal_ids"].copy()
+        selected, excluded_invoices = set(), set()
+        for negative, field, target_deals, target_invoices in (
+            (False, "filters", requested, selected), (True, "excluded_filters", excluded, excluded_invoices)
+        ):
+            for rule in source[field]:
+                ids, items, errors = selections[rule, negative]
+                target_deals.update(ids)
+                target_invoices.update(items)
+                problems.extend(error for error in errors if error not in problems)
         for target, line in references[topic_id].items():
             if sources[target]["problems"]:
                 problems.append(f"Строка №{line}: отбор сделок указанного дела неполный.")
             excluded.update(topic_deals.get(target, ()))
-        requested = deal_ids(source) - excluded
+        requested.difference_update(excluded)
         problems.extend(f"Сделка №{key} не найдена в срезе" for key in sorted(requested - deals.keys()))
-        # Product filters select individual invoices; the other sources select whole deals.
-        selected = matching_ids(by_product, source["products"])
         selected.update(set().union(*(by_deal.get(key, set()) for key in requested & deals.keys())))
-        selected.difference_update(matching_ids(by_product, names))
+        selected.difference_update(excluded_invoices)
         selected = {i for i in selected if invoices[i].get("deal_id") not in excluded}
         parents = {invoices[i]["deal_id"] for i in selected if invoices[i].get("deal_id")}
         if names and parents - deals.keys():
@@ -603,10 +709,11 @@ def draft_reference_errors(key, topics, source):
 def rule_format_error(line, parsed, problems):
     if problems:
         return re.sub(r"^Строка [^:]+: ", "", problems[0])
+    if parsed.get("filters") and re.match(r"^CRM\s*:", line, re.I):
+        return ""
     if re.match(r"^-?\s*Deal\b", line, re.I):
         return "Используйте «- Deal: Направление.Тема»."
-    if re.match(r"^-?\s*CRM\b", line, re.I) and not re.match(
-            r"^CRM\s*:\s*(?:Продукты\s*[:=]|Название\s+компании\s*=|Воронка\s*=|Стадия\s*[=<>])", line, re.I):
+    if re.match(r"^-?\s*CRM\b", line, re.I):
         return "Проверьте формат фильтра CRM."
     if not any(parsed.values()):
         return "Проверьте ссылку на сделку." if "/crm/deal" in line.lower() else "Укажите значение фильтра CRM."
@@ -638,21 +745,30 @@ def validate_note(note, url, year, as_of, portal, *, items=(), topic_id=None, na
         else:
             deals = snapshots.deals
             products = products_index(snapshots.invoices) if source["products"] or source["excluded_products"] else {}
-            deal_products = products_index(deals) if source["excluded_products"] else {}
+            deal_products = products_index(deals) if source["excluded_products"] or any(
+                r.product and r.invoices == "without" for r in source["filters"]) else {}
             companies = {item["company_name"] for item in deals.values() if item.get("company_name")}
-            _, pipeline_errors = pipeline_deals(source["pipelines"] | source["excluded_pipelines"], deals,
-                                                snapshots.stage_catalog)
+            filters = {(r, rules[n][1]) for n in pending for r in rules[n][2].get("filters", ())}
+            invoices, with_invoices = invoice_scope(snapshots, year)
+            selections = rule_selections(filters, snapshots, invoices, with_invoices)
             for number in pending:
                 _, negative, parsed, _ = rules[number]
                 problems = [f"Сделка №{i} не найдена в срезе." for i in sorted(parsed.get("deal_ids", set()) - deals.keys())]
-                problems.extend(pipeline_errors[p] for p in parsed.get("pipelines", ()) if p in pipeline_errors)
+                for rule in parsed.get("filters", ()):
+                    problems.extend(selections[rule, negative][2])
                 for company in parsed.get("companies", ()):
                     if not any(matches_name(value, company) for value in companies):
                         problems.append(f"Компания «{company}» не найдена в срезе.")
-                for product in sorted(parsed.get("products", ())):
-                    if matching_ids(products, [product]) or negative and matching_ids(deal_products, [product]):
+                for rule in parsed.get("filters", ()):
+                    product = rule.product
+                    if not product:
                         continue
-                    if snapshots.invoices and not any(products) or negative and deals and not any(deal_products):
+                    use_deals = negative or rule.invoices == "without"
+                    if rule.invoices != "without" and matching_ids(products, [product]):
+                        continue
+                    if use_deals and matching_ids(deal_products, [product]):
+                        continue
+                    if (rule.invoices != "without" and snapshots.invoices and not any(products)) or (use_deals and deals and not any(deal_products)):
                         problems.append("В срезе нет данных о продуктах для проверки.")
                     else:
                         problems.append(f"Продукт «{product}» не найден в срезе.")

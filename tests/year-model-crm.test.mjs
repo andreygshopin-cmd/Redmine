@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {appendNoteRule, checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, noteParts, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "../src/redmine/static/year-model-crm.js";
+import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, linkedDeals, newDealTopic, noteParts, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "../src/redmine/static/year-model-crm.js";
 
 const link = "https://crm.example.org/crm/deal/details/10/";
 const data = {name:"Поставка", direction_id:"d", amount:"2.00000001", confidence:"high",
@@ -49,6 +49,18 @@ test("group link keeps amount and notes, skips existing links and preserves comm
   assert.throws(()=>withDealLinks(updated,deals), /уже есть/);
   assert.deepEqual(linkedDeals(deals,note),[deals[0]]);
   assert.deepEqual(linkedDeals(deals,updated.note),deals);
+});
+
+test("CRM dropdowns only extend active CRM templates and do not rewrite links or comments", () => {
+  const stage = "CRM: Стадия >= В бюджете";
+  assert.equal(crmTemplate(stage, "Сделка в работе", "Любые"), stage);
+  assert.equal(crmTemplate("CRM:", "Сделка в работе", "Любые"), "CRM: Группа стадий = Сделка в работе");
+  assert.equal(crmTemplate("-" + stage, "Сделка успешна", "С счетами"),
+    "-" + stage + "; Группа стадий = Сделка успешна; Сделки с счетами = С счетами");
+  assert.equal(crmTemplate(stage, "Сделка в работе", "Без счетов"), stage + "; Сделки с счетами = Без счетов");
+  for (const template of [link, "//" + stage, "- Deal: КОТ.Тема"]) {
+    assert.equal(crmTemplate(template, "Сделка провалена", "Без счетов"), template);
+  }
 });
 
 test("templates append on a new line without overwriting text or entering a comment", () => {

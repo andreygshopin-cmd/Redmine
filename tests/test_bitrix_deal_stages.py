@@ -41,7 +41,11 @@ def test_stage_catalog_saved_on_insert_and_replaced_on_recapture(existing, monke
     monkeypatch.setattr(db, "engine", engine)
     monkeypatch.setattr(db, "ensureBitrixDealSnapshotTables", lambda: None)
     catalog = {"0": {"NEW": {"name": "Новая", "sort": 10}, "EMPTY": {"name": "В бюджете", "sort": 30}}}
-    db.createBitrixDealSnapshot([{"id": 1, "stageId": "NEW"}], "2026-10-01", {"stage_catalog": catalog})
+    assert "stageSemanticId" in bitrix_client.BITRIX_DEALS_SELECT_FIELDS
+    db.createBitrixDealSnapshot([{"id": 1, "stageId": "NEW", "stageSemanticId": "P"}],
+                                "2026-10-01", {"stage_catalog": catalog})
     write, = [call for call in connection.execute.call_args_list if "stage_catalog" in str(call.args[0])]
     assert ("UPDATE" if existing else "INSERT") in str(write.args[0])
-    assert json.loads(write.args[1]["stage_catalog"]) == catalog
+    saved = json.loads(write.args[1]["stage_catalog"])
+    assert saved["0"]["NEW"] == {**catalog["0"]["NEW"], "semantics": "P"}
+    assert saved["0"]["EMPTY"] == catalog["0"]["EMPTY"]

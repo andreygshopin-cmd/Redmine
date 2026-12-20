@@ -1,4 +1,4 @@
-import {appendNoteRule, checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=8";
+import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, linkedDeals, newDealTopic, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=9";
 
 (() => {
   "use strict";
@@ -359,11 +359,12 @@ import {appendNoteRule, checkedDeals, copyAmount, dealActionScope, linkedDeals, 
   }
   const checkbox = (name,label,checked=false) => `<label class="checkbox-field full"><input type="checkbox" name="${name}" ${checked ? 'checked' : ''}>${label}</label>`;
   const crmNoteTemplates = [
+    ["CRM:", "Добавить только выбранные условия без ограничения по воронке."],
     ["CRM: Продукты = АСУРЭО-ТП", "Точное совпадение с одним из продуктов счета, без учета регистра. «АСУРЭО-ТП крупные» не подходит. Счет учитывается один раз."],
     ["CRM: Продукты = АСУРЭО-ТП*", "Подойдут и «АСУРЭО-ТП», и «АСУРЭО-ТП крупные». Звёздочка заменяет любое число символов, в том числе ноль. Работает и в воронке, стадии и исключениях."],
     ["CRM: Воронка = КОТ; Стадия = В бюджете на след. год", "Сделки с указанными воронкой и стадией."],
     ["CRM: Стадия >= В бюджете на след. год", "Эта стадия и следующие по порядку в каждой воронке, где она есть. Можно указать =, >, >=, < или <=. Для сравнения по порядку нужна точная стадия и срез с порядком стадий. При необходимости добавьте «Воронка = КОТ;» перед стадией."],
-    ["CRM: Название компании = Магнит", "Все сделки компании из среза. Для поиска по части названия укажите *Магнит*. Для исключения поставьте минус перед CRM."],
+    ["CRM: Название компании = Магнит", "Сделки компании из среза с учётом выбранных условий. Для поиска по части названия укажите *Магнит*. Для исключения поставьте минус перед CRM."],
     ["https://sms-it.bitrix24.ru/crm/deal/details/ID/", "Отдельная сделка. Замените ID ее номером."],
     ["//CRM: Воронка=КОТ;Стадия=В бюджете на след. год", "Комментарий: вся строка игнорируется, в том числе ссылки."],
     ["/* Комментарий */", "Текст между /* и */ выделен синим курсивом и не участвует в сверке. Можно отключить часть строки или несколько строк сразу."],
@@ -376,7 +377,12 @@ import {appendNoteRule, checkedDeals, copyAmount, dealActionScope, linkedDeals, 
     return `<section class="crm-note-help full" aria-label="Форматы примечания CRM"><strong>Привязка темы к CRM</strong>
       <p>Нажмите на формат, чтобы добавить строку в конец примечания. Затем укажите нужные значения.</p>
       <p><span class="crm-valid">Зелёный: правило проверено.</span> <span class="crm-invalid">Красный: ошибка в записи или значение не найдено.</span> Используются срезы на выбранную дату.</p>
-      ${crmNoteTemplates.map(([template,description,kind],index)=>`<div><button type="button" class="crm-note-template" data-crm-template="${index}" title="${kind === "reference" ? "Выбрать направление и дело" : "Добавить в конец примечания"}">${esc(template)}</button><small>${esc(description)}</small></div>`).join("")}
+      <div class="crm-filter-options">
+        <label>Группа стадий<select id="crmStageGroup"><option>Сделка в работе</option><option>Сделка успешна</option><option>Сделка провалена</option></select></label>
+        <label>Сделки с счетами<select id="crmInvoiceMode"><option>Любые</option><option>С счетами</option><option>Без счетов</option></select></label>
+      </div>
+      <p>Выбор меняет только новые строки CRM. По умолчанию берём сделки в работе с любым наличием счетов. Наличие счетов проверяем за все годы, суммы счетов берём за год плана.</p>
+      ${crmNoteTemplates.map(([template,description,kind],index)=>`<div><button type="button" class="crm-note-template" data-crm-template="${index}" title="${kind === "reference" ? "Выбрать направление и дело" : "Добавить в конец примечания"}">${esc(crmTemplate(template, "Сделка в работе", "Любые"))}</button><small>${esc(description)}</small></div>`).join("")}
       <p>Проверяем каждое значение в полях «КОТ ПРОДУКТЫ», «Продукты», «Продукты (энергетика)». Результаты объединяем без повторов. Исключения действуют только в этой теме, независимо от порядка строк.</p></section>`;
   }
   function noteHtml(value, lines=[]) {
@@ -911,14 +917,21 @@ import {appendNoteRule, checkedDeals, copyAmount, dealActionScope, linkedDeals, 
   }
   $("refreshCrm").addEventListener("click",syncCrm);
   $("syncCrm").addEventListener("click",syncCrm);
+  $("editFields").addEventListener("change",event=>{
+    if (!event.target.matches("#crmStageGroup, #crmInvoiceMode")) return;
+    for (const button of $("editFields").querySelectorAll("[data-crm-template]")) {
+      const [template] = crmNoteTemplates[Number(button.dataset.crmTemplate)];
+      button.textContent = crmTemplate(template, $("crmStageGroup").value, $("crmInvoiceMode").value);
+    }
+  });
   $("editFields").addEventListener("click",event=>{
     if (event.target.closest("#copyCrmAmount")) { copyCrmAmount(); return; }
     if (event.target.closest("#showCrmDeals")) { showCrmDeals(); return; }
     const button=event.target.closest("[data-crm-template]");
     if (!button || editing?.kind !== "topic" || isHistorical()) return;
-    const [template,,kind] = crmNoteTemplates[Number(button.dataset.crmTemplate)];
+    const [,,kind] = crmNoteTemplates[Number(button.dataset.crmTemplate)];
     if (kind === "reference") chooseReference();
-    else insertRule(template);
+    else insertRule(button.textContent);
   });
   ["closeReference","cancelReference"].forEach(id=>$(id).addEventListener("click",()=>$("referenceDialog").close()));
   $("crmCoverageBody").addEventListener("change",event=>{

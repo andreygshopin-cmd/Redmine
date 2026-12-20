@@ -102,6 +102,15 @@ function activeNote(note, appending=false) {
   return parts.map(({text, comment}) => comment ? text.replace(/[^\n]/g, "") : text).join("");
 }
 
+export function crmTemplate(template, group, invoices) {
+  if (!/^-?\s*CRM:/.test(template)) return template;
+  const parts = [];
+  if (group !== "Сделка в работе" || template === "CRM:") parts.push("Группа стадий = " + group);
+  if (invoices !== "Любые") parts.push("Сделки с счетами = " + invoices);
+  if (!parts.length) return template;
+  return template + (template === "CRM:" ? " " : "; ") + parts.join("; ");
+}
+
 export function appendNoteRule(note, rule, maxLength) {
   activeNote(note, true);
   const updated = note + (note && !note.endsWith("\n") ? "\n" : "") + rule;
