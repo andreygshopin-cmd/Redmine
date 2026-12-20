@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from io import BytesIO
+import json
 
 import pytest
 from openpyxl import load_workbook
@@ -26,7 +27,7 @@ def saved_model(environment, monkeypatch):
     with engine.begin() as conn:
         conn.execute(update(store.versions).values(recorded_at=datetime(2026, 9, 1, tzinfo=UTC)))
         conn.exec_driver_sql("""CREATE TABLE bitrix_deal_snapshot_runs (
-            id INTEGER, captured_for_date DATE, total_deals INTEGER)""")
+            id INTEGER, captured_for_date DATE, total_deals INTEGER, stage_catalog TEXT)""")
         conn.exec_driver_sql("""CREATE TABLE bitrix_crm_snapshot_runs (
             id INTEGER, captured_for_date DATE, entity_type TEXT, total_items INTEGER)""")
         conn.exec_driver_sql("""CREATE TABLE bitrix_deal_snapshot_items (
@@ -38,7 +39,7 @@ def saved_model(environment, monkeypatch):
             amount_without_vat REAL, currency_id TEXT, kot_products TEXT, products TEXT, energy_products TEXT,
             product_labels TEXT)""")
         conn.exec_driver_sql("""INSERT INTO bitrix_deal_snapshot_runs VALUES
-            (20, '2026-10-01', 1), (10, '2026-10-11', 1)""")
+            (20, '2026-10-01', 1, NULL), (10, '2026-10-11', 1, NULL)""")
         conn.exec_driver_sql("""INSERT INTO bitrix_crm_snapshot_runs VALUES
             (5, '2026-10-03', 'invoice', 2), (6, '2026-10-04', 'lead', 0),
             (3, '2026-10-09', 'invoice', 1)""")
@@ -77,6 +78,21 @@ def test_check_preview_copy_and_excel_use_the_same_as_of_snapshots(
     assert deal_day in sheet["A1"].value and invoice_day in sheet["A1"].value
     deal, = (row for row in sheet.values if row[0] == "Сделка")
     assert deal[1] == title and deal[3:6] == (amount, 42, customer)
+
+
+def test_stage_filter_uses_order_saved_with_each_deal_run(saved_model):
+    client, engine, _, _ = saved_model
+    with engine.begin() as conn:
+        for run, stage, order in [(20, "A", 10), (10, "B", 30)]:
+            catalog = {"2": {stage: {"name": "В работе", "sort": order},
+                             "EMPTY": {"name": "В бюджете на след. год", "sort": 20}}}
+            conn.execute(text("UPDATE bitrix_deal_snapshot_runs SET stage_catalog = :catalog WHERE id = :id"),
+                         {"catalog": json.dumps(catalog), "id": run})
+    for day, expected in [("2026-10-09", []), ("2026-10-12", [42])]:
+        data = {"year": 2027, "note": "CRM: Стадия >= В бюджете на след. год", "as_of": day}
+        result = client.post("/api/year-model/crm-deals", json=data).json()
+        assert not result["problems"]
+        assert [d["id"] for d in result["deals"]] == expected
 
 
 def test_note_validation_endpoint_uses_plan_and_crm_on_selected_date(saved_model, environment):

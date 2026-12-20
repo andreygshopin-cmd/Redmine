@@ -195,11 +195,13 @@ def test_multiple_canonical_product_and_pipeline_lines():
         "CRM: Воронка = Pipeline A; Стадия = Next year budget",
     ])), PORTAL)
     assert source["products"] == {"Test product", "Other product"}
-    assert source["pipelines"] == {("Pipeline A", "Next year budget"), ("Pipeline B", "Signed")}
+    assert source["pipelines"] == {("Pipeline A", "Next year budget", "="), ("Pipeline B", "Signed", "=")}
     assert source["problems"] == []
 
 
-@pytest.mark.parametrize("note", ["CRM: Воронка = Pipeline A", "CRM: Стадия = Signed",
+@pytest.mark.parametrize("note", ["CRM: Воронка = Pipeline A", "CRM: Стадия >= ",
+    "CRM: Стадия => Signed", "CRM: Стадия >> Signed", "CRM: Стадия < = Signed",
+    "CRM: Воронка > Pipeline A; Стадия = Signed", "CRM: Стадия >= Si*",
     "CRM: Воронка = ; Стадия = Signed", "CRM: Воронка = Pipeline A; Стадия =",
     "CRM: Воронка = Pipeline A; Стадия = Signed; Стадия = Other",
     "CRM: Воронка: Pipeline A; Стадия: Signed"])
@@ -236,6 +238,66 @@ def test_pipeline_and_stage_are_an_exact_pair(crm):
     assert row["crm_amount"] == 1
     assert row["fallback_deals"] == []
     assert crm["reads"] == [AS_OF]
+
+
+@pytest.fixture
+def ordered_stages(crm):
+    crm["deals"].append({**crm["deals"][2], "id": 40, "stageId": "C3:SIGNED"})
+    crm["deals"].append({**crm["deals"][2], "id": 50, "categoryId": 4, "stageId": "C4:SIGNED"})
+    crm["stage_catalog"] = {
+        "2": {"C2:BUDGET": {"name": "В бюджете на след. год", "sort": 10},
+              "C2:EMPTY": {"name": "Без сделок", "sort": 15},
+              "C2:SIGNED": {"name": "Signed", "sort": 20}},
+        "3": {"C3:BUDGET": {"name": "В бюджете на след. год", "sort": 200},
+              "C3:SIGNED": {"name": "Signed", "sort": 100}},
+        "4": {"C4:SIGNED": {"name": "Signed", "sort": 500}},
+    }
+    return crm
+
+
+@pytest.mark.parametrize("op,expected", [
+    ("=", [10, 30]), (">", [20]), (">=", [10, 20, 30]), ("<", [40]), ("<=", [10, 30, 40]),
+])
+def test_stage_comparison_is_local_to_each_pipeline_with_the_boundary(ordered_stages, op, expected):
+    note = f"CRM: Стадия {op} В бюджете на след. год"
+    row = report([topic(note=note, url="")])["rows"][0]
+    assert not row["problems"] and row["deal_ids"] == expected
+    preview = check.preview_deals(note, "", 2027, AS_OF, PORTAL)
+    assert sorted(d["id"] for d in preview["deals"]) == expected
+    assert check.validate_note(note, "", 2027, AS_OF, PORTAL)["lines"] == [{"line": 1, "error": ""}]
+
+
+@pytest.mark.parametrize("note,expected", [
+    ("CRM: Стадия>«Без сделок»; Воронка=Pipeline A", [20]),
+    ("CRM: Воронка = Pipeline A; Стадия <= Без сделок", [10]),
+    ("CRM: Воронка = Pipeline A; Стадия > Signed", []),
+    ("CRM: Стадия = Без сделок", []),
+    ("CRM: Продукты = Test product\n- CRM: Стадия >= Signed; Воронка = Pipeline A", [10]),
+    ("CRM: Стадия = *\n- CRM: Стадия < В бюджете на след. год", [10, 20, 30, 50]),
+])
+def test_empty_stage_and_ordered_exclusions(ordered_stages, note, expected):
+    row = report([topic(note=note, url="")])["rows"][0]
+    assert not row["problems"] and row["deal_ids"] == expected
+
+
+def test_unknown_order_and_ambiguous_stage_never_produce_a_partial_amount(ordered_stages):
+    note = "CRM: Стадия >= В бюджете на след. год"
+    catalog = ordered_stages["stage_catalog"]["3"]
+    catalog["C3:SIGNED"]["sort"] = None
+    row = report([topic(note=note, url="")])["rows"][0]
+    assert row["crm_amount"] is None and not row["deal_ids"]
+    assert "неполный порядок" in row["problems"][0]
+    catalog["duplicate"] = dict(catalog["C3:BUDGET"])
+    assert "неоднозначна" in check.validate_note(note, "", 2027, AS_OF, PORTAL)["lines"][0]["error"]
+
+
+def test_stage_alone_works_in_old_snapshots_but_order_requires_new_capture(crm):
+    row = report([topic(note="CRM: Стадия = Signed", url="")])["rows"][0]
+    assert row["deal_ids"] == [20]
+    note = "CRM: Продукты = Test product\n- CRM: Стадия < Signed"
+    row = report([topic(note=note, url="")])["rows"][0]
+    assert row["crm_amount"] is None and "новый срез" in row["problems"][0]
+    assert "новый срез" in check.validate_note(note, "", 2027, AS_OF, PORTAL)["lines"][1]["error"]
 
 
 def test_multiple_pipelines_links_and_products_are_deduplicated(crm):

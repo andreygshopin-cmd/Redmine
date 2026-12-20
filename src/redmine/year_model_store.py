@@ -1,6 +1,6 @@
 """Append-only annual planning storage, shared by all application users."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 import hashlib
 import json
@@ -75,6 +75,7 @@ class CrmSnapshots:
     invoice_date: str
     deals: dict
     invoices: dict
+    stage_catalog: dict = field(default_factory=dict)
 
     @property
     def dates(self):
@@ -108,7 +109,7 @@ def read_crm_snapshots(as_of):
             conn = conn.execution_options(isolation_level="REPEATABLE READ")
         params = {"as_of": date.fromisoformat(as_of)}
         deal_run = conn.execute(text("""
-            SELECT id, captured_for_date, total_deals FROM bitrix_deal_snapshot_runs
+            SELECT id, captured_for_date, total_deals, stage_catalog FROM bitrix_deal_snapshot_runs
             WHERE captured_for_date <= :as_of ORDER BY captured_for_date DESC, id DESC LIMIT 1
         """), params).mappings().first()
         invoice_run = conn.execute(text("""
@@ -132,7 +133,11 @@ def read_crm_snapshots(as_of):
         """), {"run": invoice_run["id"]}).mappings()}
     if len(deals) != deal_run["total_deals"] or len(invoices) != invoice_run["total_items"]:
         raise SnapshotUnavailable("Сохраненный срез сделок или счетов неполный. Проверьте срезы за выбранную дату.")
-    return CrmSnapshots(str(deal_run["captured_for_date"]), str(invoice_run["captured_for_date"]), deals, invoices)
+    catalog = deal_run["stage_catalog"]
+    if isinstance(catalog, str):
+        catalog = json.loads(catalog)
+    return CrmSnapshots(str(deal_run["captured_for_date"]), str(invoice_run["captured_for_date"]), deals, invoices,
+                        catalog or {})
 
 
 def ensure_storage():

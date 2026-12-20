@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from fnmatch import fnmatchcase
 from itertools import combinations
+import operator
 import re
 from urllib.parse import urlsplit
 
@@ -11,6 +12,7 @@ from src.redmine import year_model_store as store
 
 
 SOURCE_FIELDS = ("products", "deal_ids", "pipelines", "companies")
+STAGE_COMPARISONS = {">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le}
 
 
 def has_crm_reference(item):
@@ -44,16 +46,27 @@ def parse_source_line(line, number, portal, problems, excluded=False, *, validat
     if re.match(r"\s*CRM\s*:\s*(Воронка|Стадия)\b", line, re.I):
         parts = re.split(r"\s*;\s*", re.sub(r"^\s*CRM\s*:\s*", "", line, flags=re.I).strip().rstrip(";"))
         values = {}
+        comparison = "="
         for part in parts:
-            match = re.fullmatch(r"\s*(Воронка|Стадия)\s*=\s*(.+?)\s*", part, re.I)
+            match = re.fullmatch(r"\s*(Воронка|Стадия)\s*(>=|<=|=|>|<)\s*([^<>=\s].*?)\s*", part, re.I)
             if not match or match[1].casefold() in values:
                 break
-            values[match[1].casefold()] = match[2].strip().strip('"«»').strip()
+            field = match[1].casefold()
+            value = match[3].strip('"«»').strip()
+            if not value or (field == "воронка" and match[2] != "="):
+                break
+            values[field] = value
+            if field == "стадия":
+                comparison = match[2]
         else:
-            if set(values) == {"воронка", "стадия"} and all(values.values()):
-                pipelines.add((values["воронка"], values["стадия"]))
+            if "стадия" in values:
+                if comparison != "=" and "*" in values["стадия"]:
+                    problems.append(f"Строка {prefix} №{number}: для сравнения по порядку укажите точную стадию без звёздочки")
+                    return {}
+                pipelines.add((values.get("воронка", "*"), values["стадия"], comparison))
         if not pipelines:
-            problems.append(f"Строка {prefix} №{number}: используйте «{prefix}: Воронка = Название; Стадия = Название»")
+            problems.append(f"Строка {prefix} №{number}: используйте «{prefix}: Стадия >= Название» или "
+                            f"«{prefix}: Воронка = Название; Стадия = Название»")
     for url in re.findall(r'https?://[^\s<>"\[\],;]+', line, re.I):
         try:
             parts = urlsplit(url.rstrip(".,;!)»"))
@@ -242,36 +255,60 @@ def matching_ids(by_name, patterns):
     return ids
 
 
-def pipeline_deals(selectors, deals):
+def pipeline_deals(selectors, deals, stage_catalog):
     matched, errors = {}, {}
     if not selectors:
         return matched, errors
-    categories, stages = {}, {}
+    categories, stages, stage_deals = {}, {}, {}
     for deal_id, item in deals.items():
         category = item.get("category_id") or 0
         name = item.get("category_name") or ("Общая воронка" if not category else "")
-        if name:
+        if name or category not in categories:
             categories[category] = name
-        key = (category, item.get("stage_id"), item.get("stage_name") or "")
-        stages.setdefault(key, set()).add(deal_id)
+        stage_id = item.get("stage_id")
+        stages.setdefault(category, {})[stage_id] = item.get("stage_name") or ""
+        stage_deals.setdefault((category, stage_id), set()).add(deal_id)
+    for category, names in stages.items():
+        names.update({key: entry["name"] for key, entry in stage_catalog.get(str(category), {}).items()})
+
     for selector in selectors:
-        pipeline, stage = selector
+        pipeline, stage, comparison = selector
         category_ids = {key for key, name in categories.items() if matches_name(name, pipeline)}
         if not category_ids or ("*" not in pipeline and len(category_ids) != 1):
             errors[selector] = f'Воронка «{pipeline}» не найдена в срезе или ее название неоднозначно'
             continue
-        found = set()
-        stage_ids = {}
-        for (category, stage_id, name), ids in stages.items():
-            if category in category_ids and matches_name(name, stage):
-                stage_ids.setdefault(category, set()).add(stage_id)
-                found.update(ids)
-        if not found:
-            errors[selector] = f'В срезе нет стадии «{stage}» в воронке «{pipeline}»'
-        elif "*" not in stage and any(len(ids) > 1 for ids in stage_ids.values()):
-            errors[selector] = f'Стадия «{stage}» неоднозначна в воронке «{pipeline}»'
-        else:
+        found, has_boundary = set(), False
+        for category in sorted(category_ids):
+            names = stages[category]
+            catalog = stage_catalog.get(str(category), {})
+            if comparison != "=" and not catalog:
+                errors[selector] = "В срезе нет порядка стадий. Получите новый срез сделок или используйте «=»."
+                break
+            candidates = [key for key, name in names.items() if matches_name(name, stage)]
+            if not candidates:
+                continue
+            if "*" not in stage and len(candidates) != 1:
+                errors[selector] = f'Стадия «{stage}» неоднозначна в воронке «{categories[category]}»'
+                break
+            has_boundary = True
+            if comparison != "=":
+                # SORT numbers are local to the pipeline. Never compare across pipelines.
+                boundary = catalog.get(candidates[0], {}).get("sort")
+                if boundary is None or any(catalog.get(s, {}).get("sort") is None for s in names
+                                           if (category, s) in stage_deals):
+                    errors[selector] = f'В срезе неполный порядок стадий воронки «{categories[category]}».'
+                    break
+                compare = STAGE_COMPARISONS[comparison]
+                candidates = [s for s in names if (category, s) in stage_deals and compare(catalog[s]["sort"], boundary)]
+            for stage_id in candidates:
+                found.update(stage_deals.get((category, stage_id), ()))
+        if selector in errors:
+            continue
+        if has_boundary:
             matched[selector] = found
+        else:
+            location = f' в воронке «{pipeline}»' if pipeline != "*" else ""
+            errors[selector] = f'В срезе нет стадии «{stage}»{location}'
     return matched, errors
 
 
@@ -344,7 +381,7 @@ def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_
     deals = snapshots.deals
     include_deal_details = include_deal_details or check_coverage
     selectors = {selector for key in needed for selector in sources[key]["pipelines"] | sources[key]["excluded_pipelines"]}
-    by_pipeline, pipeline_errors = pipeline_deals(selectors, deals)
+    by_pipeline, pipeline_errors = pipeline_deals(selectors, deals, snapshots.stage_catalog)
     by_company = {}
     if any(sources[key]["companies"] or sources[key]["excluded_companies"] for key in needed):
         for deal_id, deal in deals.items():
@@ -569,7 +606,7 @@ def rule_format_error(line, parsed, problems):
     if re.match(r"^-?\s*Deal\b", line, re.I):
         return "Используйте «- Deal: Направление.Тема»."
     if re.match(r"^-?\s*CRM\b", line, re.I) and not re.match(
-            r"^CRM\s*:\s*(?:Продукты\s*[:=]|Название\s+компании\s*=|(?:Воронка|Стадия)\s*=)", line, re.I):
+            r"^CRM\s*:\s*(?:Продукты\s*[:=]|Название\s+компании\s*=|Воронка\s*=|Стадия\s*[=<>])", line, re.I):
         return "Проверьте формат фильтра CRM."
     if not any(parsed.values()):
         return "Проверьте ссылку на сделку." if "/crm/deal" in line.lower() else "Укажите значение фильтра CRM."
@@ -603,7 +640,8 @@ def validate_note(note, url, year, as_of, portal, *, items=(), topic_id=None, na
             products = products_index(snapshots.invoices) if source["products"] or source["excluded_products"] else {}
             deal_products = products_index(deals) if source["excluded_products"] else {}
             companies = {item["company_name"] for item in deals.values() if item.get("company_name")}
-            _, pipeline_errors = pipeline_deals(source["pipelines"] | source["excluded_pipelines"], deals)
+            _, pipeline_errors = pipeline_deals(source["pipelines"] | source["excluded_pipelines"], deals,
+                                                snapshots.stage_catalog)
             for number in pending:
                 _, negative, parsed, _ = rules[number]
                 problems = [f"Сделка №{i} не найдена в срезе." for i in sorted(parsed.get("deal_ids", set()) - deals.keys())]

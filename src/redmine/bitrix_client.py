@@ -785,8 +785,9 @@ def fetchBitrixDealDictionaries(
     categoryIds: list[int],
     assignedByIds: list[int] | None = None,
     companyIds: list[int] | None = None,
-) -> dict[str, dict[object, str]]:
+) -> dict[str, dict]:
     stageNames: dict[object, str] = {}
+    stageCatalog = {}
     categoryNames: dict[object, str] = {0: "Общая воронка"}
     assignedByNames: dict[object, str] = {}
 
@@ -810,28 +811,47 @@ def fetchBitrixDealDictionaries(
     uniqueCategoryIds = sorted({int(value or 0) for value in categoryIds} | {0})
     for categoryId in uniqueCategoryIds:
         entityId = "DEAL_STAGE" if categoryId == 0 else f"DEAL_STAGE_{categoryId}"
+        stages = []
+        start = 0
         try:
-            stagePayload = callBitrixRestMethod(
-                portalUrl,
-                credential,
-                "crm.status.list",
-                {"filter": {"ENTITY_ID": entityId}},
-            )
+            while True:
+                stagePayload = callBitrixRestMethod(
+                    portalUrl,
+                    credential,
+                    "crm.status.list",
+                    {"filter": {"ENTITY_ID": entityId}, "start": start},
+                )
+                stages.extend(stagePayload.get("result") or [])
+                if stagePayload.get("next") is None:
+                    break
+                nextStart = int(stagePayload["next"])
+                if nextStart <= start:
+                    raise ValueError("Invalid next stage page")
+                start = nextStart
         except Exception:
             continue
 
-        stages = stagePayload.get("result") or []
+        # Preserve empty stages too: a comparison boundary need not have deals today.
+        catalog = stageCatalog[str(categoryId)] = {}
         for stage in stages:
             statusId = stage.get("STATUS_ID")
             name = stage.get("NAME") or stage.get("NAME_INIT") or statusId
             if statusId and name:
                 stageNames[str(statusId)] = str(name)
                 stageNames[f"{categoryId}:{statusId}"] = str(name)
+                try:
+                    order = int(stage.get("SORT"))
+                except (TypeError, ValueError):
+                    order = None
+                extra = stage.get("EXTRA")
+                semantics = extra.get("SEMANTICS") if isinstance(extra, dict) else None
+                catalog[str(statusId)] = {"name": str(name), "sort": order, "semantics": semantics or stage.get("SEMANTICS")}
 
     assignedByNames = fetchBitrixUserNames(portalUrl, credential, assignedByIds or [])
 
     return {
         "stage_names": stageNames,
+        "stage_catalog": stageCatalog,
         "category_names": categoryNames,
         "assigned_by_names": assignedByNames,
         "company_names": {},

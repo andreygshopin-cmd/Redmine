@@ -591,6 +591,7 @@ def ensureBitrixDealSnapshotTables() -> None:
                     """
                 )
             )
+            connection.execute(text("ALTER TABLE bitrix_deal_snapshot_runs ADD COLUMN IF NOT EXISTS stage_catalog JSONB"))
             connection.execute(text("ALTER TABLE bitrix_deal_snapshot_items ADD COLUMN IF NOT EXISTS stage_name TEXT"))
             connection.execute(text("ALTER TABLE bitrix_deal_snapshot_items ADD COLUMN IF NOT EXISTS products TEXT"))
             connection.execute(text("ALTER TABLE bitrix_deal_snapshot_items ADD COLUMN IF NOT EXISTS product_labels JSONB"))
@@ -5510,7 +5511,7 @@ def _parseBitrixMoney(value: object) -> float | None:
 def createBitrixDealSnapshot(
     deals: Sequence[dict[str, object]],
     capturedForDate: str,
-    dictionaries: Mapping[str, dict[object, str]] | None = None,
+    dictionaries: Mapping[str, dict] | None = None,
     productFields: Mapping[str, Mapping[object, str]] | None = None,
 ) -> dict[str, object]:
     if engine is None:
@@ -5519,6 +5520,7 @@ def createBitrixDealSnapshot(
     ensureBitrixDealSnapshotTables()
     normalizedDeals: list[dict[str, object]] = []
     dictionaryValues = dictionaries or {}
+    stageCatalog = json.dumps(dictionaryValues.get("stage_catalog") or {}, ensure_ascii=False)
     stageNames = dictionaryValues.get("stage_names") or {}
     categoryNames = dictionaryValues.get("category_names") or {}
     assignedByNames = dictionaryValues.get("assigned_by_names") or {}
@@ -5582,23 +5584,24 @@ def createBitrixDealSnapshot(
                     """
                     UPDATE bitrix_deal_snapshot_runs
                     SET captured_at = CURRENT_TIMESTAMP,
+                        stage_catalog = CAST(:stage_catalog AS JSONB),
                         total_deals = :total_deals
                     WHERE id = :snapshot_run_id
                     """
                 ),
-                {"snapshot_run_id": snapshotRunId, "total_deals": len(normalizedDeals)},
+                {"snapshot_run_id": snapshotRunId, "total_deals": len(normalizedDeals), "stage_catalog": stageCatalog},
             )
         else:
             snapshotRunId = int(
                 connection.execute(
                     text(
                         """
-                        INSERT INTO bitrix_deal_snapshot_runs (captured_for_date, total_deals)
-                        VALUES (CAST(:captured_for_date AS DATE), :total_deals)
+                        INSERT INTO bitrix_deal_snapshot_runs (captured_for_date, total_deals, stage_catalog)
+                        VALUES (CAST(:captured_for_date AS DATE), :total_deals, CAST(:stage_catalog AS JSONB))
                         RETURNING id
                         """
                     ),
-                    {"captured_for_date": capturedForDate, "total_deals": len(normalizedDeals)},
+                    {"captured_for_date": capturedForDate, "total_deals": len(normalizedDeals), "stage_catalog": stageCatalog},
                 ).scalar_one()
             )
 
