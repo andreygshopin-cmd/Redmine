@@ -60,6 +60,12 @@ export function visibleCrmReport(report, model) {
   return {rows, pairs, skipped:visible.size - rows.length};
 }
 
+export function matchesDealChanges(row, fields) {
+  return fields.some(field => field === "invoices"
+    ? Boolean(row.invoices?.length)
+    : !row.before || !row.after || (row.before[field] ?? "") !== (row.after[field] ?? ""));
+}
+
 export function dealActionScope(dealId, selected) {
   if (selected.length < 2) return "single";
   return String(selected[0].id) === dealId ? "group" : "disabled";

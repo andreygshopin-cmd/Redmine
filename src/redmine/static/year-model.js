@@ -1,4 +1,4 @@
-import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, decisionReference, linkedDeals, newDealTopic, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=10";
+import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, decisionReference, linkedDeals, matchesDealChanges, newDealTopic, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=11";
 
 (() => {
   "use strict";
@@ -59,6 +59,19 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     ["title","Название"], ["stage","Стадия"], ["responsible","Ответственный"], ["opportunity","Сумма"],
     ["company","Компания"], ["category","Воронка"], ["products","Продукты"],
   ];
+  const comparisonFields = $("dealChangeFields");
+  comparisonFields.insertAdjacentHTML("beforeend", [["invoices","Счета"], ...dealColumns]
+    .map(([key,label])=>`<label class="chip"><input type="checkbox" value="${key}" checked>${label}</label>`).join(""));
+  const shortDate = iso => iso.split("-").reverse().join(".");
+  function invoiceDates(changes) {
+    return changes.invoice_before ? `Счета: ${shortDate(changes.invoice_before)} → ${shortDate(changes.invoice_after)}.` : "";
+  }
+  function invoiceChangeCell(row) {
+    if (!row.invoices?.length) return "<td></td>";
+    const count = row.invoices.filter(invoice=>invoice.changed).length;
+    return `<td class="changed-cell"><button type="button" class="topic-link" data-invoice-changes="${esc(row.id)}"
+      aria-haspopup="dialog">Изменения: ${count}</button></td>`;
+  }
   function dealChangeCell(row, field) {
     const before = row.before?.[field], after = row.after?.[field];
     const amount = field === "opportunity";
@@ -76,17 +89,21 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     $("dealChangesWarning").hidden = true;
     $("dealChangesRows").innerHTML = "";
   }
-  function renderDealChanges(checked) {
-    const changes = crmReport.deal_changes;
+  function renderDealChanges() {
+    const changes = crmReport?.deal_changes;
     if (!changes) return;
+    const {rows:checked} = visibleCrmReport(crmReport, crmDirty ? crmSource : model);
     const topics = new Map(checked.map(row=>[row.id,row]));
     const directions = new Map((crmDirty ? crmSource : model).items.filter(item=>item.kind==="direction").map(d=>[d.id,d.name]));
-    const rows = changes.rows.filter(row=>row.topic_ids.some(id=>topics.has(id)));
-    const format = iso => iso.split("-").reverse().join(".");
-    const count = rows.length ? `Изменившихся сделок: ${rows.length}.` : "Изменений не найдено.";
+    const fields = [...comparisonFields.querySelectorAll("input:checked")].map(input=>input.value);
+    const columns = dealColumns.filter(([key])=>fields.includes(key));
+    const showInvoices = fields.includes("invoices");
+    const rows = changes.rows.filter(row=>row.topic_ids.some(id=>topics.has(id)) && matchesDealChanges(row,fields));
+    const count = !fields.length ? "Выберите хотя бы один столбец для сравнения."
+      : rows.length ? `Изменившихся сделок: ${rows.length}.` : "Изменений по выбранным столбцам не найдено.";
     clearDealChanges(changes.before
-      ? `Было: ${format(changes.before)} → Стало: ${format(changes.after)}. ${count}`
-      : `Срез сделок: ${format(changes.after)}. Сравнение недоступно.`);
+      ? `Было: ${shortDate(changes.before)} → Стало: ${shortDate(changes.after)}. ${showInvoices ? invoiceDates(changes) : ""} ${count}`
+      : `Срез сделок: ${shortDate(changes.after)}. Сравнение недоступно.`);
     $("dealChangesWarning").textContent = changes.warnings.join(" ");
     $("dealChangesWarning").hidden = !changes.warnings.length;
     if (!rows.length) return;
@@ -94,13 +111,15 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       const label = [directions.get(topic.direction_id),topic.name].filter(Boolean).join(" · ");
       return `<button type="button" class="topic-link" data-crm-topic="${esc(topic.id)}">${esc(label)}</button>`;
     };
-    $("dealChangesRows").innerHTML = `<table><thead><tr><th>ID</th><th>Дела</th><th>Тип</th>
-      ${dealColumns.map(([key,label])=>`<th class="${key==="opportunity" ? "number" : ""}">${label}</th>`).join("")}
+    $("dealChangesRows").innerHTML = `<table style="--field-count:${fields.length}"><thead><tr><th>ID</th><th>Дело</th>
+      ${showInvoices ? '<th class="invoices">Счета</th>' : ""}<th class="type">Тип</th>
+      ${columns.map(([key,label])=>`<th class="${key==="opportunity" ? "number" : key}">${label}</th>`).join("")}
       </tr></thead><tbody>${rows.map(row=>`<tr>
-        <td><a href="${esc(row.url)}" target="_blank" rel="noopener noreferrer">${esc(row.id)}</a></td>
+        <td>${crmLink(row)}</td>
         <td>${row.topic_ids.map(id=>topics.get(id)).filter(Boolean).map(topicLink).join("")}</td>
+        ${showInvoices ? invoiceChangeCell(row) : ""}
         <td>${!row.before ? "Добавлена" : !row.after ? "Удалена" : "Изменена"}</td>
-        ${dealColumns.map(([key])=>dealChangeCell(row,key)).join("")}</tr>`).join("")}</tbody></table>`;
+        ${columns.map(([key])=>dealChangeCell(row,key)).join("")}</tr>`).join("")}</tbody></table>`;
   }
   function renderDecisionCheck(check) {
     const panel = $("decisionCheck");
@@ -136,7 +155,6 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       return;
     }
     const {rows:checked, pairs, skipped} = visibleCrmReport(crmReport, crmDirty ? crmSource : model);
-    renderDealChanges(checked);
     $("crmDuplicates").hidden=!pairs.length;
     const duplicateTopic = topic => `<button class="topic-link" data-crm-topic="${esc(topic.id)}">${esc(topic.name)}</button><small>${esc(model.items.find(item=>item.id===topic.direction_id)?.name || "")}</small>`;
     $("crmDuplicates").innerHTML = pairs.length ? `<h3>Одни и те же сделки в разных темах</h3><p>Пар тем: ${pairs.length}. Проверьте привязку сделок, чтобы избежать повторного учета.</p><table><thead><tr><th>Первая тема</th><th>Вторая тема</th><th>Общие сделки</th></tr></thead><tbody>${pairs.map(pair=>`<tr><td>${duplicateTopic(pair.topics[0])}</td><td>${duplicateTopic(pair.topics[1])}</td><td>${pair.deals.map(deal=>`<a href="${esc(deal.url)}" target="_blank" rel="noopener noreferrer">№${esc(deal.id)}</a>`).join(', ')}</td></tr>`).join('')}</tbody></table>` : '';
@@ -175,6 +193,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       crmReport=result;
       if (!comparisonEdited) $("comparisonDate").value = result.deal_changes?.before || "";
       if (model === source) renderDecisionCheck(result.decision_check);
+      renderDealChanges();
       renderCrmCheck(); renderCoverage(result.coverage);
     } catch(error) {
       if (error.name !== "AbortError" && crmController === active) {
@@ -239,7 +258,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     return modelQuery($("year").value,dateFilter,selectedConfidence(),$("withoutCrm").checked);
   }
   function refreshOnNewDay() {
-    if (!nextDayAt || Date.now() < nextDayAt || crmDirty || document.hidden || $("editor").open || $("linkDealDialog").open ||
+    if (!nextDayAt || Date.now() < nextDayAt || crmDirty || document.hidden || $("editor").open || $("linkDealDialog").open || $("invoiceChangesDialog").open ||
         busy || $("apply").disabled || queryFromControls() !== currentQuery ||
         (comparisonEdited ? $("comparisonDate").value : "") !== comparisonDate) return;
     load();
@@ -300,7 +319,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       // Reuse even an in-flight check when the saved plan still has the same CRM inputs.
       if (sync || !afterWrite) loadCrmCheck();
       else if (!crmDirty) {
-        if (sameCrmInputs(crmSource, model)) renderCrmCheck();
+        if (sameCrmInputs(crmSource, model)) { renderDealChanges(); renderCrmCheck(); }
         else loadCrmCheck();
       } else {
         const ids = new Set(model.items.map(item => item.id));
@@ -614,6 +633,44 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
   const crmAmount = value => value == null ? "—" : fmt(value);
   const invoiceRub = new Intl.NumberFormat("ru-RU", {minimumFractionDigits:2, maximumFractionDigits:2});
   const crmLink = item => `<a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(item.id)}</a>`;
+  const invoiceColumns = [
+    ["title","Название"], ["begin_date","Выставлен","date"], ["close_date","Срок оплаты","date"],
+    ["amount_without_vat","Сумма без НДС","amount"], ["opportunity","Сумма","amount"], ["status","Статус"],
+  ];
+  const extraInvoiceColumns = [
+    ["amount_includes_vat","Сумма с НДС?"], ["currency_id","Валюта"], ["assigned_by","Ответственный"],
+    ["company","Компания"], ["pipeline_stage_invoice","Воронка/стадия/счет"], ["kot_products","КОТ ПРОДУКТЫ"],
+    ["products","Продукты"], ["energy_products","Продукты (энергетика)"],
+  ];
+  function invoiceValueCell(invoice, [field,,kind]) {
+    const format = value => {
+      if (value == null || value === "") return "—";
+      if (kind === "date") return esc(shortDate(value));
+      if (kind === "amount") return `<span>${invoiceRub.format(value)}</span>`;
+      return esc(value);
+    };
+    const before = invoice.before?.[field], after = invoice.after?.[field];
+    const changed = invoice.before && invoice.after && before !== after;
+    const value = format(invoice.after ? after : before);
+    return `<td class="${kind==="amount" ? "number " : ""}${changed ? "changed-cell" : ""}">${value}${changed ? ` <del>${format(before)}</del>` : ""}</td>`;
+  }
+  function showInvoiceChanges(id) {
+    const changes = crmReport?.deal_changes;
+    const deal = changes?.rows.find(row=>String(row.id)===id);
+    if (!deal?.invoices?.length) return;
+    const columns = [...invoiceColumns, ...extraInvoiceColumns.filter(([key])=>deal.invoices.some(
+      inv=>inv.before && inv.after && inv.before[key] !== inv.after[key]))];
+    $("invoiceChangesTitle").textContent = `Счета сделки №${id} · ${deal.after?.title || deal.before?.title || ""}`;
+    $("invoiceChangesDates").textContent = `${invoiceDates(changes)} Год плана: ${crmReport.year}. Включены переносы между годами.`;
+    $("invoiceChangesBody").innerHTML = `<table style="--field-count:${columns.length}"><thead>
+      <tr><th>ID</th><th>Изменение</th>${columns.map(([,label,kind])=>`<th class="${kind==="amount" ? "number" : ""}">${label}</th>`).join("")}</tr>
+      </thead><tbody>${deal.invoices.map(inv=>{
+        const type = !inv.before ? "added" : !inv.after ? "removed" : inv.changed ? "changed" : "same";
+        const label = {added:"Новый", removed:"Пропал", changed:"Изменён", same:"Без изменений"}[type];
+        return `<tr class="${type}"><td>${crmLink(inv)}</td><td>${label}</td>${columns.map(col=>invoiceValueCell(inv,col)).join("")}</tr>`;
+      }).join("")}</tbody></table>`;
+    $("invoiceChangesDialog").showModal();
+  }
   function crmInvoiceTable(invoices) {
     const rows = invoices.map(invoice => {
       const date = String(invoice.date || "").slice(0,10).split("-").reverse().join(".");
@@ -1086,6 +1143,13 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
   }
   $("crmCheck").addEventListener("click",onCrmClick);
   $("dealChanges").addEventListener("click",onCrmClick);
+  comparisonFields.addEventListener("change",renderDealChanges);
+  $("dealChangesRows").addEventListener("click",event=>{
+    const button = event.target.closest("[data-invoice-changes]");
+    if (button) showInvoiceChanges(button.dataset.invoiceChanges);
+  });
+  $("closeInvoiceChanges").addEventListener("click",()=>$("invoiceChangesDialog").close());
+  $("invoiceChangesDialog").addEventListener("close",refreshOnNewDay);
   $("importFile").addEventListener("change",async event=>{
     const file=event.target.files[0]; if(!file)return;
     $("status").textContent="Загружаем начальный план…";

@@ -37,7 +37,9 @@ def saved_model(environment, monkeypatch):
         conn.exec_driver_sql("""CREATE TABLE bitrix_crm_snapshot_items (
             snapshot_run_id INTEGER, item_id INTEGER, entity_type TEXT, title TEXT, deal_id INTEGER, begin_date DATE,
             amount_without_vat REAL, currency_id TEXT, kot_products TEXT, products TEXT, energy_products TEXT,
-            product_labels TEXT)""")
+            product_labels TEXT, close_date DATE, opportunity REAL, amount_includes_vat TEXT, status_id TEXT,
+            status_name TEXT, assigned_by_id INTEGER, assigned_by_name TEXT, company_id INTEGER, company_name TEXT,
+            pipeline_stage_invoice TEXT)""")
         conn.exec_driver_sql("""INSERT INTO bitrix_deal_snapshot_runs VALUES
             (20, '2026-10-01', 1, '{"2":{"A":{"name":"В работе","semantics":"P"}}}'),
             (10, '2026-10-11', 1, '{"2":{"B":{"name":"Подписано","semantics":"P"}}}')""")
@@ -47,7 +49,9 @@ def saved_model(environment, monkeypatch):
         conn.exec_driver_sql("""INSERT INTO bitrix_deal_snapshot_items VALUES
             (20, 42, 'Первая', 'Postgres, АСУРЭО', NULL, 2, 'План', 'A', 'В работе', 9000000, 'RUB', 8, 'Первый', 7, 'Иванов'),
             (10, 42, 'Новая', NULL, '["АСУРЭО-ТП крупные"]', 2, 'План', 'B', 'Подписано', 7000000, 'RUB', 8, 'Второй', 9, 'Петров')""")
-        conn.exec_driver_sql("""INSERT INTO bitrix_crm_snapshot_items VALUES
+        conn.exec_driver_sql("""INSERT INTO bitrix_crm_snapshot_items
+            (snapshot_run_id, item_id, entity_type, title, deal_id, begin_date, amount_without_vat, currency_id,
+             kot_products, products, energy_products, product_labels) VALUES
             (5, 1, 'invoice', 'Старый', 42, '2027-01-01', 1234567.89, 'RUB', NULL, 'А, АСУРЭО-ТП', NULL, NULL),
             (5, 2, 'invoice', 'За другой год', 42, '2026-02-01', 999, 'RUB', NULL, 'АСУРЭО-ТП', NULL, NULL),
             (3, 1, 'invoice', 'Новый', 42, '2027-08-01', 3000000, 'RUB', NULL, 'АСУРЭО-ТП', NULL, '["АСУРЭО-ТП"]')""")
@@ -240,6 +244,7 @@ def test_plan_deal_changes_default_dates_and_current_crm_check(saved_model):
                              "products": "Postgres, АСУРЭО"}
     assert row["after"]["title"] == "Новая" and row["after"]["opportunity"] == 7000000
     assert row["after"]["responsible"] == "Петров"
+    assert not row["invoices"]  # An unavailable baseline does not make all invoices new.
     assert report["rows"][0]["crm_amount"] == 3 and not report["rows"][0]["problems"]
     assert not compare(client, confidence="fact")["rows"]
     assert not compare(client, without_crm=True)["rows"]
@@ -250,7 +255,8 @@ def test_plan_deal_changes_baseline_is_as_of_and_nonblocking(saved_model):
     result = compare(client, comparison_date="2026-10-08")
     assert result["before"] == "2026-10-01" and len(result["rows"]) == 1 and not result["warnings"]
     assert compare(client, comparison_date="2026-10-11") == {
-        "before": "2026-10-11", "after": "2026-10-11", "rows": [], "warnings": []}
+        "before": "2026-10-11", "after": "2026-10-11", "invoice_before": "2026-10-09",
+        "invoice_after": "2026-10-09", "rows": [], "warnings": []}
     for missing in [compare(client, as_of="2026-10-09"), compare(client, comparison_date="2026-09-30")]:
         assert missing["before"] is None and not missing["rows"] and missing["warnings"]
     with engine.begin() as conn:
@@ -294,6 +300,66 @@ def test_plan_changes_only_include_linked_deals_on_either_side_once(saved_model)
     assert removed["after"] is None and removed["topic_ids"] == [left]
     assert departed["after"]["company"] == "Другой" and departed["topic_ids"] == [left]
     assert len(shared["topic_ids"]) == 3 and {left, right} <= set(shared["topic_ids"])
+
+
+def test_invoice_changes_with_unchanged_deal_and_separate_invoice_snapshots(saved_model):
+    client, engine, _, _ = saved_model
+    with engine.begin() as conn:
+        conn.exec_driver_sql("""INSERT INTO bitrix_crm_snapshot_items
+            (snapshot_run_id, item_id, entity_type, title, deal_id, begin_date, amount_without_vat,
+             currency_id, products, status_name, close_date) VALUES
+            (5, 3, 'invoice', 'Пропал', 42, '2027-01-02', 20, 'RUB', 'Другое', NULL, NULL),
+            (3, 4, 'invoice', 'Новый', 42, '2027-01-02', 0, 'RUB', 'Другое', NULL, NULL),
+            (5, 5, 'invoice', 'Из 2027', 42, '2027-12-10', 100, 'RUB', NULL, NULL, NULL),
+            (3, 5, 'invoice', 'Из 2027', 42, '2028-01-10', 100, 'RUB', NULL, NULL, NULL),
+            (5, 6, 'invoice', 'В 2027', 42, '2026-12-10', 100, 'RUB', NULL, NULL, NULL),
+            (3, 6, 'invoice', 'В 2027', 42, '2027-01-10', 100, 'RUB', NULL, NULL, NULL),
+            (5, 7, 'invoice', 'Тот же', 42, '2027-05-01', 15, 'RUB', NULL, NULL, NULL),
+            (3, 7, 'invoice', 'Тот же', 42, '2027-05-01', 15, 'RUB', NULL, NULL, NULL),
+            (5, 8, 'invoice', 'Оплата', 42, '2027-06-01', 15, 'RUB', NULL, 'Новый', '2027-07-01'),
+            (3, 8, 'invoice', 'Оплата', 42, '2027-06-01', 15, 'RUB', NULL, 'Оплачен', '2027-08-01'),
+            (3, 9, 'invoice', 'Другая сделка', 999, '2027-01-10', 100, 'RUB', NULL, NULL, NULL)""")
+        conn.exec_driver_sql("UPDATE bitrix_crm_snapshot_runs SET total_items = 7 WHERE entity_type='invoice'")
+    changes = compare(client, as_of="2026-10-10", comparison_date="2026-10-08")
+    assert changes["before"] == changes["after"] == "2026-10-01"
+    assert (changes["invoice_before"], changes["invoice_after"]) == ("2026-10-03", "2026-10-09")
+    deal, = changes["rows"]
+    assert deal["id"] == 42 and deal["before"] == deal["after"]
+    invoices = {row["id"]: row for row in deal["invoices"]}
+    assert set(invoices) == {1, 3, 4, 5, 6, 7, 8}
+    assert invoices[1]["url"].endswith("/crm/type/31/details/1/")
+    assert invoices[1]["before"]["amount_without_vat"] == 1234567.89
+    assert invoices[1]["after"]["amount_without_vat"] == 3000000
+    assert invoices[3]["after"] is None
+    assert invoices[4]["before"] is None and invoices[4]["after"]["amount_without_vat"] == 0
+    assert invoices[5]["before"]["begin_date"] == "2027-12-10" and invoices[5]["after"]["begin_date"] == "2028-01-10"
+    assert invoices[6]["before"]["begin_date"] == "2026-12-10" and invoices[6]["after"]["begin_date"] == "2027-01-10"
+    assert not invoices[7]["changed"] and deal["invoices"][-1]["id"] == 7
+    assert invoices[8]["changed"] and invoices[8]["after"]["status"] == "Оплачен"
+    assert invoices[8]["before"]["close_date"] == "2027-07-01"
+
+
+def test_unchanged_year_invoices_do_not_create_change_rows(saved_model):
+    client, engine, _, _ = saved_model
+    with engine.begin() as conn:
+        conn.exec_driver_sql("DELETE FROM bitrix_crm_snapshot_items WHERE snapshot_run_id=3")
+        conn.exec_driver_sql("""INSERT INTO bitrix_crm_snapshot_items
+            (snapshot_run_id, item_id, entity_type, title, deal_id, begin_date, amount_without_vat,
+             currency_id, kot_products, products, energy_products, product_labels)
+            SELECT 3, item_id, entity_type, title, deal_id, begin_date, amount_without_vat,
+                   currency_id, kot_products, products, energy_products, product_labels
+            FROM bitrix_crm_snapshot_items WHERE snapshot_run_id=5 AND item_id=1""")
+    assert not compare(client, as_of="2026-10-10", comparison_date="2026-10-08")["rows"]
+    row, = compare(client, comparison_date="2026-10-08")["rows"]
+    assert not row["invoices"]
+
+
+def test_year_plan_comparison_controls_and_action_placement(saved_model):
+    client, _, _, _ = saved_model
+    page = client.get("/year-model").text
+    assert page.index('id="dealChangeFields"') < page.index('id="dealChangesRows"') < page.index('id="crmCheck"')
+    assert page.index('id="snapshotLabel"') < page.index('id="addDirection"') < page.index('id="export"') < page.index('id="board"')
+    assert page.count('id="invoiceChangesDialog"') == 1
 
 
 def test_new_product_labels_keep_commas_in_individual_names():

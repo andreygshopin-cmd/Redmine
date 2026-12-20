@@ -553,10 +553,46 @@ def deal_values(item):
             "products": ", ".join(sorted(item.get("product_labels") or []))}
 
 
+def invoice_values(item):
+    if not item:
+        return None
+    fields = ("title", "amount_without_vat", "opportunity", "amount_includes_vat", "currency_id",
+              "pipeline_stage_invoice", "kot_products", "products", "energy_products")
+    values = {key: item.get(key) if item.get(key) != "" else None for key in fields}
+    for key in ("begin_date", "close_date"):
+        values[key] = str(item[key])[:10] if item.get(key) else None
+    for key in ("status", "assigned_by", "company"):
+        values[key] = item.get(f"{key}_name") or item.get(f"{key}_id") or None
+    return values
+
+
+def plan_invoice_changes(current, baseline, deal_ids, year, portal):
+    if not baseline.invoice_date or baseline.invoice_date == current.invoice_date:
+        return {}
+    # Match IDs across both full snapshots before filtering dates, to keep moves across year boundaries.
+    grouped = {}
+    changed = set()
+    for key in baseline.invoices.keys() | current.invoices.keys():
+        old, new = baseline.invoices.get(key), current.invoices.get(key)
+        parents = {item.get("deal_id") for item in (old, new)
+                   if item and str(item.get("begin_date"))[:4] == str(year)}
+        for deal_id in parents & deal_ids:
+            before = invoice_values(old) if old and old.get("deal_id") == deal_id else None
+            after = invoice_values(new) if new and new.get("deal_id") == deal_id else None
+            if before != after:
+                changed.add(deal_id)
+            grouped.setdefault(deal_id, []).append({
+                "id": key, "url": f"{portal.rstrip('/')}/crm/type/31/details/{key}/",
+                "before": before, "after": after, "changed": before != after,
+            })
+    return {key: sorted(grouped[key], key=lambda row: (not row["changed"], -row["id"])) for key in changed}
+
+
 def compare_plan_deals(current, baseline, warning, topic_deals, sources, references, order, year, portal):
     result = {"before": baseline.deal_date if baseline else None, "after": current.deal_date,
+              "invoice_before": baseline.invoice_date if baseline else None, "invoice_after": current.invoice_date,
               "warnings": [warning] if warning else [], "rows": []}
-    if not baseline or baseline.deal_date == current.deal_date:
+    if not baseline or baseline.dates == current.dates:
         return result
     owners = deal_owners(topic_deals)
     previous = {}
@@ -571,12 +607,15 @@ def compare_plan_deals(current, baseline, warning, topic_deals, sources, referen
             result["warnings"].append("На дату сравнения не все правила дел удалось проверить. Список может быть неполным.")
     else:
         result["warnings"].append("На дату сравнения нет среза счетов. Показаны сделки из действующего отбора плана.")
-    for key in sorted(owners.keys() | previous.keys(), reverse=True):
+    deal_ids = owners.keys() | previous.keys()
+    invoices = plan_invoice_changes(current, baseline, deal_ids, year, portal)
+    for key in sorted(deal_ids, reverse=True):
         before, after = deal_values(baseline.deals.get(key)), deal_values(current.deals.get(key))
-        if before == after:
+        if before == after and (key not in invoices or not before):
             continue
         result["rows"].append({"id": key, "url": f"{portal.rstrip('/')}/crm/deal/details/{key}/",
                                "before": before, "after": after,
+                               "invoices": invoices.get(key, []),
                                "topic_ids": sorted(owners.get(key, set()) | previous.get(key, set()))})
     return result
 

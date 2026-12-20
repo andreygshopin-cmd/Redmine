@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, decisionReference, linkedDeals, newDealTopic, noteParts, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "../src/redmine/static/year-model-crm.js";
+import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, decisionReference, linkedDeals, matchesDealChanges, newDealTopic, noteParts, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "../src/redmine/static/year-model-crm.js";
 
 const link = "https://crm.example.org/crm/deal/details/10/";
 const data = {name:"Поставка", direction_id:"d", amount:"2.00000001", confidence:"high",
@@ -12,6 +12,20 @@ const deals = [
   {id:10,url:link,title:"Лицензии",topic_amount:"2.50000001",partial:true,invoices:[{date:"2027-04-04T00:00:00"}]},
   {id:20,url:link.replace("/10/","/20/"),title:"Обучение",topic_amount:"0.1",invoices:[{date:"2027-03-01"}]},
 ];
+
+test("comparison filters by selected fields, including invoices independently of deal changes", () => {
+  const before = {title:"Deal",stage:"A",opportunity:0};
+  const row = {before,after:{...before,stage:"B"},invoices:[]};
+  assert.equal(matchesDealChanges(row,["title","opportunity","invoices"]),false);
+  assert.equal(matchesDealChanges(row,["title","stage"]),true);
+  assert.equal(matchesDealChanges({...row,before:null},["title"]),true);
+  assert.equal(matchesDealChanges({...row,after:null},["invoices"]),false);
+  assert.equal(matchesDealChanges({...row,after:null},[]),false);
+  const invoicesOnly = {before,after:before,invoices:[{changed:true}]};
+  assert.equal(matchesDealChanges(invoicesOnly,["invoices"]),true);
+  assert.equal(matchesDealChanges(invoicesOnly,["stage"]),false);
+  assert.equal(matchesDealChanges({...row,after:{...before,opportunity:null}},["opportunity"]),true);
+});
 
 test("only the top selected deal acts on the group; zero or one check restores row actions", () => {
   assert.equal(dealActionScope("10", deals), "group");

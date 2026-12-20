@@ -113,14 +113,12 @@ def _crm_connection():
         yield conn
 
 
-def _read_crm_snapshots(conn, as_of, *, current=None):
+def _read_crm_snapshots(conn, as_of, *, current=None, compare=False):
     params = {"as_of": date.fromisoformat(as_of)}
     deal_run = conn.execute(text("""
         SELECT id, captured_for_date, total_deals, stage_catalog FROM bitrix_deal_snapshot_runs
         WHERE captured_for_date <= :as_of ORDER BY captured_for_date DESC, id DESC LIMIT 1
     """), params).mappings().first()
-    if current and deal_run and str(deal_run["captured_for_date"]) == current.deal_date:
-        return current
     invoice_run = conn.execute(text("""
         SELECT id, captured_for_date, total_items FROM bitrix_crm_snapshot_runs
         WHERE entity_type = 'invoice' AND captured_for_date <= :as_of
@@ -129,11 +127,15 @@ def _read_crm_snapshots(conn, as_of, *, current=None):
     if not deal_run or (not invoice_run and not current):
         missing = " и ".join(label for label, run in (("сделок", deal_run), ("счетов", invoice_run)) if not run)
         raise SnapshotUnavailable(f"Нет сохраненного среза {missing} на {as_of} или ранее. Выберите более позднюю дату.")
-    deals = {row["deal_id"]: _snapshot_item(row) for row in conn.execute(text("""
-        SELECT deal_id, title, products, product_labels, category_id, category_name, stage_id, stage_name,
-               opportunity, currency_id, company_id, company_name, assigned_by_id, assigned_by_name
-        FROM bitrix_deal_snapshot_items WHERE snapshot_run_id = :run
-    """), {"run": deal_run["id"]}).mappings()}
+    deal_date = str(deal_run["captured_for_date"])
+    if current and deal_date == current.deal_date:
+        deals = current.deals
+    else:
+        deals = {row["deal_id"]: _snapshot_item(row) for row in conn.execute(text("""
+            SELECT deal_id, title, products, product_labels, category_id, category_name, stage_id, stage_name,
+                   opportunity, currency_id, company_id, company_name, assigned_by_id, assigned_by_name
+            FROM bitrix_deal_snapshot_items WHERE snapshot_run_id = :run
+        """), {"run": deal_run["id"]}).mappings()}
     invoice_date = str(invoice_run["captured_for_date"]) if invoice_run else None
     if not invoice_run:
         invoices = {}
@@ -141,9 +143,11 @@ def _read_crm_snapshots(conn, as_of, *, current=None):
         invoices = current.invoices
     else:
         # Even an undated invoice or an invoice for another year prevents using the deal amount.
-        invoices = {row["item_id"]: _snapshot_item(row) for row in conn.execute(text("""
+        details = """ , close_date, opportunity, amount_includes_vat, status_id, status_name,
+                      assigned_by_id, assigned_by_name, company_id, company_name, pipeline_stage_invoice""" if compare else ""
+        invoices = {row["item_id"]: _snapshot_item(row) for row in conn.execute(text(f"""
             SELECT item_id, title, deal_id, begin_date, amount_without_vat, currency_id,
-                   kot_products, products, energy_products, product_labels
+                   kot_products, products, energy_products, product_labels {details}
             FROM bitrix_crm_snapshot_items WHERE snapshot_run_id = :run AND entity_type = 'invoice'
         """), {"run": invoice_run["id"]}).mappings()}
     if len(deals) != deal_run["total_deals"] or (invoice_run and len(invoices) != invoice_run["total_items"]):
@@ -151,7 +155,7 @@ def _read_crm_snapshots(conn, as_of, *, current=None):
     catalog = deal_run["stage_catalog"]
     if isinstance(catalog, str):
         catalog = json.loads(catalog)
-    return CrmSnapshots(str(deal_run["captured_for_date"]), invoice_date, deals, invoices, catalog or {})
+    return CrmSnapshots(deal_date, invoice_date, deals, invoices, catalog or {})
 
 
 def read_crm_snapshots(as_of):
@@ -162,7 +166,7 @@ def read_crm_snapshots(as_of):
 def read_crm_comparison(as_of, comparison_date):
     """Read both sides consistently; a missing baseline must not stop today's CRM check."""
     with _crm_connection() as conn:
-        current = _read_crm_snapshots(conn, as_of)
+        current = _read_crm_snapshots(conn, as_of, compare=True)
         if not comparison_date:
             previous = conn.execute(text("""
                 SELECT MAX(captured_for_date) FROM bitrix_deal_snapshot_runs WHERE captured_for_date < :day
@@ -171,7 +175,7 @@ def read_crm_comparison(as_of, comparison_date):
                 return current, None, "Нет предыдущего среза сделок."
             comparison_date = str(previous)
         try:
-            baseline = _read_crm_snapshots(conn, comparison_date, current=current)
+            baseline = _read_crm_snapshots(conn, comparison_date, current=current, compare=True)
         except SnapshotUnavailable as exc:
             return current, None, str(exc)
         return current, baseline, None

@@ -35,18 +35,22 @@ main{padding:22px 24px 36px}
 #crmSync{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 16px;color:#b32a20}
 #crmSync .button{color:var(--blue)}
 #crmCheckStatus,#dealChangesStatus{font-size:14px;color:var(--muted);margin:10px 0 0;white-space:pre-line}
+#dealChangeFields{margin:12px 0 0;padding:0;border:0;display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+#dealChangeFields legend{padding:0 0 6px;font-size:14px;font-weight:500}
+#dealChangeFields .chip{--event-bg:#edf5fa;--event-color:#bdd5e3;padding:6px 9px}
 #dealChangesRows{overflow:auto;max-height:58dvh}
-#dealChangesRows table{min-width:1390px}
+#dealChangesRows table{min-width:calc(430px + var(--field-count) * 145px)}
 #dealChangesRows th{position:sticky;top:0;z-index:1}
 #dealChangesRows th:first-child{width:9ch}
-#dealChangesRows th:nth-child(2){width:17%}
-#dealChangesRows th:nth-child(3){width:14ch}
-#dealChangesRows th:nth-child(4){width:16%}
+#dealChangesRows th:nth-child(2){width:max(220px,17%)}
+#dealChangesRows th.type{width:14ch}
+#dealChangesRows th.invoices{width:15ch}
+#dealChangesRows th.title{width:max(210px,16%)}
 #dealChangesRows td{vertical-align:top}
 #dealChangesRows .topic-link{display:block;overflow-wrap:anywhere}
 #dealChangesRows .topic-link+.topic-link{margin-top:5px}
-#dealChangesRows .changed-cell{background:#fff3b0}
-#dealChangesRows del{color:#88949f;font-weight:400}
+#dealChangesRows .changed-cell,#invoiceChangesBody .changed-cell{background:#fff3b0}
+#dealChangesRows del,#invoiceChangesBody del{color:#88949f;font-weight:400}
 #dealChangesRows .number span{white-space:nowrap}
 #crmCoverage{margin-top:12px;border-top:1px solid var(--line);padding-top:12px}
 #crmCoverage summary{cursor:pointer;font-size:15px;color:var(--blue);font-weight:600}
@@ -102,7 +106,7 @@ main{padding:22px 24px 36px}
 .medium{--event-color:#8164af;--event-bg:#f5f0ff}
 .high{--event-color:#348aa4;--event-bg:#edf8fc}
 .fact{--event-color:#348466;--event-bg:#edf8f2}
-.toolbar-actions{display:flex;gap:8px;margin-left:auto}
+.toolbar-actions{display:flex;flex-wrap:wrap;gap:8px;color:var(--text)}
 #salaryUpload{color:#17436a;background:#edf5fa;border-color:#bdd5e3}
 #salaryUpload:hover{background:#dcecf6}
 @media(min-width:1001px) and (max-width:1500px){
@@ -135,7 +139,8 @@ main{padding:22px 24px 36px}
 .metric-value{font-size:28px;line-height:1.3;font-weight:600;letter-spacing:-.8px;font-variant-numeric:tabular-nums}
 .metric small{font-size:13px;color:var(--muted);display:block}
 .metric:last-child small{color:#d7e8f0}
-.model-caption{display:flex;align-items:center;justify-content:space-between;gap:16px;font-size:14px;margin-bottom:10px;color:var(--muted)}
+.model-caption{display:flex;align-items:center;flex-wrap:wrap;gap:10px 16px;font-size:14px;margin-bottom:10px;color:var(--muted)}
+.model-caption>span:last-child{margin-left:auto}
 .model-caption strong{font-size:18px;color:var(--text);margin-right:14px}
 .notice{background:#fff6e9;border:1px solid #eed5af;border-radius:6px;padding:12px 16px;font-size:14px;margin:10px 0}
 .notice button{margin-left:12px}
@@ -275,8 +280,19 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 .note-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;margin-bottom:6px;font-size:14px}
 .crm-deals-link{border:0;background:none;color:var(--blue);text-decoration:underline;padding:0;font:inherit}
 #crmDealsDialog{width:820px}
-#crmDealsStatus{margin:0 22px 12px;color:var(--muted);font-size:14px;white-space:pre-line}
-#crmDealsBody{overflow:auto;min-height:0;padding:0 22px 18px;overscroll-behavior:contain}
+#invoiceChangesDialog{width:1350px}
+#invoiceChangesTitle{overflow-wrap:anywhere}
+#invoiceChangesBody table{min-width:calc(255px + var(--field-count) * 154px)}
+#invoiceChangesBody th:nth-child(2){width:15ch}
+#invoiceChangesBody th:nth-child(3){width:230px}
+#invoiceChangesBody td{vertical-align:top}
+#invoiceChangesBody .added{background:#d2f6ec}
+#invoiceChangesBody .removed td:not(:nth-child(2)){color:#7b8995;text-decoration:line-through}
+#invoiceChangesBody .removed a{color:inherit;text-decoration:line-through}
+#invoiceChangesBody .number span{white-space:nowrap}
+#invoiceChangesBody del{margin-left:.5em}
+#crmDealsStatus,#invoiceChangesDates{margin:0 22px 12px;color:var(--muted);font-size:14px;white-space:pre-line}
+#crmDealsBody,#invoiceChangesBody{overflow:auto;min-height:0;padding:0 22px 18px;overscroll-behavior:contain}
 .crm-deals-list table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:14px}
 .crm-deals-list th,.crm-deals-list td{padding:9px 10px;text-align:left;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .crm-deals-list>table>thead th{position:sticky;top:0;background:#edf3f7;z-index:1}
@@ -333,7 +349,6 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 .page-heading h1{font-size:23px}
 .overview{grid-template-columns:repeat(3,1fr)}
 .legend-grid{grid-template-columns:1fr 1fr}
-.toolbar-actions{margin-left:0}
 
 }
 @media(max-width:600px){.page-heading span{display:none}
@@ -341,7 +356,7 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 #crmCoverageBody>table>thead th.deal-check+th{width:7ch}
 #crmCoverageBody>table{min-width:350px}
 #crmCoverageBody>table>thead th:last-child{width:12ch}
-#crmDealsBody{padding-inline:8px}
+#crmDealsBody,#invoiceChangesBody{padding-inline:8px}
 .crm-deals-list td,.crm-deals-list th{padding:7px 4px}
 .crm-deals-list th:first-child,.crm-deals-list .crm-invoices th:first-child{width:7ch}
 .crm-deals-list th:last-child{width:10ch}
