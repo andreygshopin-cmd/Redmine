@@ -780,6 +780,28 @@ def buildBitrixDealAttentionReport(portalUrl: str, credential: str, year: int) -
     }
 
 
+_DEAL_STAGE_GROUPS = {
+    "P": "P", "S": "S", "F": "F",
+    "PROCESS": "P", "SUCCESS": "S", "FAILURE": "F", "APOLOGY": "F",
+}
+
+
+def normalizeBitrixDealStageGroup(value: object) -> str | None:
+    # Older snapshots stored the UI labels from EXTRA.SEMANTICS instead of P/S/F.
+    return _DEAL_STAGE_GROUPS.get(str(value).strip().upper())
+
+
+def _dealStageGroup(stage: dict) -> str | None:
+    group = normalizeBitrixDealStageGroup(stage.get("SEMANTICS"))
+    extra = stage.get("EXTRA")
+    if not group and isinstance(extra, dict):
+        group = normalizeBitrixDealStageGroup(extra.get("SEMANTICS"))
+    # Only an explicit null in crm.status.list means "in progress", not a missing field.
+    if not group and "SEMANTICS" in stage and stage["SEMANTICS"] is None:
+        return "P"
+    return group
+
+
 def fetchBitrixDealDictionaries(
     portalUrl: str,
     credential: str,
@@ -844,9 +866,7 @@ def fetchBitrixDealDictionaries(
                     order = int(stage.get("SORT"))
                 except (TypeError, ValueError):
                     order = None
-                extra = stage.get("EXTRA")
-                semantics = extra.get("SEMANTICS") if isinstance(extra, dict) else None
-                catalog[str(statusId)] = {"name": str(name), "sort": order, "semantics": semantics or stage.get("SEMANTICS")}
+                catalog[str(statusId)] = {"name": str(name), "sort": order, "semantics": _dealStageGroup(stage)}
 
     assignedByNames = fetchBitrixUserNames(portalUrl, credential, assignedByIds or [])
 

@@ -10,6 +10,7 @@ import re
 from urllib.parse import urlsplit
 
 from src.redmine import year_model_store as store
+from src.redmine.bitrix_client import normalizeBitrixDealStageGroup
 
 
 SOURCE_FIELDS = ("products", "deal_ids", "pipelines", "companies", "filters")
@@ -353,7 +354,7 @@ def stage_groups(snapshots):
     for deal_id, item in snapshots.deals.items():
         stages = snapshots.stage_catalog.get(str(item.get("category_id") or 0), {})
         semantic = stages.get(item.get("stage_id"), {}).get("semantics")
-        groups.get(semantic, unknown).add(deal_id)
+        groups.get(normalizeBitrixDealStageGroup(semantic), unknown).add(deal_id)
     return groups, unknown
 
 

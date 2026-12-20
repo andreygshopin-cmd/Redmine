@@ -81,10 +81,32 @@ def test_check_preview_copy_and_excel_use_the_same_as_of_snapshots(
     assert deal[1] == title and deal[3:6] == (amount, 42, customer)
 
 
-def test_old_snapshot_without_groups_never_returns_a_misleading_total(saved_model):
+@pytest.mark.parametrize("semantic,group", [
+    ("process", "Сделка в работе"), ("success", "Сделка успешна"),
+    ("failure", "Сделка провалена"), ("apology", "Сделка провалена"),
+])
+def test_model_reads_saved_bitrix_ui_semantics_without_recapture(saved_model, semantic, group):
+    client, engine, _, note = saved_model
+    with engine.begin() as conn:
+        catalog = {"2": {"A": {"name": "Стадия", "semantics": semantic}}}
+        conn.execute(text("UPDATE bitrix_deal_snapshot_runs SET stage_catalog = :catalog WHERE id = 20"),
+                     {"catalog": json.dumps(catalog)})
+    params = {"year": 2027, "as_of": "2026-10-04"}
+    row, = client.get("/api/year-model/crm-check", params=params).json()["rows"]
+    assert not row["problems"]
+    assert row["crm_amount"] == (1.23456789 if semantic == "process" else 0)
+    data = {**params, "note": f"{note}; Группа стадий = {group}"}
+    result = client.post("/api/year-model/crm-deals", json=data).json()
+    assert not result["problems"] and result["crm_amount"] == 1.23456789
+    assert [deal["id"] for deal in result["deals"]] == [42]
+
+
+@pytest.mark.parametrize("catalog", [None, '{"2":{"A":{"semantics":null}}}', '{"2":{"A":{"semantics":"unknown"}}}'])
+def test_old_snapshot_without_groups_never_returns_a_misleading_total(saved_model, catalog):
     client, engine, direction, note = saved_model
     with engine.begin() as conn:
-        conn.exec_driver_sql("UPDATE bitrix_deal_snapshot_runs SET stage_catalog = NULL WHERE id = 20")
+        conn.execute(text("UPDATE bitrix_deal_snapshot_runs SET stage_catalog = :catalog WHERE id = 20"),
+                     {"catalog": catalog})
     params = {"year": 2027, "as_of": "2026-10-04"}
     row, = client.get("/api/year-model/crm-check", params=params).json()["rows"]
     assert row["crm_amount"] is None and "новый срез" in row["problems"][0]

@@ -6,6 +6,29 @@ import pytest
 from src.redmine import bitrix_client, db
 
 
+@pytest.mark.parametrize("fields,expected", [
+    ({"SEMANTICS": None, "EXTRA": {"SEMANTICS": "process"}}, "P"),
+    ({"SEMANTICS": "S", "EXTRA": {"SEMANTICS": "success"}}, "S"),
+    ({"SEMANTICS": "F", "EXTRA": {"SEMANTICS": "failure"}}, "F"),
+    ({"SEMANTICS": "F", "EXTRA": {"SEMANTICS": "apology"}}, "F"),
+    ({"SEMANTICS": "F", "EXTRA": {"SEMANTICS": "unexpected"}}, "F"),
+    ({"SEMANTICS": None}, "P"),
+    ({"EXTRA": {"SEMANTICS": "process"}}, "P"),
+    ({"EXTRA": {"SEMANTICS": "unknown"}}, None),
+    ({}, None),
+])
+def test_deal_stage_group_from_bitrix_status_response(monkeypatch, fields, expected):
+    def request(portal, credential, method, params):
+        if method == "crm.category.list":
+            return {"result": {"categories": []}}
+        assert method == "crm.status.list"
+        return {"result": [{"STATUS_ID": "TEST", "NAME": "Стадия", **fields}]}
+
+    monkeypatch.setattr(bitrix_client, "callBitrixRestMethod", request)
+    data = bitrix_client.fetchBitrixDealDictionaries("https://crm.example.org", "test", [0])
+    assert data["stage_catalog"]["0"]["TEST"]["semantics"] == expected
+
+
 def test_deal_dictionary_reads_all_pages_and_preserves_sort_and_semantics(monkeypatch):
     def request(portal, credential, method, params):
         if method == "crm.category.list":
