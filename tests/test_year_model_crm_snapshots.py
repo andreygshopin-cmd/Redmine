@@ -79,6 +79,24 @@ def test_check_preview_copy_and_excel_use_the_same_as_of_snapshots(
     assert deal[1] == title and deal[3:6] == (amount, 42, customer)
 
 
+def test_note_validation_endpoint_uses_plan_and_crm_on_selected_date(saved_model, environment):
+    client, _, direction, _ = saved_model
+    path = "/api/year-model/crm-note-validation"
+    data = {"year": 2027, "name": "Черновик", "direction_id": direction,
+            "note": "CRM: Название компании = Первый\n- CRM: Продукты = АСУРЭО-ТП кр*\n"
+                    "CRM: Продукты = АСУРЭО-ТП\n- Deal: Alpha.План\nCRM: Ошибка"}
+    for day, expected in [("2026-10-04", [2, 5]), ("2026-10-12", [1, 5])]:
+        response = client.post(path, json={**data, "as_of": day})
+        assert response.status_code == 200
+        assert [row["line"] for row in response.json()["lines"] if row["error"]] == expected
+    result = client.post(path, json={**data, "as_of": "2026-09-10"}).json()
+    assert result["warning"] and [row["line"] for row in result["lines"]] == [4, 5]
+    assert not any(item["name"] == "Черновик" for item in snapshot(client)["items"])
+    assert client.post(path, json={**data, "topic_id": "missing"}).status_code == 409
+    environment[1]["roles"] = []
+    assert client.post(path, json=data).status_code == 403
+
+
 def test_company_uses_name_in_historical_deal_not_current_dictionary(saved_model):
     client, _, _, _ = saved_model
 

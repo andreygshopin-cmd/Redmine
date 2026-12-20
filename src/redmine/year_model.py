@@ -557,14 +557,21 @@ def register_year_model(app, require_user, has_roles, render_html):
         data = query_model(year, as_of, confidence, without_crm)
         return run_crm_check(year_model_crm.check_model, data)
 
-    @app.post("/api/year-model/crm-deals", dependencies=[Depends(access)])
-    def crm_deals(payload: CrmDealPreviewPayload):
+    def check_draft(payload, operation):
         as_of = model_date(payload.as_of)
         items, _ = store.read_snapshot(payload.year, as_of)
         if payload.topic_id and not any(item["kind"] == "topic" and item["id"] == payload.topic_id for item in items):
             raise HTTPException(409, "Дело не найдено на выбранную дату. Обновите план.")
-        return run_crm_check(year_model_crm.preview_deals, payload.note, payload.url, payload.year, as_of.isoformat(),
+        return run_crm_check(operation, payload.note, payload.url, payload.year, as_of.isoformat(),
                              items=items, topic_id=payload.topic_id, name=payload.name, direction_id=payload.direction_id)
+
+    @app.post("/api/year-model/crm-deals", dependencies=[Depends(access)])
+    def crm_deals(payload: CrmDealPreviewPayload):
+        return check_draft(payload, year_model_crm.preview_deals)
+
+    @app.post("/api/year-model/crm-note-validation", dependencies=[Depends(access)])
+    def crm_note_validation(payload: CrmDealPreviewPayload):
+        return check_draft(payload, year_model_crm.validate_note)
 
     @app.get("/api/year-model/view-settings")
     def get_view(user=Depends(access)):

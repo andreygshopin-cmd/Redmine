@@ -62,6 +62,55 @@ def crm(monkeypatch):
     return state
 
 
+def test_note_validation_checks_each_active_rule_in_one_snapshot_read(crm):
+    crm["deals"][0]["company_name"] = "Магнит"
+    note = "\r\n".join([
+        "Текст", "//" + topic()["url"], "/* начало", "CRM: Продукты = нет", "*/",
+        "CRM: Продукты = test* /* комментарий */", "-CRM: Продукты = Нет такого",
+        topic()["url"], "-" + PORTAL + "/crm/deal/details/888/",
+        "CRM: Воронка = Pipeline A; Стадия = signed", "CRM: Воронка = Pipeline A; Стадия = ошибка",
+        "CRM: Название компании = маг*", "- CRM: Название компании = Пусто",
+    ])
+    result = check.validate_note(note, "", 2027, AS_OF, PORTAL)
+    assert not result["warning"]
+    errors = {row["line"]: row["error"] for row in result["lines"]}
+    assert list(errors) == list(range(6, 14))
+    assert [n for n, error in errors.items() if not error] == [6, 8, 10, 12]
+    assert "Нет такого" in errors[7] and "888" in errors[9]
+    assert "стадии" in errors[11] and "Пусто" in errors[13]
+    assert crm["reads"] == [AS_OF]
+
+
+def test_note_validation_detects_invalid_syntax_without_reading_crm(crm):
+    note = "\n".join(["CRM: Продукты =", "CRM: Неизвестно = тест", "- CRM: Воронка = Без стадии",
+                      "CRM Продукты = Test product", "CRM: Продукты = Test product; мусор", "Deal: КОТ.Тема",
+                      PORTAL + "/crm/deal/details/ID/", "https://foreign.example.org/crm/deal/details/10/"])
+    result = check.validate_note(note, "", 2027, AS_OF, PORTAL)
+    assert len(result["lines"]) == 8
+    assert all(row["error"] for row in result["lines"])
+    assert not crm["reads"]
+
+
+def test_note_validation_does_not_change_reconciliation_of_unrelated_links(crm):
+    note = topic()["url"] + "\n" + PORTAL + "/crm/deal/kanban/category/0/"
+    report = check.preview_deals(note, "", 2027, AS_OF, PORTAL)
+    assert not report["problems"] and report["copy_amount"] == "1"
+    result = check.validate_note(note, "", 2027, AS_OF, PORTAL)
+    assert [row["line"] for row in result["lines"] if row["error"]] == [2]
+
+
+def test_note_validation_marks_all_cycles_on_edited_lines_only(crm):
+    items = [{"kind": "direction", "name": "КОТ", "id": "d"}]
+    for name, note in [("A", ""), ("B", "- Deal: КОТ.C"), ("C", "- Deal: КОТ.A"), ("D", ""), ("E", "- Deal: ошибка")]:
+        items.append(topic(kind="topic", id=name, name=name, note=note, url=""))
+    note = "- Deal: КОТ.B\n- Deal: КОТ.D\n- Deal: КОТ.C\n- Deal: КОТ.A\n- Deal: КОТ.Нет"
+    result = check.validate_note(note, "", 2027, AS_OF, PORTAL, items=items, topic_id="A")
+    errors = {row["line"]: row["error"] for row in result["lines"]}
+    assert [n for n, problem in errors.items() if "Петля" in problem] == [1, 3, 4]
+    assert not errors[2] and "Не найдено дело" in errors[5]
+    assert not crm["reads"]
+
+
 def test_sources_and_product_union_deduplicate_invoices(crm):
     row = check.reconcile([topic(note='CRM: Продукты="test PRODUCT"\n' + PORTAL + '/crm/deal/details/20/\n' + PORTAL + '/crm/deal/details/10/')], 2027, PORTAL, AS_OF)["rows"][0]
     assert row["invoice_amount"] == 3.5

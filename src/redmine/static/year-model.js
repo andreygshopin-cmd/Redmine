@@ -1,4 +1,4 @@
-import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, noteParts, sameCrmInputs, selectionAmount, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=7";
+import {appendNoteRule, checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=8";
 
 (() => {
   "use strict";
@@ -369,29 +369,112 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, no
     ["-CRM: Продукты = КОТ ПОДДЕРЖКА", "Если совпал хотя бы один продукт сделки, исключить её целиком. Иначе исключить только те счета, где совпал хотя бы один продукт."],
     ["-CRM: Воронка = КОТ; Стадия = В бюджете на след. год", "Исключить сделки указанной воронки и стадии."],
     ["-https://sms-it.bitrix24.ru/crm/deal/details/35355/", "Исключить отдельную сделку. Замените номер на нужный."],
-    ["- Deal: КОТ.Сделки 2026", "Исключить целиком все сделки другой темы после её собственных исключений. Укажите точные названия направления и темы через точку. Петли и неверные ссылки останавливают сверку."],
+    ["- Deal: Направление.Тема", "Выберите направление и дело, чтобы исключить все его сделки после его собственных исключений. Петли и неверные ссылки останавливают сверку.", "reference"],
   ];
   function crmNoteLegend() {
-    return `<section class="crm-note-help full" aria-label="Форматы примечания CRM"><strong>Привязка темы к CRM</strong><p>Нажмите на формат, чтобы вставить его первой строкой. Затем укажите нужные значения.</p>${crmNoteTemplates.map(([template,description],index)=>`<div><button type="button" class="crm-note-template" data-crm-template="${index}" title="Вставить первой строкой">${esc(template)}</button><small>${esc(description)}</small></div>`).join("")}<p>Проверяем каждое значение в полях «КОТ ПРОДУКТЫ», «Продукты», «Продукты (энергетика)». Результаты объединяем без повторов. Исключения действуют только в этой теме, независимо от порядка строк.</p></section>`;
+    return `<section class="crm-note-help full" aria-label="Форматы примечания CRM"><strong>Привязка темы к CRM</strong>
+      <p>Нажмите на формат, чтобы добавить строку в конец примечания. Затем укажите нужные значения.</p>
+      <p><span class="crm-valid">Зелёный: правило проверено.</span> <span class="crm-invalid">Красный: ошибка в записи или значение не найдено.</span> Используются срезы на выбранную дату.</p>
+      ${crmNoteTemplates.map(([template,description,kind],index)=>`<div><button type="button" class="crm-note-template" data-crm-template="${index}" title="${kind === "reference" ? "Выбрать направление и дело" : "Добавить в конец примечания"}">${esc(template)}</button><small>${esc(description)}</small></div>`).join("")}
+      <p>Проверяем каждое значение в полях «КОТ ПРОДУКТЫ», «Продукты», «Продукты (энергетика)». Результаты объединяем без повторов. Исключения действуют только в этой теме, независимо от порядка строк.</p></section>`;
   }
-  function noteHtml(value) {
-    return noteParts((value || "").replace(/\r\n?/g, "\n")).map(({text, comment}) =>
-      comment ? `<span class="crm-comment">${esc(text)}</span>` : esc(text)
+  function noteHtml(value, lines=[]) {
+    return styledNoteParts((value || "").replace(/\r\n?/g, "\n"), lines).map(({text, style}) =>
+      style ? `<span class="${style}">${esc(text)}</span>` : esc(text)
     ).join("");
   }
   function highlightNote(note) {
-    const preview = note.previousElementSibling;
+    const preview = note.previousElementSibling, status = $("noteValidation"), fields = $("editForm").elements;
+    let timer, request;
     function syncScroll() {
       preview.scrollTop = note.scrollTop;
       preview.scrollLeft = note.scrollLeft;
     }
-    function render() {
-      preview.innerHTML = noteHtml(note.value) + (note.value.endsWith("\n") ? "\u200b" : "");
+    function render(lines=[]) {
+      preview.innerHTML = noteHtml(note.value, lines) + (note.value.endsWith("\n") ? "\u200b" : "");
       syncScroll();
     }
-    note.addEventListener("input", render);
+    function cancel() {
+      clearTimeout(timer);
+      request?.abort();
+    }
+    async function check() {
+      request = new AbortController();
+      const {signal} = request;
+      try {
+        const response = await api("/api/year-model/crm-note-validation", {
+          method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(previewPayload(fields)), signal,
+        });
+        const {lines, warning} = await response.json();
+        if (signal.aborted) return;
+        render(lines);
+        const errors = lines.filter(row => row.error).map(row => `Строка ${row.line}: ${row.error}`);
+        status.className = errors.length ? "crm-invalid" : "field-note";
+        status.textContent = [...errors, warning].filter(Boolean).join("\n") || (lines.length ? `Проверено правил: ${lines.length}` : "");
+      } catch (error) {
+        if (!signal.aborted) status.textContent = "Не удалось проверить правила. " + error.message;
+      }
+    }
+    function schedule(delay) {
+      cancel();
+      render();
+      status.className = "field-note";
+      status.textContent = "";
+      if (!note.value.trim()) return;
+      timer = setTimeout(check, delay);
+    }
+    for (const input of [note, fields.name, fields.direction_id]) {
+      input.addEventListener("input", () => schedule(450));
+    }
+    $("editor").addEventListener("close", cancel, {once:true});
     note.addEventListener("scroll", syncScroll);
-    render();
+    schedule(0);
+  }
+  function insertRule(rule) {
+    const note = $("topicNote");
+    try {
+      note.value = appendNoteRule(note.value, rule, note.maxLength);
+    } catch (error) {
+      $("editError").textContent = error.message;
+      return;
+    }
+    $("editError").textContent = "";
+    note.focus();
+    note.setSelectionRange(note.value.length, note.value.length);
+    note.dispatchEvent(new Event("input", {bubbles:true}));
+    note.scrollTop = note.scrollHeight;
+  }
+  function chooseReference() {
+    const choices = referenceChoices(model.items, editing.item?.id);
+    const direction = $("referenceDirection"), topic = $("referenceTopic");
+    const current = $("editForm").elements.direction_id.value;
+    direction.replaceChildren(new Option("Выберите направление", ""), ...choices.map(d => new Option(d.name, d.id)));
+    direction.disabled = !choices.length;
+    if (choices.some(d => d.id === current)) direction.value = current;
+    else if (choices.length === 1) direction.value = choices[0].id;
+    function reference() {
+      return topic.value ? `- Deal: ${direction.selectedOptions[0].text}.${topic.selectedOptions[0].text}` : "";
+    }
+    function updateHint() {
+      $("insertReference").disabled = !topic.value;
+      $("referenceHint").textContent = choices.length ? reference() : "В плане на выбранную дату нет других дел.";
+    }
+    function updateTopics() {
+      const selected = choices.find(d => d.id === direction.value);
+      topic.replaceChildren(new Option("Выберите дело", ""), ...(selected?.topics || []).map(t => new Option(t.name, t.id)));
+      topic.disabled = !selected;
+      updateHint();
+    }
+    direction.onchange = updateTopics;
+    topic.onchange = updateHint;
+    $("referenceForm").onsubmit = event => {
+      event.preventDefault();
+      if (!topic.value) return;
+      $("referenceDialog").close();
+      insertRule(reference());
+    };
+    updateTopics();
+    $("referenceDialog").showModal();
   }
   function closeCrmDeals() {
     crmDealsController?.abort(); crmDealsController=null;
@@ -693,7 +776,8 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, no
     fields += checkbox("attention","Обратить внимание",d.attention === true);
     if (kind === "topic") {
       fields += `<div class="full"><div class="note-heading"><label for="topicNote">Примечание</label><button type="button" class="crm-deals-link" id="showCrmDeals">Показать сделки</button></div>
-        <div class="topic-note-editor"><div class="topic-note-preview" aria-hidden="true"></div><textarea id="topicNote" name="note" maxlength="12001" spellcheck="false">${esc(d.note)}</textarea></div></div>`;
+        <div class="topic-note-editor"><div class="topic-note-preview" aria-hidden="true"></div><textarea id="topicNote" name="note" maxlength="12001" spellcheck="false" aria-describedby="noteValidation">${esc(d.note)}</textarea></div>
+        <div id="noteValidation" role="status"></div></div>`;
       fields += crmNoteLegend();
     } else fields += field("note",kind === "direction" || kind === "team" ? "Комментарий" : "Примечание",d.note,{textarea:true,full:true});
     if (costPeriod) {
@@ -831,14 +915,11 @@ import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, no
     if (event.target.closest("#showCrmDeals")) { showCrmDeals(); return; }
     const button=event.target.closest("[data-crm-template]");
     if (!button || editing?.kind !== "topic" || isHistorical()) return;
-    const template=crmNoteTemplates[Number(button.dataset.crmTemplate)]?.[0], note=$("editForm").elements.note;
-    if (!template || !note || note.disabled) return;
-    const value=template+(note.value ? "\n"+note.value : "");
-    if (value.length>note.maxLength) {$("editError").textContent=`В примечании допустимо не более ${note.maxLength} символов. Освободите место для новой строки.`;return;}
-    note.value=value;note.focus();note.setSelectionRange(template.length,template.length);note.scrollTop=0;
-    note.dispatchEvent(new Event("input", {bubbles:true}));
-    $("editError").textContent="";
+    const [template,,kind] = crmNoteTemplates[Number(button.dataset.crmTemplate)];
+    if (kind === "reference") chooseReference();
+    else insertRule(template);
   });
+  ["closeReference","cancelReference"].forEach(id=>$(id).addEventListener("click",()=>$("referenceDialog").close()));
   $("crmCoverageBody").addEventListener("change",event=>{
     if (event.target.id === "selectAllDeals") selectAllDeals(event.target.checked);
     else if (event.target.matches("[data-deal-select]")) updateSelection();

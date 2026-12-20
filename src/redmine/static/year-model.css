@@ -212,7 +212,9 @@ button.team-cost:hover{background:#eaf3f8;color:var(--blue)}
 dialog{border:1px solid var(--line);border-radius:12px;padding:0;width:640px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);overflow:hidden;color:var(--text);box-shadow:0 20px 90px #16324a40}
 dialog[open]{display:flex;flex-direction:column}
 dialog.event-editor{height:min(900px,calc(100dvh - 24px))}
-#editForm,#linkDealForm{display:flex;flex-direction:column;flex:1;min-height:0;max-height:calc(100dvh - 26px)}
+#editForm,#linkDealForm,#referenceForm{display:flex;flex-direction:column;flex:1;min-height:0;max-height:calc(100dvh - 26px)}
+#referenceForm select{width:100%;min-width:0}
+#referenceForm .full{min-width:0;overflow-wrap:anywhere}
 #editorBody,.link-deal-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 22px 18px}
 #linkDealSource{margin:0 0 14px;overflow-wrap:anywhere;font-weight:500;color:var(--blue);max-height:18dvh;overflow:auto;white-space:pre-line}
 #linkDealChoices{max-height:40dvh;overflow:auto;overscroll-behavior:contain;margin:12px 0}
@@ -247,6 +249,10 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 .topic-note-preview,#topicNote{display:block;margin:0;padding:9px 10px;white-space:pre-wrap;overflow-wrap:break-word;scrollbar-gutter:stable}
 .topic-note-preview{position:absolute;inset:0;pointer-events:none;overflow:hidden;border:1px solid transparent}
 .crm-comment{color:#155bc0;font-style:italic}
+.crm-valid{color:#14703f}
+.crm-invalid{color:#ba2029}
+#noteValidation{margin-top:5px;font-size:13px;white-space:pre-line;overflow-wrap:anywhere;line-height:1.45}
+#noteValidation:empty{display:none}
 #topicNote{position:relative;min-height:calc(90px + 2lh);background:transparent;color:transparent;caret-color:var(--text);overflow:auto}
 #topicNote::selection{background:#b4d7fa;color:var(--text)}
 @media (forced-colors:active){

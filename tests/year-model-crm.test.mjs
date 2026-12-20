@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, noteParts, sameCrmInputs, selectionAmount, visibleCrmReport, withDealLinks} from "../src/redmine/static/year-model-crm.js";
+import {appendNoteRule, checkedDeals, copyAmount, dealActionScope, linkedDeals, newDealTopic, noteParts, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "../src/redmine/static/year-model-crm.js";
 
 const link = "https://crm.example.org/crm/deal/details/10/";
 const data = {name:"Поставка", direction_id:"d", amount:"2.00000001", confidence:"high",
@@ -49,6 +49,33 @@ test("group link keeps amount and notes, skips existing links and preserves comm
   assert.throws(()=>withDealLinks(updated,deals), /уже есть/);
   assert.deepEqual(linkedDeals(deals,note),[deals[0]]);
   assert.deepEqual(linkedDeals(deals,updated.note),deals);
+});
+
+test("templates append on a new line without overwriting text or entering a comment", () => {
+  const rule = "- Deal: КОТ.Сделки 2026";
+  assert.equal(appendNoteRule("", rule, 12001), rule);
+  for (const note of ["Текст", "Текст\n"]) {
+    assert.equal(appendNoteRule(note, rule, 12001), "Текст\n" + rule);
+  }
+  assert.throws(() => appendNoteRule("/*", rule, 12001), /закройте комментарий/);
+  assert.throws(() => appendNoteRule("Текст", rule, 10), /не более/);
+});
+
+test("Deal picker includes hidden topics but not decisions, the draft or empty directions", () => {
+  const directions = [{kind:"direction", id:"d", name:"КОТ"}, {kind:"direction", id:"e", name:"Пусто"}];
+  const hidden = {...second, confidence:"none"};
+  const items = [...directions, topic, hidden, {...topic, id:"r", kind:"decision"}];
+  assert.deepEqual(referenceChoices(items, topic.id), [{name:"КОТ", id:"d", topics:[hidden]}]);
+});
+
+test("colored rules preserve comments, plain text, blank lines and positions", () => {
+  const note = "Заметка\n\n" + link + " /* текст\nещё */\n//не проверять\n- Deal: ошибка";
+  const parts = styledNoteParts(note, [{line:3,error:""}, {line:6,error:"Ошибка"}]);
+  assert.equal(parts.map(p => p.text).join(""), note);
+  assert.equal(parts[0].style, undefined);
+  assert.equal(parts.find(p => p.text.startsWith(link)).style, "crm-valid");
+  assert.equal(parts.filter(p => p.style === "crm-comment").map(p => p.text).join(""), "/* текст\nещё *///не проверять");
+  assert.equal(parts.at(-1).style, "crm-invalid");
 });
 
 test("comment highlighting preserves URLs, text, inline and multi-line comments", () => {

@@ -102,6 +102,37 @@ function activeNote(note, appending=false) {
   return parts.map(({text, comment}) => comment ? text.replace(/[^\n]/g, "") : text).join("");
 }
 
+export function appendNoteRule(note, rule, maxLength) {
+  activeNote(note, true);
+  const updated = note + (note && !note.endsWith("\n") ? "\n" : "") + rule;
+  if (updated.length > maxLength) {
+    throw new Error("В примечании допустимо не более " + maxLength + " символов. Освободите место для новой строки.");
+  }
+  return updated;
+}
+
+export function styledNoteParts(note, lines) {
+  const styles = new Map(lines.map(({line, error}) => [line, error ? "crm-invalid" : "crm-valid"]));
+  let number = 1;
+  const parts = [];
+  for (const {text, comment} of noteParts(note)) {
+    for (const chunk of text.split(/(?<=\n)/)) {
+      parts.push({text:chunk, style:comment ? "crm-comment" : styles.get(number)});
+      if (chunk.endsWith("\n")) number++;
+    }
+  }
+  return parts;
+}
+
+export function referenceChoices(items, currentId) {
+  const topics = items.filter(item => item.kind === "topic" && item.id !== currentId);
+  const byName = (a,b) => a.name.localeCompare(b.name, "ru");
+  return items.filter(item => item.kind === "direction").map(direction => ({
+    id:direction.id, name:direction.name,
+    topics:topics.filter(topic => topic.direction_id === direction.id).sort(byName),
+  })).filter(direction => direction.topics.length).sort(byName);
+}
+
 function activeLinks(note, appending=false) {
   return new Set(activeNote(note, appending).split("\n").map(linkKey));
 }

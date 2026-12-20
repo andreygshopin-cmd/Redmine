@@ -22,7 +22,7 @@ def has_included_source(source):
     return bool(source["problems"]) or any(source[key] for key in SOURCE_FIELDS)
 
 
-def parse_source_line(line, number, portal, problems, excluded=False):
+def parse_source_line(line, number, portal, problems, excluded=False, *, validate=False):
     prefix = "-CRM" if excluded else "CRM"
     company = re.match(r"^CRM\s*:\s*Название\s+компании\b(.*)$", line, re.I)
     if company:
@@ -62,11 +62,13 @@ def parse_source_line(line, number, portal, problems, excluded=False):
                 problems.append("Некорректная ссылка на сделку CRM")
             continue
         match = re.fullmatch(r"/crm/deal/(?:details/|show/)?(\d+)/?", parts.path, re.I)
-        if match:
+        if match and len(match[1]) <= 20:
             if (portal and parts.hostname != urlsplit(portal).hostname) or parts.username or parts.password:
                 problems.append("Ссылка на сделку ведет на другой CRM-портал")
             else:
                 deal_ids.add(int(match[1]))
+        elif validate and re.search(r"/crm/deal/", parts.path, re.I):
+            problems.append("Некорректная ссылка на сделку CRM: укажите числовой ID")
     return {"products": products, "deal_ids": deal_ids, "pipelines": pipelines}
 
 
@@ -74,28 +76,38 @@ def parse_source_line(line, number, portal, problems, excluded=False):
 NOTE_COMMENTS = re.compile(r"^[^\S\n]*//[^\n]*|/\*.*?(?:\*/|\Z)", re.M | re.S)
 
 
-def topic_sources(topic, portal):
-    source = {prefix + key: set() for key in SOURCE_FIELDS for prefix in ("", "excluded_")}
-    problems = source["problems"] = []
-    references = source["references"] = []
+def source_lines(topic):
     note = (topic.get("note") or "").replace("\r\n", "\n").replace("\r", "\n")
     # Keep line numbers for diagnostics, even inside a multi-line block.
     note = NOTE_COMMENTS.sub(lambda match: "\n" * match[0].count("\n"), note)
-    for number, line in enumerate(note.splitlines() + [topic.get("url") or ""], 1):
+    for number, line in enumerate(note.split("\n") + [topic.get("url") or ""], 1):
         line = line.strip()
-        if line.startswith("//"):
+        if not line or line.startswith("//"):
             continue
         if re.match(r"^-\s*Deal\b", line, re.I):
             reference = re.fullmatch(r"-\s*Deal\s*:\s*(.*)", line, re.I)
-            references.append((number, reference[1] if reference else ""))
+            yield number, line, True, reference[1] if reference else ""
             continue
         negative = re.match(r"^-\s*(?=CRM\s*:|https?://)", line, re.I)
-        if negative:
-            line = line[negative.end():]
-        previous_problem_count = len(problems)
-        parsed = parse_source_line(line, number, portal, problems, excluded=bool(negative))
-        if negative and not any(parsed.values()) and len(problems) == previous_problem_count:
-            problems.append(f"Строка исключения CRM №{number}: укажите фильтр CRM или ссылку на сделку")
+        yield number, line[negative.end():] if negative else line, bool(negative), None
+
+
+def topic_sources(topic, portal, *, rules=None):
+    source = {prefix + key: set() for key in SOURCE_FIELDS for prefix in ("", "excluded_")}
+    problems = source["problems"] = []
+    references = source["references"] = []
+    for number, line, negative, reference in source_lines(topic):
+        if reference is not None:
+            references.append((number, reference))
+            continue
+        errors = []
+        parsed = parse_source_line(line, number, portal, errors, excluded=negative, validate=rules is not None)
+        if negative and not any(parsed.values()) and not errors:
+            errors.append(f"Строка исключения CRM №{number}: укажите фильтр CRM или ссылку на сделку")
+        problems.extend(errors)
+        if rules is not None and (errors or any(parsed.values()) or re.search(
+                r"^-?\s*(?:CRM\b|Deal\b|Продукты\s*[:=])|/crm/deal\b", line, re.I)):
+            rules[number] = (line, negative, parsed, errors)
         for key, values in parsed.items():
             source["excluded_" + key if negative else key].update(values)
     return source
@@ -119,8 +131,7 @@ def reference_key(name):
     return re.sub(r"\s*\.\s*", ".", " ".join(name.casefold().split()))
 
 
-def resolve_references(topics, sources):
-    """Validate the entire plan before selecting any CRM data. Visit dependencies first."""
+def reference_graph(topics, sources):
     labels = {}
     index = {}
     for topic in topics:
@@ -148,6 +159,12 @@ def resolve_references(topics, sources):
                 problem(key, line, f'Ссылка «{text}» неоднозначна: найдено дел: {len(matches)}.')
             else:
                 edges[key].setdefault(matches[0], line)
+    return labels, edges, errors
+
+
+def resolve_references(topics, sources):
+    """Validate the entire plan before selecting any CRM data. Visit dependencies first."""
+    labels, edges, errors = reference_graph(topics, sources)
 
     # An explicit stack also handles chains longer than Python's recursion limit.
     ordered = []
@@ -167,7 +184,8 @@ def resolve_references(topics, sources):
                 ordered.append(key)
             elif child in active:
                 path = [labels[node] for node, _ in stack[active[child]:]]
-                problem(key, edges[key][child], "Петля: " + " → ".join([*path, labels[child]]))
+                errors.append({"id": key, "topic": labels[key], "line": edges[key][child],
+                               "message": "Петля: " + " → ".join([*path, labels[child]])})
             elif child not in done:
                 active[child] = len(stack)
                 stack.append((child, iter(edges[child])))
@@ -510,13 +528,102 @@ def direction_deals(items, year, as_of, portal, *, direction_id=None):
     return {row["id"]: row for row in report["rows"]}, report["snapshot_dates"]
 
 
-def preview_deals(note, url, year, as_of, portal, *, items=(), topic_id=None, name=None, direction_id=None):
+def draft_topics(note, url, items, topic_id, name, direction_id):
     key = topic_id or "preview"
     saved = next((item for item in items if item["kind"] == "topic" and item["id"] == key), {})
     draft = {"kind": "topic", "id": key, "amount": "0", "note": note, "url": url,
              "name": name.strip() if name is not None else saved.get("name", ""),
              "direction_id": direction_id if direction_id is not None else saved.get("direction_id", "")}
     topics = plan_topics([item for item in items if item["id"] != key] + [draft])
+    return key, topics
+
+
+def draft_reference_errors(key, topics, source):
+    # Find all paths back to the draft, so a cycle is marked on the edited line,
+    # regardless of which edge the full reconciliation visits last.
+    sources = {topic["id"]: {"references": [(n, ref) for n, _, _, ref in source_lines(topic) if ref is not None]}
+               for topic in topics if topic["id"] != key}
+    sources[key] = source
+    labels, edges, errors = reference_graph(topics, sources)
+    result = {error["line"]: error["message"] for error in errors if error["id"] == key}
+    parents = {}
+    for parent, children in edges.items():
+        for child in children:
+            parents.setdefault(child, []).append(parent)
+    reached, pending = {key}, [key]
+    while pending:
+        for parent in parents.get(pending.pop(), ()):
+            if parent not in reached:
+                reached.add(parent)
+                pending.append(parent)
+    cyclic = {reference_key(labels[target]) for target in edges[key] if target in reached}
+    for number, text in source["references"]:
+        if reference_key(text) in cyclic:
+            result[number] = f"Петля: дело «{text}» ссылается на текущее дело."
+    return result
+
+
+def rule_format_error(line, parsed, problems):
+    if problems:
+        return re.sub(r"^Строка [^:]+: ", "", problems[0])
+    if re.match(r"^-?\s*Deal\b", line, re.I):
+        return "Используйте «- Deal: Направление.Тема»."
+    if re.match(r"^-?\s*CRM\b", line, re.I) and not re.match(
+            r"^CRM\s*:\s*(?:Продукты\s*[:=]|Название\s+компании\s*=|(?:Воронка|Стадия)\s*=)", line, re.I):
+        return "Проверьте формат фильтра CRM."
+    if not any(parsed.values()):
+        return "Проверьте ссылку на сделку." if "/crm/deal" in line.lower() else "Укажите значение фильтра CRM."
+    if parsed.get("products") and re.match(r"^(?:CRM\s*:\s*)?Продукты\b", line, re.I):
+        value = re.split(r"Продукты\s*[:=]", line, maxsplit=1, flags=re.I)[1].strip().removesuffix(";").strip()
+        if not re.fullmatch(r'"[^"]+"|«[^»]+»|[^;="«»]+', value):
+            return "Используйте «CRM: Продукты = Название»."
+    return ""
+
+
+def validate_note(note, url, year, as_of, portal, *, items=(), topic_id=None, name=None, direction_id=None):
+    """Check individual rules without calculating amounts or saving the draft."""
+    key, topics = draft_topics(note, url, items, topic_id, name, direction_id)
+    rules = {}
+    source = topic_sources(topics[-1], portal, rules=rules)
+    errors = {n: rule_format_error(line, parsed, problems) for n, (line, _, parsed, problems) in rules.items()}
+    if source["references"]:
+        errors.update(dict.fromkeys((n for n, _ in source["references"]), ""))
+        errors.update(draft_reference_errors(key, topics, source))
+    pending = [n for n in rules if not errors[n]]
+    warning = ""
+    if pending:
+        try:
+            snapshots = store.read_crm_snapshots(as_of)
+        except store.SnapshotUnavailable as exc:
+            warning = str(exc)
+            for number in pending:
+                del errors[number]
+        else:
+            deals = snapshots.deals
+            products = products_index(snapshots.invoices) if source["products"] or source["excluded_products"] else {}
+            deal_products = products_index(deals) if source["excluded_products"] else {}
+            companies = {item["company_name"] for item in deals.values() if item.get("company_name")}
+            _, pipeline_errors = pipeline_deals(source["pipelines"] | source["excluded_pipelines"], deals)
+            for number in pending:
+                _, negative, parsed, _ = rules[number]
+                problems = [f"Сделка №{i} не найдена в срезе." for i in sorted(parsed.get("deal_ids", set()) - deals.keys())]
+                problems.extend(pipeline_errors[p] for p in parsed.get("pipelines", ()) if p in pipeline_errors)
+                for company in parsed.get("companies", ()):
+                    if not any(matches_name(value, company) for value in companies):
+                        problems.append(f"Компания «{company}» не найдена в срезе.")
+                for product in sorted(parsed.get("products", ())):
+                    if matching_ids(products, [product]) or negative and matching_ids(deal_products, [product]):
+                        continue
+                    if snapshots.invoices and not any(products) or negative and deals and not any(deal_products):
+                        problems.append("В срезе нет данных о продуктах для проверки.")
+                    else:
+                        problems.append(f"Продукт «{product}» не найден в срезе.")
+                errors[number] = " ".join(problems)
+    return {"lines": [{"line": n, "error": errors[n]} for n in sorted(errors)], "warning": warning}
+
+
+def preview_deals(note, url, year, as_of, portal, *, items=(), topic_id=None, name=None, direction_id=None):
+    key, topics = draft_topics(note, url, items, topic_id, name, direction_id)
     report = reconcile(topics, year, portal, as_of, include_deal_details=True, selected_topics={key})
     row = report["rows"][0] if report["rows"] else {}
     return {"year": year, "as_of": as_of, "snapshot_dates": report["snapshot_dates"],
