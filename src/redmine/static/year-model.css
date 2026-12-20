@@ -238,8 +238,8 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 .topic-amount{display:flex;gap:8px;align-items:flex-end;min-width:0}
 .topic-amount label{flex:1;min-width:0}
 .topic-amount .button{font-size:13px;line-height:1.15;white-space:normal;flex:0 0 116px;padding:4px 8px;min-height:40px;color:var(--blue)}
-#copyStatus{font-size:13px;margin:0;grid-column:1/-1}
-#copyStatus:empty{display:none}
+.copy-status{font-size:13px;margin:0;grid-column:1/-1;overflow-wrap:anywhere}
+.copy-status:empty{display:none}
 .decision-explanation{font-size:13px;line-height:1.45}
 .cost-team-title{font-weight:500;margin:0 0 4px}
 .edit-fields .full{grid-column:1/-1}

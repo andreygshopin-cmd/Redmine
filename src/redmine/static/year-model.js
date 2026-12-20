@@ -1,4 +1,4 @@
-import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, linkedDeals, newDealTopic, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=9";
+import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, decisionReference, linkedDeals, newDealTopic, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=10";
 
 (() => {
   "use strict";
@@ -381,13 +381,40 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
         <summary>Расширенные настройки</summary>
         <p>При выборе групп сделок и наличия счетов в форматах появятся дополнительные возможности</p>
         <div class="crm-filter-options">
-          <label>Группа стадий<select id="crmStageGroup"><option>Сделка в работе</option><option>Сделка успешна</option><option>Сделка провалена</option></select></label>
+          <label>Группа стадий<select id="crmStageGroup"><option>Сделка в работе</option><option>Сделка успешна</option><option>Сделка провалена</option><option>Все, кроме проваленных</option></select></label>
           <label>Сделки с счетами<select id="crmInvoiceMode"><option>Любые</option><option>С счетами</option><option>Без счетов</option></select></label>
         </div>
-        <p>Выбор меняет только новые строки CRM. По умолчанию берём сделки в работе с любым наличием счетов. Наличие счетов проверяем за все годы, суммы счетов берём за год плана.</p>
+        <p>Выбор меняет только новые строки CRM. По умолчанию выбрана «Сделка в работе». «Все, кроме проваленных» включает сделки в работе и успешные. Это правило действует и для исключений.</p>
+        <p>По умолчанию подходят сделки со счетами и без них. Наличие счетов проверяем за все годы, суммы счетов берём за год плана.</p>
       </details>
       ${crmNoteTemplates.map(([template,description,kind],index)=>`<div><button type="button" class="crm-note-template" data-crm-template="${index}" title="${kind === "reference" ? "Выбрать направление и дело" : "Добавить в конец примечания"}">${esc(crmTemplate(template, "Сделка в работе", "Любые"))}</button><small>${esc(description)}</small></div>`).join("")}
       <p>Проверяем каждое значение в полях «КОТ ПРОДУКТЫ», «Продукты», «Продукты (энергетика)». Результаты объединяем без повторов. Исключения действуют только в этой теме, независимо от порядка строк.</p></section>`;
+  }
+  function decisionNoteLegend() {
+    return `<section class="crm-note-help full" aria-label="Ссылка на решение"><strong>Ссылка на другое решение</strong>
+      <p>Нажмите на формат, выберите направление и решение. Ссылка добавится в конец примечания.</p>
+      <button type="button" class="crm-note-template" id="chooseDecision">Minus decision: Направление.Решение</button>
+      <p>Укажите одну ссылку. «Скопировать из Решения» подставит сумму с противоположным знаком. Например, из 5 получится −5, а из −5 получится 5. Сумма не обновляется автоматически.</p></section>`;
+  }
+  function setupDecisionCopy() {
+    const {note, amount} = $("editForm").elements;
+    const button = $("copyDecisionAmount"), status = $("decisionStatus");
+    function checkReference() {
+      const result = decisionReference(note.value, model.items, editing.item?.id);
+      button.disabled = result.amount == null;
+      status.textContent = result.error || "";
+      status.classList.toggle("crm-invalid", Boolean(result.error));
+      return result;
+    }
+    note.addEventListener("input", checkReference);
+    amount.addEventListener("input", checkReference);
+    button.onclick = () => {
+      const result = checkReference();
+      if (result.amount == null) return;
+      amount.value = editAmount(result.amount);
+      status.textContent = "Сумма подставлена с противоположным знаком. Чтобы записать её в план, нажмите «Сохранить».";
+    };
+    checkReference();
   }
   function noteHtml(value, lines=[]) {
     return styledNoteParts((value || "").replace(/\r\n?/g, "\n"), lines).map(({text, style}) =>
@@ -442,7 +469,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     schedule(0);
   }
   function insertRule(rule) {
-    const note = $("topicNote");
+    const note = $("editForm").elements.note;
     try {
       note.value = appendNoteRule(note.value, rule, note.maxLength);
     } catch (error) {
@@ -456,35 +483,41 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     note.scrollTop = note.scrollHeight;
   }
   function chooseReference() {
-    const choices = referenceChoices(model.items, editing.item?.id);
-    const direction = $("referenceDirection"), topic = $("referenceTopic");
+    const decision = editing.kind === "decision";
+    const choices = referenceChoices(model.items, editing.item?.id, editing.kind);
+    const direction = $("referenceDirection"), target = $("referenceTarget");
+    $("referenceTitle").textContent = decision ? "Выбрать решение" : "Исключить сделки другого дела";
+    $("referenceLabel").textContent = decision ? "Решение" : "Дело";
     const current = $("editForm").elements.direction_id.value;
     direction.replaceChildren(new Option("Выберите направление", ""), ...choices.map(d => new Option(d.name, d.id)));
     direction.disabled = !choices.length;
     if (choices.some(d => d.id === current)) direction.value = current;
     else if (choices.length === 1) direction.value = choices[0].id;
     function reference() {
-      return topic.value ? `- Deal: ${direction.selectedOptions[0].text}.${topic.selectedOptions[0].text}` : "";
+      const prefix = decision ? "Minus decision:" : "- Deal:";
+      return target.value ? `${prefix} ${direction.selectedOptions[0].text}.${target.selectedOptions[0].text}` : "";
     }
     function updateHint() {
-      $("insertReference").disabled = !topic.value;
-      $("referenceHint").textContent = choices.length ? reference() : "В плане на выбранную дату нет других дел.";
+      $("insertReference").disabled = !target.value;
+      $("referenceHint").textContent = choices.length ? reference() :
+        `В плане на выбранную дату нет других ${decision ? "решений" : "дел"}.`;
     }
-    function updateTopics() {
+    function updateTargets() {
       const selected = choices.find(d => d.id === direction.value);
-      topic.replaceChildren(new Option("Выберите дело", ""), ...(selected?.topics || []).map(t => new Option(t.name, t.id)));
-      topic.disabled = !selected;
+      const placeholder = decision ? "Выберите решение" : "Выберите дело";
+      target.replaceChildren(new Option(placeholder, ""), ...(selected?.targets || []).map(t => new Option(t.name, t.id)));
+      target.disabled = !selected;
       updateHint();
     }
-    direction.onchange = updateTopics;
-    topic.onchange = updateHint;
+    direction.onchange = updateTargets;
+    target.onchange = updateHint;
     $("referenceForm").onsubmit = event => {
       event.preventDefault();
-      if (!topic.value) return;
+      if (!target.value) return;
       $("referenceDialog").close();
       insertRule(reference());
     };
-    updateTopics();
+    updateTargets();
     $("referenceDialog").showModal();
   }
   function closeCrmDeals() {
@@ -773,12 +806,18 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
         }
       }
       else {
-        const amountField = field("amount","Стоимость, млн ₽",editAmount(d.amount),{required:true,extra:'inputmode="decimal"'});
-        if (kind === "decision") fields += `<div class="decision-amount">${amountField}${checkbox("adjust_revenue","Включить в выручку",d.adjust_revenue === true)}</div>`;
-        else if (historical) fields += amountField;
-        else fields += `<div class="topic-amount">${amountField}<button type="button" class="button" id="copyCrmAmount">Скопировать из сделок</button></div>`;
+        let amountField = field("amount","Стоимость, млн ₽",editAmount(d.amount),{required:true,extra:'inputmode="decimal"'});
+        if (!historical) {
+          const copyButton = kind === "decision"
+            ? '<button type="button" class="button" id="copyDecisionAmount" aria-describedby="decisionStatus" disabled>Скопировать из Решения</button>'
+            : '<button type="button" class="button" id="copyCrmAmount">Скопировать из сделок</button>';
+          amountField = `<div class="topic-amount">${amountField}${copyButton}</div>`;
+        }
+        fields += kind === "decision"
+          ? `<div class="decision-amount">${amountField}${checkbox("adjust_revenue","Включить в выручку",d.adjust_revenue === true)}</div>`
+          : amountField;
         fields += field("confidence","Уверенность",d.confidence || "high",{required:true,choices:Object.entries(confidences)});
-        if (kind === "topic" && !historical) fields += '<p id="copyStatus" role="status"></p>';
+        if (!historical) fields += `<p class="copy-status" id="${kind === "decision" ? "decisionStatus" : "copyStatus"}" role="status"></p>`;
         if (kind === "decision") fields += '<p class="field-note decision-explanation full">Если галочка стоит, сумма добавляется к выручке, иначе — к затратам. Сумма учитывается со знаком; расход указывайте отрицательным.</p>';
         fields += field("expected_date","Ожидаемая дата",d.expected_date || `${model.year}-01-01`,{required:true,type:"date"});
         fields += field("date_precision","Точность даты",d.date_precision || "month",{choices:[["day","Точный день"],["month","Месяц"]]});
@@ -791,6 +830,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
         <div id="noteValidation" role="status"></div></div>`;
       fields += crmNoteLegend();
     } else fields += field("note",kind === "direction" || kind === "team" ? "Комментарий" : "Примечание",d.note,{textarea:true,full:true});
+    if (kind === "decision") fields += decisionNoteLegend();
     if (costPeriod) {
       $("editorTitle").textContent = `Затраты команды · ${periodLabel(costPeriod)}${historical ? ' · просмотр' : ''}`;
       fields = `<p class="full cost-team-title">${esc(d.name)} · план на ${model.year} год</p>`;
@@ -809,10 +849,11 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     $("deleteItem").hidden=!item || d.company || historical || Boolean(d.team_role) || Boolean(costPeriod);
     $("historyButton").hidden=!item;
     $("saveItem").hidden=historical;
-    $("editFields").querySelectorAll("input,select,textarea,[data-crm-template]").forEach(el=>el.disabled=historical);
+    $("editFields").querySelectorAll("input,select,textarea,.crm-note-template").forEach(el=>el.disabled=historical);
     $("editor").classList.toggle("event-editor",kind === "topic" || kind === "decision");
     $("editor").showModal();
     if ($("topicNote")) highlightNote($("topicNote"));
+    if ($("copyDecisionAmount")) setupDecisionCopy();
     $("editorBody").scrollTop=0;
   }
   function writeItem(kind, item, data, deleted=false) {
@@ -929,6 +970,10 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     }
   });
   $("editFields").addEventListener("click",event=>{
+    if (event.target.closest("#chooseDecision") && editing?.kind === "decision" && !isHistorical()) {
+      chooseReference();
+      return;
+    }
     if (event.target.closest("#copyCrmAmount")) { copyCrmAmount(); return; }
     if (event.target.closest("#showCrmDeals")) { showCrmDeals(); return; }
     const button=event.target.closest("[data-crm-template]");

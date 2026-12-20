@@ -254,6 +254,9 @@ def grouped(crm):
     ("Сделки с счетами = С счетами", [10, 50], 1),
     ("Сделки с счетами = Без счетов", [30], 5),
     ("Группа стадий = Сделка успешна", [20], 2.5),
+    ("Группа стадий = Все, кроме проваленных", [10, 20, 30, 50], 8.5),
+    ("Группа стадий = Все, кроме проваленных; Сделки с счетами = С счетами", [10, 20, 50], 3.5),
+    ("Продукты = Test product; Группа стадий = Все, кроме проваленных", [10, 20], 3.5),
     ("Воронка = Pipeline A; Группа стадий = Сделка провалена", [40], 1),
     ("Стадия >= В бюджете; Группа стадий = Сделка успешна; Сделки с счетами = С счетами", [20], 2.5),
     ("Сделки со счетами=без счётов; Название компании=магнит", [30], 5),
@@ -293,11 +296,20 @@ def test_invalid_optional_filters_are_not_treated_as_broader_matches(grouped, li
     assert row["problems"] and row["crm_amount"] is None
 
 
+def test_non_failed_group_excludes_both_working_and_successful_deals(grouped):
+    note = (PORTAL + "/crm/deal/details/40/\nCRM: Группа стадий = Все, кроме проваленных\n"
+            "- CRM: Воронка = Pipeline A; Группа стадий = Все, кроме проваленных")
+    row, = report([topic(url="", note=note)])["rows"]
+    assert not row["problems"] and row["deal_ids"] == [30, 40]
+
+
 def test_incomplete_group_data_only_blocks_relevant_filters(grouped):
     del grouped["stage_catalog"]["3"]["C3:BUDGET"]["semantics"]
     note = "CRM: Сделки с счетами = Без счетов"
     result = check.preview_deals(note, "", 2027, AS_OF, PORTAL)
     assert "новый срез" in result["problems"][0] and result["crm_amount"] is None
+    combined = check.preview_deals("CRM: Группа стадий = Все, кроме проваленных", "", 2027, AS_OF, PORTAL)
+    assert "новый срез" in combined["problems"][0] and combined["crm_amount"] is None
     scoped = check.preview_deals(note + "; Воронка = Pipeline A", "", 2027, AS_OF, PORTAL)
     assert scoped["crm_amount"] == 0 and not scoped["problems"]
 

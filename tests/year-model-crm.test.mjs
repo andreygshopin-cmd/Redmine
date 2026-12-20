@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, linkedDeals, newDealTopic, noteParts, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "../src/redmine/static/year-model-crm.js";
+import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, decisionReference, linkedDeals, newDealTopic, noteParts, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "../src/redmine/static/year-model-crm.js";
 
 const link = "https://crm.example.org/crm/deal/details/10/";
 const data = {name:"Поставка", direction_id:"d", amount:"2.00000001", confidence:"high",
@@ -58,6 +58,7 @@ test("CRM dropdowns only extend active CRM templates and do not rewrite links or
   assert.equal(crmTemplate("-" + stage, "Сделка успешна", "С счетами"),
     "-" + stage + "; Группа стадий = Сделка успешна; Сделки с счетами = С счетами");
   assert.equal(crmTemplate(stage, "Сделка в работе", "Без счетов"), stage + "; Сделки с счетами = Без счетов");
+  assert.equal(crmTemplate(stage, "Все, кроме проваленных", "Любые"), stage + "; Группа стадий = Все, кроме проваленных");
   for (const template of [link, "//" + stage, "- Deal: КОТ.Тема"]) {
     assert.equal(crmTemplate(template, "Сделка провалена", "Без счетов"), template);
   }
@@ -77,7 +78,38 @@ test("Deal picker includes hidden topics but not decisions, the draft or empty d
   const directions = [{kind:"direction", id:"d", name:"КОТ"}, {kind:"direction", id:"e", name:"Пусто"}];
   const hidden = {...second, confidence:"none"};
   const items = [...directions, topic, hidden, {...topic, id:"r", kind:"decision"}];
-  assert.deepEqual(referenceChoices(items, topic.id), [{name:"КОТ", id:"d", topics:[hidden]}]);
+  assert.deepEqual(referenceChoices(items, topic.id), [{name:"КОТ", id:"d", targets:[hidden]}]);
+});
+
+const source = {id:"r", kind:"decision", direction_id:"d", name:"План 1.2", amount:"-12.345678"};
+const decisions = [
+  {kind:"direction", id:"d", name:"КОТ"}, {kind:"direction", id:"e", name:"Отдел А.Б"},
+  {...topic, name:source.name}, source, {...source, id:"r2", direction_id:"e", amount:"0.000001"},
+];
+
+test("decision picker limits choices to other decisions; notes use direction and full name", () => {
+  assert.deepEqual(referenceChoices(decisions, "r2", "decision"), [{name:"КОТ", id:"d", targets:[source]}]);
+  const line = "Minus decision: КОТ.План 1.2";
+  const note = appendNoteRule("Описание", line, 10000);
+  assert.equal(decisionReference(note, decisions, "r2").amount, "12.345678");
+  assert.equal(decisionReference("minus decision: отдел а.б. План 1.2", decisions, "r").amount, "-0.000001");
+  assert.equal(decisionReference(line, [decisions[0], {...source, amount:"-0.00"}]).amount, "0");
+  assert.equal(decisionReference("/* " + line + " */\n// " + line, decisions).amount, undefined);
+  assert.equal(decisionReference("Описание", decisions).amount, undefined);
+});
+
+test("copying never guesses between missing, self-referencing or ambiguous decisions", () => {
+  const line = "Minus decision: КОТ.План 1.2";
+  for (const result of [
+    decisionReference("Minus decision: КОТ", decisions),
+    decisionReference(line, decisions, "r"),
+    decisionReference(line, decisions.filter(d => d.id !== "r")),
+    decisionReference(line, [...decisions, {...source, id:"r3"}]),
+    decisionReference(line + "\nMinus decision: Отдел А.Б.План 1.2", decisions),
+  ]) {
+    assert.ok(result.error);
+    assert.equal(result.amount, undefined);
+  }
 });
 
 test("colored rules preserve comments, plain text, blank lines and positions", () => {

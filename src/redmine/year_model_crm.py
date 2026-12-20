@@ -15,7 +15,8 @@ from src.redmine.bitrix_client import normalizeBitrixDealStageGroup
 
 SOURCE_FIELDS = ("products", "deal_ids", "pipelines", "companies", "filters")
 STAGE_COMPARISONS = {">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le}
-STAGE_GROUPS = {"сделка в работе": "P", "сделка успешна": "S", "сделка провалена": "F"}
+STAGE_GROUPS = {"сделка в работе": "P", "сделка успешна": "S", "сделка провалена": "F",
+                "все, кроме проваленных": "PS"}
 INVOICE_MODES = {"любые": "any", "с счетами": "with", "со счетами": "with", "без счетов": "without"}
 MISSING_GROUP = "В срезе нет данных о группе стадий. Получите новый срез сделок."
 
@@ -349,12 +350,13 @@ def pipeline_deals(selectors, deals, stage_catalog):
 
 
 def stage_groups(snapshots):
-    groups = {key: set() for key in STAGE_GROUPS.values()}
+    groups = {key: set() for key in ("P", "S", "F")}
     unknown = set()
     for deal_id, item in snapshots.deals.items():
         stages = snapshots.stage_catalog.get(str(item.get("category_id") or 0), {})
         semantic = stages.get(item.get("stage_id"), {}).get("semantics")
         groups.get(normalizeBitrixDealStageGroup(semantic), unknown).add(deal_id)
+    groups["PS"] = groups["P"] | groups["S"]
     return groups, unknown
 
 

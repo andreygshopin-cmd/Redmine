@@ -133,13 +133,35 @@ export function styledNoteParts(note, lines) {
   return parts;
 }
 
-export function referenceChoices(items, currentId) {
-  const topics = items.filter(item => item.kind === "topic" && item.id !== currentId);
+export function referenceChoices(items, currentId, kind = "topic") {
+  const targets = items.filter(item => item.kind === kind && item.id !== currentId);
   const byName = (a,b) => a.name.localeCompare(b.name, "ru");
   return items.filter(item => item.kind === "direction").map(direction => ({
     id:direction.id, name:direction.name,
-    topics:topics.filter(topic => topic.direction_id === direction.id).sort(byName),
-  })).filter(direction => direction.topics.length).sort(byName);
+    targets:targets.filter(item => item.direction_id === direction.id).sort(byName),
+  })).filter(direction => direction.targets.length).sort(byName);
+}
+
+export function decisionReference(note, items, currentId) {
+  const lines = activeNote(note).split("\n").filter(line => /^\s*Minus\s+decision\s*:/i.test(line));
+  if (!lines.length) return {};
+  if (lines.length > 1) return {error:"Для копирования оставьте одну ссылку Minus decision."};
+  const name = lines[0].split(":").slice(1).join(":").trim();
+  if (!name.includes(".")) return {error:"Укажите ссылку в формате Minus decision: Направление.Решение"};
+  const key = text => text.trim().replace(/\s*\.\s*/g, ".").replace(/\s+/g, " ").toLowerCase();
+  const directions = new Map(items.filter(i => i.kind === "direction").map(d => [d.id, d.name]));
+  // Match the whole name: both the direction and the decision may contain dots.
+  const matches = items.filter(i => i.kind === "decision" && directions.has(i.direction_id) &&
+    key(`${directions.get(i.direction_id)}.${i.name}`) === key(name));
+  if (!matches.length) return {error:`Не найдено решение «${name}» в выбранном плане.`};
+  if (matches.length > 1) return {error:`Найдено несколько решений «${name}». Уточните названия.`};
+  const source = matches[0];
+  if (source.id === currentId) return {error:"Нельзя ссылаться на текущее решение."};
+  const amount = String(source.amount);
+  if (!/^-?\d+(\.\d+)?$/.test(amount)) return {error:"В исходном решении нет корректной суммы."};
+  // Preserve all saved decimal places; the card only displays the rounded value.
+  const opposite = /^-?0+(\.0+)?$/.test(amount) ? "0" : amount.startsWith("-") ? amount.slice(1) : "-" + amount;
+  return {amount:opposite};
 }
 
 function activeLinks(note, appending=false) {
