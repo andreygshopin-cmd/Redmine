@@ -54,6 +54,24 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     const format = iso => iso.split("-").reverse().join(".");
     return `Срез сделок: ${format(dates.deals)}. Срез счетов: ${format(dates.invoices)}.`;
   }
+  function renderDecisionCheck(check) {
+    const panel = $("decisionCheck");
+    const errors = check?.errors || [];
+    panel.hidden = !errors.length;
+    const link = (id, name) => id
+      ? `<button type="button" class="topic-link" data-crm-topic="${esc(id)}">${esc(name)}</button>`
+      : esc(name);
+    const amount = value => value == null ? "—" : esc(editAmount(value));
+    panel.innerHTML = errors.length ? `<h3>Расхождения по решениям: ${errors.length}</h3>
+      <p>Проверено решений со ссылкой: ${check.checked}. Суммы в млн ₽. Нажмите на название, чтобы открыть решение.</p>
+      <table><thead><tr><th>Решение</th><th>Ссылка Minus decision</th><th class="number">В плане</th>
+        <th class="number">Ожидается</th><th class="number">Разница</th></tr></thead>
+      <tbody>${errors.map(row=>`<tr>
+        <td>${link(row.id, row.name)}<small>${esc(row.direction)}</small></td>
+        <td>${link(row.target_id, row.reference)}<small>Строка ${row.line}: ${esc(row.message)}</small></td>
+        <td class="number">${amount(row.amount)}</td><td class="number">${amount(row.expected)}</td>
+        <td class="number">${amount(row.difference)}</td></tr>`).join("")}</tbody></table>` : "";
+  }
   function renderCrmCheck() {
     if (!crmReport || !model) return;
     if (crmReport.reference_errors?.length) {
@@ -101,7 +119,9 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       if (crmController !== active) return;
       crmSource = source;
       setCrmDirty(false);
-      crmReport=result; renderCrmCheck(); renderCoverage(result.coverage);
+      crmReport=result;
+      if (model === source) renderDecisionCheck(result.decision_check);
+      renderCrmCheck(); renderCoverage(result.coverage);
     } catch(error) {
       if (error.name !== "AbortError" && crmController === active) $("crmCheckStatus").textContent=`Сверка не выполнена. ${error.message}`;
     } finally {
@@ -190,6 +210,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     if (sync) $("syncCrm").disabled = true;
     if (!afterWrite) {
       crmController?.abort(); crmController=null; crmReport=null; crmSource=null; crmCheckPending=null;
+      renderDecisionCheck(null);
       $("crmCoverage").hidden=true;
       $("crmDuplicates").hidden=true; $("crmDuplicates").innerHTML="";
       $("crmCheckRows").innerHTML=""; $("crmCheckStatus").textContent="Ожидаем загрузку модели…"; $("refreshCrm").disabled=true;
@@ -211,6 +232,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       $("years").innerHTML = model.years.map(year => `<option value="${year}"></option>`).join("");
       const url = new URL(location.href); url.search = currentQuery; history.replaceState(null,"",url);
       render(); $("status").textContent = "";
+      if (sync || !crmDirty) renderDecisionCheck(model.decision_check);
       // Reuse even an in-flight check when the saved plan still has the same CRM inputs.
       if (sync || !afterWrite) loadCrmCheck();
       else if (!crmDirty) {
@@ -221,7 +243,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
         $("crmCheck").querySelectorAll("[data-crm-topic]").forEach(button=>{
           if (!ids.has(button.dataset.crmTopic)) {
             button.disabled = true;
-            button.title = "Дело удалено из плана";
+            button.title = "Запись удалена из плана";
           }
         });
       }
@@ -394,7 +416,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     return `<section class="crm-note-help full" aria-label="Ссылка на решение"><strong>Ссылка на другое решение</strong>
       <p>Нажмите на формат, выберите направление и решение. Ссылка добавится в конец примечания.</p>
       <button type="button" class="crm-note-template" id="chooseDecision">Minus decision: Направление.Решение</button>
-      <p>Укажите одну ссылку. «Скопировать из Решения» подставит сумму с противоположным знаком. Например, из 5 получится −5, а из −5 получится 5. Сумма не обновляется автоматически.</p></section>`;
+      <p>Укажите одну ссылку. «Скопировать из Решения» подставит сумму с противоположным знаком. Например, из 5 получится −5, а из −5 получится 5. Сумма не обновляется автоматически. «Контроль изменений CRM» покажет расхождение, если решение не найдено или сумма двух решений не равна нулю.</p></section>`;
   }
   function setupDecisionCopy() {
     const {note, amount} = $("editForm").elements;
@@ -781,7 +803,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     }
   }
   function openCrmEditor(item, defaults={}) {
-    openEditor("topic", item, "", defaults);
+    openEditor(item?.kind || "topic", item, "", defaults);
     editing.fromCrm = true;
   }
   function openEditor(kind, item=null, directionId="", defaults={}, costPeriod=null) {

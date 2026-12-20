@@ -14,6 +14,7 @@ from sqlalchemy import (
 
 from src.redmine import db
 from src.redmine.dates import getSnapshotTimezone
+from src.redmine.year_model_references import renamed_notes
 from src.redmine.year_model_teams import CALCULATED_ROLES, LEGACY_TEAM_NAMES, TEAM_NAMES, default_roles
 
 metadata = MetaData()
@@ -373,9 +374,20 @@ def save(year, kind, data, actor, validate, entity_id=None, revision=None, delet
         clean = validate(data, current, old, delete)
         now = datetime.now(UTC)
         if old:
+            notes = {} if delete else renamed_notes(current, old, clean)
+            if entity_id in notes:
+                clean["note"] = notes.pop(entity_id)
             conn.execute(insert(versions).values(
                 entity_id=entity_id, revision=revision + 1, recorded_at=now, actor=actor, data=clean,
             ))
+            for item in current:
+                if item["id"] not in notes:
+                    continue
+                updated = {key: value for key, value in item.items()
+                           if key not in {"id", "kind", "year", "revision", "recorded_at", "actor"}}
+                updated["note"] = notes[item["id"]]
+                conn.execute(insert(versions).values(entity_id=item["id"], revision=item["revision"] + 1,
+                                                     recorded_at=now, actor=actor, data=updated))
             if delete and kind == "direction":
                 # Validation allows removing only empty built-in rows with their direction.
                 for child in current:

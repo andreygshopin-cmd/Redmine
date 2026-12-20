@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from src.redmine.dates import getSnapshotBusinessDate
 from src.redmine import year_model_store as store
 from src.redmine import year_model_crm
+from src.redmine.year_model_references import NOTE_LIMITS, check_decisions, reference_key
 from src.redmine.config import loadConfig
 from src.redmine.user_access import CFO_ROLE
 from src.redmine.year_model_teams import CALCULATED_ROLES, SIGNED_ROLES, TEAM_NAMES, split_overhead, team_sort_key
@@ -100,7 +101,7 @@ def validate_item(kind, year, data, items, old, delete):
         if url and (len(url) > 2000 or not valid):
             raise ValueError("Ссылка CRM должна быть полным адресом http:// или https:// без логина и пароля")
         note = store.merge_crm_note(note, url)
-    note_limit = 12001 if kind == "topic" else 10000
+    note_limit = NOTE_LIMITS.get(kind, 10000)
     if len(note) > note_limit:
         label = "Комментарий" if kind in {"direction", "team"} else "Примечание"
         raise ValueError(f"{label}: не более {note_limit} символов")
@@ -125,6 +126,15 @@ def validate_item(kind, year, data, items, old, delete):
     if direction is None:
         raise ValueError("Выберите существующее направление этого года")
     clean.update(direction_id=direction["id"])
+    if kind in {"topic", "decision"} and (
+            not old or old["name"] != name or old["direction_id"] != direction["id"]):
+        key = reference_key(name)
+        for item in items:
+            if (item["kind"] in {"topic", "decision"} and item["id"] != (old or {}).get("id")
+                    and item["direction_id"] == direction["id"] and reference_key(item["name"]) == key):
+                label = "дело" if item["kind"] == "topic" else "решение"
+                raise ValueError(f'В направлении «{direction["name"]}» уже есть {label} «{item["name"]}». '
+                                 'Укажите другое название.')
     if kind == "team":
         role = (old or {}).get("team_role")
         if data.get("team_role") is not None and data["team_role"] != role:
@@ -318,7 +328,7 @@ def query_model(year, as_of, confidence, without_crm=False):
             "next_day_at": store.cutoff_for(today).isoformat(),
             "years": sorted(set(years + [year, today.year, today.year + 1])),
             "directions": summarize(items, selected, year=year, without_crm=without_crm),
-            "items": items, "without_crm": without_crm,
+            "items": items, "without_crm": without_crm, "decision_check": check_decisions(items),
             "unit": "млн ₽"}
 
 

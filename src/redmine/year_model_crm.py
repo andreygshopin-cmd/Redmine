@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from src.redmine import year_model_store as store
 from src.redmine.bitrix_client import normalizeBitrixDealStageGroup
+from src.redmine.year_model_references import active_note, check_decisions, reference_key
 
 
 SOURCE_FIELDS = ("products", "deal_ids", "pipelines", "companies", "filters")
@@ -121,14 +122,8 @@ def parse_source_line(line, number, portal, problems, excluded=False, *, validat
     return {"products": products, "deal_ids": deal_ids, "filters": {CrmFilter(product=p) for p in products}}
 
 
-# Keep in sync with noteParts in year-model-crm.js. Only a leading // comments out a line.
-NOTE_COMMENTS = re.compile(r"^[^\S\n]*//[^\n]*|/\*.*?(?:\*/|\Z)", re.M | re.S)
-
-
 def source_lines(topic):
-    note = (topic.get("note") or "").replace("\r\n", "\n").replace("\r", "\n")
-    # Keep line numbers for diagnostics, even inside a multi-line block.
-    note = NOTE_COMMENTS.sub(lambda match: "\n" * match[0].count("\n"), note)
+    note = active_note(topic.get("note"))
     for number, line in enumerate(note.split("\n") + [topic.get("url") or ""], 1):
         line = line.strip()
         if not line or line.startswith("//"):
@@ -174,10 +169,6 @@ def plan_topics(items):
     directions = {item["id"]: item["name"] for item in items if item["kind"] == "direction"}
     return [{**item, "direction_name": directions.get(item["direction_id"], "")}
             for item in items if item["kind"] == "topic"]
-
-
-def reference_key(name):
-    return re.sub(r"\s*\.\s*", ".", " ".join(name.casefold().split()))
 
 
 def reference_graph(topics, sources):
@@ -646,14 +637,17 @@ def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_
 def check_model(data, portal):
     # Coverage is model-wide; confidence and "Нет CRM" only filter the existing variance/overlap checks.
     topics = plan_topics(data["items"])
+    decisions = data.get("decision_check") or check_decisions(data["items"])
     visible = {event["id"] for direction in data["directions"] for event in direction["events"]
                if event["kind"] == "topic"}
     try:
         report = reconcile(topics, data["year"], portal, data["as_of"], check_coverage=True)
     except InvalidDealReferences as exc:
         return {"year": data["year"], "as_of": data["as_of"], "reference_errors": exc.errors,
+                "decision_check": decisions,
                 "rows": [], "duplicate_pairs": [], "coverage": None, "snapshot_dates": None}
     report["rows"] = [row for row in report["rows"] if row["id"] in visible]
+    report["decision_check"] = decisions
     report["duplicate_pairs"] = [pair for pair in report["duplicate_pairs"]
                                  if all(topic["id"] in visible for topic in pair["topics"])]
     report["checked_topics"] = len(report["rows"])
