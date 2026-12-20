@@ -1,5 +1,6 @@
 """Append-only annual planning storage, shared by all application users."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 import hashlib
@@ -73,7 +74,7 @@ def get_engine():
 @dataclass
 class CrmSnapshots:
     deal_date: str
-    invoice_date: str
+    invoice_date: str | None
     deals: dict
     invoices: dict
     stage_catalog: dict = field(default_factory=dict)
@@ -100,7 +101,8 @@ def _snapshot_item(row):
     return item
 
 
-def read_crm_snapshots(as_of):
+@contextmanager
+def _crm_connection():
     engine = get_engine()
     if engine.dialect.name == "postgresql":
         db.ensureBitrixDealSnapshotTables()
@@ -108,37 +110,71 @@ def read_crm_snapshots(as_of):
         # Replacing a day's snapshot reuses its run ID. Read runs and items in one consistent view.
         if engine.dialect.name == "postgresql":
             conn = conn.execution_options(isolation_level="REPEATABLE READ")
-        params = {"as_of": date.fromisoformat(as_of)}
-        deal_run = conn.execute(text("""
-            SELECT id, captured_for_date, total_deals, stage_catalog FROM bitrix_deal_snapshot_runs
-            WHERE captured_for_date <= :as_of ORDER BY captured_for_date DESC, id DESC LIMIT 1
-        """), params).mappings().first()
-        invoice_run = conn.execute(text("""
-            SELECT id, captured_for_date, total_items FROM bitrix_crm_snapshot_runs
-            WHERE entity_type = 'invoice' AND captured_for_date <= :as_of
-            ORDER BY captured_for_date DESC, id DESC LIMIT 1
-        """), params).mappings().first()
-        if not deal_run or not invoice_run:
-            missing = " и ".join(label for label, run in (("сделок", deal_run), ("счетов", invoice_run)) if not run)
-            raise SnapshotUnavailable(f"Нет сохраненного среза {missing} на {as_of} или ранее. Выберите более позднюю дату.")
-        deals = {row["deal_id"]: _snapshot_item(row) for row in conn.execute(text("""
-            SELECT deal_id, title, products, product_labels, category_id, category_name, stage_id, stage_name,
-                   opportunity, currency_id, company_id, company_name
-            FROM bitrix_deal_snapshot_items WHERE snapshot_run_id = :run
-        """), {"run": deal_run["id"]}).mappings()}
+        yield conn
+
+
+def _read_crm_snapshots(conn, as_of, *, current=None):
+    params = {"as_of": date.fromisoformat(as_of)}
+    deal_run = conn.execute(text("""
+        SELECT id, captured_for_date, total_deals, stage_catalog FROM bitrix_deal_snapshot_runs
+        WHERE captured_for_date <= :as_of ORDER BY captured_for_date DESC, id DESC LIMIT 1
+    """), params).mappings().first()
+    if current and deal_run and str(deal_run["captured_for_date"]) == current.deal_date:
+        return current
+    invoice_run = conn.execute(text("""
+        SELECT id, captured_for_date, total_items FROM bitrix_crm_snapshot_runs
+        WHERE entity_type = 'invoice' AND captured_for_date <= :as_of
+        ORDER BY captured_for_date DESC, id DESC LIMIT 1
+    """), params).mappings().first()
+    if not deal_run or (not invoice_run and not current):
+        missing = " и ".join(label for label, run in (("сделок", deal_run), ("счетов", invoice_run)) if not run)
+        raise SnapshotUnavailable(f"Нет сохраненного среза {missing} на {as_of} или ранее. Выберите более позднюю дату.")
+    deals = {row["deal_id"]: _snapshot_item(row) for row in conn.execute(text("""
+        SELECT deal_id, title, products, product_labels, category_id, category_name, stage_id, stage_name,
+               opportunity, currency_id, company_id, company_name, assigned_by_id, assigned_by_name
+        FROM bitrix_deal_snapshot_items WHERE snapshot_run_id = :run
+    """), {"run": deal_run["id"]}).mappings()}
+    invoice_date = str(invoice_run["captured_for_date"]) if invoice_run else None
+    if not invoice_run:
+        invoices = {}
+    elif current and current.invoice_date == invoice_date:
+        invoices = current.invoices
+    else:
         # Even an undated invoice or an invoice for another year prevents using the deal amount.
         invoices = {row["item_id"]: _snapshot_item(row) for row in conn.execute(text("""
             SELECT item_id, title, deal_id, begin_date, amount_without_vat, currency_id,
                    kot_products, products, energy_products, product_labels
             FROM bitrix_crm_snapshot_items WHERE snapshot_run_id = :run AND entity_type = 'invoice'
         """), {"run": invoice_run["id"]}).mappings()}
-    if len(deals) != deal_run["total_deals"] or len(invoices) != invoice_run["total_items"]:
+    if len(deals) != deal_run["total_deals"] or (invoice_run and len(invoices) != invoice_run["total_items"]):
         raise SnapshotUnavailable("Сохраненный срез сделок или счетов неполный. Проверьте срезы за выбранную дату.")
     catalog = deal_run["stage_catalog"]
     if isinstance(catalog, str):
         catalog = json.loads(catalog)
-    return CrmSnapshots(str(deal_run["captured_for_date"]), str(invoice_run["captured_for_date"]), deals, invoices,
-                        catalog or {})
+    return CrmSnapshots(str(deal_run["captured_for_date"]), invoice_date, deals, invoices, catalog or {})
+
+
+def read_crm_snapshots(as_of):
+    with _crm_connection() as conn:
+        return _read_crm_snapshots(conn, as_of)
+
+
+def read_crm_comparison(as_of, comparison_date):
+    """Read both sides consistently; a missing baseline must not stop today's CRM check."""
+    with _crm_connection() as conn:
+        current = _read_crm_snapshots(conn, as_of)
+        if not comparison_date:
+            previous = conn.execute(text("""
+                SELECT MAX(captured_for_date) FROM bitrix_deal_snapshot_runs WHERE captured_for_date < :day
+            """), {"day": date.fromisoformat(current.deal_date)}).scalar()
+            if not previous:
+                return current, None, "Нет предыдущего среза сделок."
+            comparison_date = str(previous)
+        try:
+            baseline = _read_crm_snapshots(conn, comparison_date, current=current)
+        except SnapshotUnavailable as exc:
+            return current, None, str(exc)
+        return current, baseline, None
 
 
 def ensure_storage():

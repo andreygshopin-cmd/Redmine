@@ -6,8 +6,8 @@
   <title>Модель года · СМС</title>
   <link rel="icon" href="https://sms-it.ru/favicon.ico" sizes="any">
   <style></style>
-  <link rel="stylesheet" href="/static/year-model.css?v=35">
-  <script type="module" src="/static/year-model.js?v=43"></script>
+  <link rel="stylesheet" href="/static/year-model.css?v=36">
+  <script type="module" src="/static/year-model.js?v=44"></script>
 </head>
 <body>
   <header class="topbar">
@@ -19,6 +19,7 @@
     <section class="toolbar" aria-label="Параметры модели">
       <label class="field">Год<input id="year" type="number" min="2000" max="2100" step="1" list="years" aria-label="Год"><datalist id="years"></datalist></label>
       <label class="field">Состояние на дату<input id="asOf" type="date" aria-label="Состояние на дату"></label>
+      <label class="field">Дата сравнения<input id="comparisonDate" type="date" min="2000-01-01" max="2100-12-31" aria-label="Дата сравнения" title="Оставьте пустым для выбора предпоследнего среза сделок"></label>
       <fieldset class="confidence-filter"><legend>Уверенность</legend>
         <label class="chip none"><input type="checkbox" value="none">Нет</label>
         <label class="chip low"><input type="checkbox" value="low" checked>Низкая</label>
@@ -33,6 +34,7 @@
     </section>
     <details class="legend"><summary>Как читать модель и расчеты</summary>
       <div class="legend-grid">
+        <p><b>Изменения сделок плана.</b> «Было» — последний срез сделок на дату сравнения или раньше, «Стало» — на дату состояния. По умолчанию сравниваем два последних среза на дату состояния. Для возврата к этому режиму очистите дату сравнения и нажмите «Показать». Правила дел выбранного плана применяются к обоим срезам: видны и сделки, которые перестали подходить. Сумма берётся из сделки, а не из счетов. Нажмите на название дела, чтобы открыть его.</p>
         <p><b>CRM</b> рядом с уверенностью означает, что в примечании задана привязка к CRM. <b style="color:#c02d24">Нет CRM</b> — привязка не задана. Для решений отметка «Нет CRM» не отображается. Результат проверки сумм тем отображается в разделе «Контроль изменений CRM».</p>
         <p><b>Тема</b> — событие или контракт. <b>◆ Решение</b> — действие компании. Положение маркера соответствует ожидаемой дате. Названия направлений, команд, тем и решений с флагом «Обратить внимание» выделены красным. Флаг по умолчанию снят. Нажмите карточку, команду или название направления для просмотра и изменения, в том числе комментария. Двойной щелчок на свободном месте месяца открывает новую тему с датой на первое число этого месяца.</p>
         <p><b>Выручка</b> включает только темы с ожидаемой датой в году плана, а также решения с галочкой «Включить в выручку» с учетом знака. У решений галочка по умолчанию снята: такие суммы входят в затраты. В столбце «Высокая» учитываются только <b>Высокая и Факт</b>; Средняя и Низкая показаны отдельно. <b>Выручка (нар. итог)</b> накапливает выручку слева направо: Высокая; Высокая + Средняя; Высокая + Средняя + Низкая. Фильтр уверенности влияет на события и их финансовые итоги. «Нет» отображается на шкале, но не входит в финансовые итоги.</p>
@@ -71,6 +73,12 @@
       </div>
     </details>
     <section id="overview" class="overview" aria-label="Итоги компании"></section>
+    <section id="dealChanges" class="crm-check" aria-labelledby="dealChangesTitle">
+      <h2 id="dealChangesTitle">Изменения сделок плана на год</h2>
+      <p id="dealChangesStatus" role="status" aria-live="polite"></p>
+      <p id="dealChangesWarning" class="check-problem" hidden></p>
+      <div id="dealChangesRows"></div>
+    </section>
     <section id="crmCheck" class="crm-check" aria-labelledby="crmCheckTitle">
       <div class="crm-check-heading"><h2 id="crmCheckTitle">Контроль изменений CRM</h2><button id="refreshCrm" class="button" type="button">Обновить сверку</button></div>
       <div id="decisionCheck" class="crm-duplicates" hidden></div>

@@ -563,8 +563,13 @@ def register_year_model(app, require_user, has_roles, render_html):
             raise HTTPException(502, "Не удалось прочитать сохраненные срезы сделок и счетов. Повторите сверку.", headers={"Cache-Control": "private, no-store"}) from None
 
     @app.get("/api/year-model/crm-check", dependencies=[Depends(access)])
-    def crm_check(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None, without_crm: bool = False):
+    def crm_check(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None,
+                  confidence: str | None = None, without_crm: bool = False,
+                  compare_deals: bool = False, comparison_date: date | None = None):
         data = query_model(year, as_of, confidence, without_crm)
+        if compare_deals or comparison_date:
+            day = model_date(comparison_date).isoformat() if comparison_date else None
+            return run_crm_check(year_model_crm.check_model, data, compare_deals=True, comparison_date=day)
         return run_crm_check(year_model_crm.check_model, data)
 
     def check_draft(payload, operation):

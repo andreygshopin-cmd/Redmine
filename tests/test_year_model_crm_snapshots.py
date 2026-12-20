@@ -33,7 +33,7 @@ def saved_model(environment, monkeypatch):
         conn.exec_driver_sql("""CREATE TABLE bitrix_deal_snapshot_items (
             snapshot_run_id INTEGER, deal_id INTEGER, title TEXT, products TEXT, product_labels TEXT,
             category_id INTEGER, category_name TEXT, stage_id TEXT, stage_name TEXT, opportunity REAL,
-            currency_id TEXT, company_id INTEGER, company_name TEXT)""")
+            currency_id TEXT, company_id INTEGER, company_name TEXT, assigned_by_id INTEGER, assigned_by_name TEXT)""")
         conn.exec_driver_sql("""CREATE TABLE bitrix_crm_snapshot_items (
             snapshot_run_id INTEGER, item_id INTEGER, entity_type TEXT, title TEXT, deal_id INTEGER, begin_date DATE,
             amount_without_vat REAL, currency_id TEXT, kot_products TEXT, products TEXT, energy_products TEXT,
@@ -45,8 +45,8 @@ def saved_model(environment, monkeypatch):
             (5, '2026-10-03', 'invoice', 2), (6, '2026-10-04', 'lead', 0),
             (3, '2026-10-09', 'invoice', 1)""")
         conn.exec_driver_sql("""INSERT INTO bitrix_deal_snapshot_items VALUES
-            (20, 42, 'Первая', 'Postgres, АСУРЭО', NULL, 2, 'План', 'A', 'В работе', 9000000, 'RUB', 8, 'Первый'),
-            (10, 42, 'Новая', NULL, '["АСУРЭО-ТП крупные"]', 2, 'План', 'B', 'Подписано', 7000000, 'RUB', 8, 'Второй')""")
+            (20, 42, 'Первая', 'Postgres, АСУРЭО', NULL, 2, 'План', 'A', 'В работе', 9000000, 'RUB', 8, 'Первый', 7, 'Иванов'),
+            (10, 42, 'Новая', NULL, '["АСУРЭО-ТП крупные"]', 2, 'План', 'B', 'Подписано', 7000000, 'RUB', 8, 'Второй', 9, 'Петров')""")
         conn.exec_driver_sql("""INSERT INTO bitrix_crm_snapshot_items VALUES
             (5, 1, 'invoice', 'Старый', 42, '2027-01-01', 1234567.89, 'RUB', NULL, 'А, АСУРЭО-ТП', NULL, NULL),
             (5, 2, 'invoice', 'За другой год', 42, '2026-02-01', 999, 'RUB', NULL, 'АСУРЭО-ТП', NULL, NULL),
@@ -216,6 +216,84 @@ def test_incomplete_run_never_substitutes_deal_amount(saved_model):
     response = client.get("/api/year-model/crm-check?year=2027&as_of=2026-10-12")
     assert response.status_code == 409
     assert "неполный" in response.json()["detail"]
+
+
+def compare(client, **params):
+    response = client.get("/api/year-model/crm-check", params={
+        "year": 2027, "as_of": "2026-10-12", "compare_deals": True, **params})
+    assert response.status_code == 200, response.text
+    return response.json()["deal_changes"]
+
+
+def test_plan_deal_changes_default_dates_and_current_crm_check(saved_model):
+    client, _, _, _ = saved_model
+    params = {"year": 2027, "as_of": "2026-10-12", "compare_deals": True}
+    report = client.get("/api/year-model/crm-check", params=params).json()
+    changes = report["deal_changes"]
+    assert (changes["before"], changes["after"]) == ("2026-10-01", "2026-10-11")
+    assert "нет среза счетов" in changes["warnings"][0]
+    row, = changes["rows"]
+    assert row["id"] == 42 and row["url"].endswith("/crm/deal/details/42/")
+    assert row["topic_ids"] == [report["rows"][0]["id"]]
+    assert row["before"] == {"title": "Первая", "responsible": "Иванов", "company": "Первый",
+                             "stage": "В работе", "opportunity": 9000000, "category": "План",
+                             "products": "Postgres, АСУРЭО"}
+    assert row["after"]["title"] == "Новая" and row["after"]["opportunity"] == 7000000
+    assert row["after"]["responsible"] == "Петров"
+    assert report["rows"][0]["crm_amount"] == 3 and not report["rows"][0]["problems"]
+    assert not compare(client, confidence="fact")["rows"]
+    assert not compare(client, without_crm=True)["rows"]
+
+
+def test_plan_deal_changes_baseline_is_as_of_and_nonblocking(saved_model):
+    client, engine, _, _ = saved_model
+    result = compare(client, comparison_date="2026-10-08")
+    assert result["before"] == "2026-10-01" and len(result["rows"]) == 1 and not result["warnings"]
+    assert compare(client, comparison_date="2026-10-11") == {
+        "before": "2026-10-11", "after": "2026-10-11", "rows": [], "warnings": []}
+    for missing in [compare(client, as_of="2026-10-09"), compare(client, comparison_date="2026-09-30")]:
+        assert missing["before"] is None and not missing["rows"] and missing["warnings"]
+    with engine.begin() as conn:
+        conn.exec_driver_sql("UPDATE bitrix_deal_snapshot_runs SET stage_catalog=NULL WHERE id=20")
+    result = compare(client, comparison_date="2026-10-08")
+    assert "группах стадий" in result["warnings"][0] and result["rows"][0]["before"]["title"] == "Первая"
+    with engine.begin() as conn:
+        conn.exec_driver_sql("UPDATE bitrix_deal_snapshot_runs SET total_deals=2 WHERE id=20")
+    broken = compare(client)
+    assert broken["warnings"] and not broken["rows"]
+
+
+def test_plan_changes_only_include_linked_deals_on_either_side_once(saved_model):
+    client, engine, direction, _ = saved_model
+    def topic(name, rule):
+        data = {"name": name, "amount": "3", "confidence": "high", "direction_id": direction,
+                "note": rule, "expected_date": "2027-01-01"}
+        response = client.post("/api/year-model/items", json={"year": 2027, "kind": "topic", "data": data})
+        assert response.status_code == 200
+        return response.json()["id"]
+
+    left = topic("До перехода", "CRM: Название компании = Первый")
+    right = topic("После перехода", "CRM: Название компании = Второй")
+    topic("Исключение", "CRM: Название компании = Первый\n- Deal: Alpha.До перехода")
+    with engine.begin() as conn:
+        conn.execute(update(store.versions).values(recorded_at=datetime(2026, 9, 1, tzinfo=UTC)))
+        conn.exec_driver_sql("""INSERT INTO bitrix_deal_snapshot_items
+            (snapshot_run_id, deal_id, title, category_id, stage_id, company_name, opportunity, currency_id) VALUES
+            (20, 43, 'Старая', 2, 'A', 'Первый', 100, 'RUB'),
+            (10, 43, 'Старая', 2, 'B', 'Другой', 100, 'RUB'),
+            (10, 44, 'Посторонняя', 2, 'B', 'Другой', 100, 'RUB'),
+            (20, 45, 'Удалённая', 2, 'A', 'Первый', 100, 'RUB'),
+            (10, 46, 'Добавленная', 2, 'B', 'Второй', 100, 'RUB'),
+            (20, 47, 'Та же', 2, 'A', 'Первый', 100.1, 'RUB'),
+            (10, 47, 'Та же', 2, 'A', 'Первый', 100.2, 'RUB')""")
+        conn.exec_driver_sql("UPDATE bitrix_deal_snapshot_runs SET total_deals = CASE WHEN id=20 THEN 4 ELSE 5 END")
+    result = compare(client, comparison_date="2026-10-08")
+    assert [row["id"] for row in result["rows"]] == [46, 45, 43, 42]
+    added, removed, departed, shared = result["rows"]
+    assert added["before"] is None and added["topic_ids"] == [right]
+    assert removed["after"] is None and removed["topic_ids"] == [left]
+    assert departed["after"]["company"] == "Другой" and departed["topic_ids"] == [left]
+    assert len(shared["topic_ids"]) == 3 and {left, right} <= set(shared["topic_ids"])
 
 
 def test_new_product_labels_keep_commas_in_individual_names():

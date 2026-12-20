@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_FLOOR
 from fnmatch import fnmatchcase
 from itertools import combinations
 import operator
@@ -423,14 +423,18 @@ def rule_selections(rules, snapshots, invoices, with_invoices):
     return results
 
 
-def duplicate_topic_pairs(topics, topic_deals, portal):
-    by_id = {topic["id"]: topic for topic in topics}
+def deal_owners(topic_deals):
     owners = {}
     for topic_id, deal_ids in topic_deals.items():
         for deal_id in deal_ids:
             owners.setdefault(deal_id, set()).add(topic_id)
+    return owners
+
+
+def duplicate_topic_pairs(topics, topic_deals, portal):
+    by_id = {topic["id"]: topic for topic in topics}
     pairs = {}
-    for deal_id, topic_ids in owners.items():
+    for deal_id, topic_ids in deal_owners(topic_deals).items():
         for pair in combinations(sorted(topic_ids), 2):
             pairs.setdefault(pair, set()).add(deal_id)
     return [{"topics": [{key: by_id[topic_id][key] for key in ("id", "name", "direction_id")} for topic_id in pair],
@@ -472,26 +476,8 @@ def deal_breakdown(ids, invoices, titles, portal, amounts, fallback, fallback_er
             "unlinked_invoice_amount": None if unlinked_amount is None else float(unlinked_amount / 1_000_000)}
 
 
-def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_coverage=False,
-              include_companies=False, selected_topics=None):
-    sources = {topic["id"]: topic_sources(topic, portal) for topic in topics}
-    references, order = resolve_references(topics, sources)
-    # Preview and direction export need the referenced topics, not the rest of the report.
-    visible = set(sources) if selected_topics is None else set(selected_topics)
-    needed = visible.copy()
-    for key in reversed(order):
-        if key in needed:
-            needed.update(references[key])
-    linked = [topic for topic in topics if topic["id"] in visible and has_included_source(sources[topic["id"]])]
-    report = {"rows": [], "duplicate_pairs": [], "checked_topics": len(linked), "skipped_topics": len(topics) - len(linked),
-              "checked_at": datetime.now(UTC).isoformat(), "year": year, "as_of": as_of, "snapshot_dates": None}
-    if not linked and not check_coverage:
-        return report
-    snapshots = store.read_crm_snapshots(as_of)
-    report["snapshot_dates"] = snapshots.dates
+def select_topic_deals(snapshots, sources, references, order, needed, invoices, with_invoices):
     deals = snapshots.deals
-    include_deal_details = include_deal_details or check_coverage
-    invoices, with_invoices = invoice_scope(snapshots, year)
     by_deal = {}
     for invoice_id, item in invoices.items():
         if item.get("deal_id"):
@@ -543,6 +529,89 @@ def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_
         requested_deals.update(requested)
         topic_invoices[topic_id] = selected
         topic_deals[topic_id] = requested | parents
+    return topic_deals, topic_invoices, requested_deals
+
+
+def deal_values(item):
+    if not item:
+        return None
+
+    def label(key):
+        return str(item.get(f"{key}_name") or item.get(f"{key}_id") or "").strip()
+
+    raw = item.get("opportunity")
+    amount = None
+    if raw not in (None, ""):
+        try:
+            # Match Math.round in the Bitrix snapshot comparison, including negative ties.
+            amount = int((Decimal(str(raw)) + Decimal("0.5")).to_integral_value(rounding=ROUND_FLOOR))
+        except (InvalidOperation, ValueError, OverflowError):
+            amount = str(raw)
+    return {"title": (item.get("title") or "").strip(), "stage": label("stage"),
+            "responsible": label("assigned_by"), "opportunity": amount,
+            "company": label("company"), "category": label("category"),
+            "products": ", ".join(sorted(item.get("product_labels") or []))}
+
+
+def compare_plan_deals(current, baseline, warning, topic_deals, sources, references, order, year, portal):
+    result = {"before": baseline.deal_date if baseline else None, "after": current.deal_date,
+              "warnings": [warning] if warning else [], "rows": []}
+    if not baseline or baseline.deal_date == current.deal_date:
+        return result
+    owners = deal_owners(topic_deals)
+    previous = {}
+    if baseline.invoice_date:
+        # Reapply the same plan rules, so a change of stage can take a deal out of every topic.
+        selected, _, _ = select_topic_deals(baseline, sources, references, order, set(sources),
+                                            *invoice_scope(baseline, year))
+        previous = deal_owners(selected)
+        if any(MISSING_GROUP in sources[key]["problems"] for key in selected):
+            result["warnings"].append("В старом срезе не хватает данных о группах стадий. Часть сделок могла не попасть в отбор.")
+        elif any(sources[key]["problems"] for key in selected):
+            result["warnings"].append("На дату сравнения не все правила дел удалось проверить. Список может быть неполным.")
+    else:
+        result["warnings"].append("На дату сравнения нет среза счетов. Показаны сделки из действующего отбора плана.")
+    for key in sorted(owners.keys() | previous.keys(), reverse=True):
+        before, after = deal_values(baseline.deals.get(key)), deal_values(current.deals.get(key))
+        if before == after:
+            continue
+        result["rows"].append({"id": key, "url": f"{portal.rstrip('/')}/crm/deal/details/{key}/",
+                               "before": before, "after": after,
+                               "topic_ids": sorted(owners.get(key, set()) | previous.get(key, set()))})
+    return result
+
+
+def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_coverage=False,
+              include_companies=False, selected_topics=None, compare_deals=False, comparison_date=None):
+    sources = {topic["id"]: topic_sources(topic, portal) for topic in topics}
+    references, order = resolve_references(topics, sources)
+    # Preview and direction export need the referenced topics, not the rest of the report.
+    visible = set(sources) if selected_topics is None else set(selected_topics)
+    needed = visible.copy()
+    for key in reversed(order):
+        if key in needed:
+            needed.update(references[key])
+    linked = [topic for topic in topics if topic["id"] in visible and has_included_source(sources[topic["id"]])]
+    report = {"rows": [], "duplicate_pairs": [], "checked_topics": len(linked), "skipped_topics": len(topics) - len(linked),
+              "checked_at": datetime.now(UTC).isoformat(), "year": year, "as_of": as_of, "snapshot_dates": None}
+    if not linked and not check_coverage:
+        return report
+    if compare_deals:
+        snapshots, baseline, warning = store.read_crm_comparison(as_of, comparison_date)
+        old_sources = {key: {**source, "problems": source["problems"].copy()} for key, source in sources.items()}
+    else:
+        snapshots = store.read_crm_snapshots(as_of)
+    report["snapshot_dates"] = snapshots.dates
+    deals = snapshots.deals
+    include_deal_details = include_deal_details or check_coverage
+    invoices, with_invoices = invoice_scope(snapshots, year)
+    topic_deals, topic_invoices, requested_deals = select_topic_deals(
+        snapshots, sources, references, order, needed, invoices, with_invoices)
+    if compare_deals:
+        comparison = compare_plan_deals(snapshots, baseline, warning, topic_deals, old_sources, references, order, year, portal)
+        if baseline and any(sources[key]["problems"] for key in topic_deals):
+            comparison["warnings"].append("Отбор сделок плана неполный. Проверьте ошибки в контроле изменений CRM.")
+        report["deal_changes"] = comparison
     report["duplicate_pairs"] = duplicate_topic_pairs(linked, {key: ids for key, ids in topic_deals.items()
                                                                if key in visible}, portal)
     titles = {deal_id: item.get("title") for deal_id, item in deals.items()}
@@ -634,19 +703,25 @@ def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_
     return report
 
 
-def check_model(data, portal):
+def check_model(data, portal, *, compare_deals=False, comparison_date=None):
     # Coverage is model-wide; confidence and "Нет CRM" only filter the existing variance/overlap checks.
     topics = plan_topics(data["items"])
     decisions = data.get("decision_check") or check_decisions(data["items"])
     visible = {event["id"] for direction in data["directions"] for event in direction["events"]
                if event["kind"] == "topic"}
     try:
-        report = reconcile(topics, data["year"], portal, data["as_of"], check_coverage=True)
+        options = {"compare_deals": True, "comparison_date": comparison_date} if compare_deals else {}
+        report = reconcile(topics, data["year"], portal, data["as_of"], check_coverage=True, **options)
     except InvalidDealReferences as exc:
         return {"year": data["year"], "as_of": data["as_of"], "reference_errors": exc.errors,
                 "decision_check": decisions,
                 "rows": [], "duplicate_pairs": [], "coverage": None, "snapshot_dates": None}
     report["rows"] = [row for row in report["rows"] if row["id"] in visible]
+    if "deal_changes" in report:
+        changes = report["deal_changes"]
+        for row in changes["rows"]:
+            row["topic_ids"] = [key for key in row["topic_ids"] if key in visible]
+        changes["rows"] = [row for row in changes["rows"] if row["topic_ids"]]
     report["decision_check"] = decisions
     report["duplicate_pairs"] = [pair for pair in report["duplicate_pairs"]
                                  if all(topic["id"] in visible for topic in pair["topics"])]
