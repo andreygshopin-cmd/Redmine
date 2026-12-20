@@ -10,18 +10,32 @@ from urllib.parse import urlsplit
 from src.redmine import year_model_store as store
 
 
+SOURCE_FIELDS = ("products", "deal_ids", "pipelines", "companies")
+
+
 def has_crm_reference(item):
     """Indicate configured CRM sources independently of the available snapshots."""
     return bool(str(item.get("url") or "").strip()) or has_included_source(topic_sources(item, ""))
 
 
 def has_included_source(source):
-    return any(source[key] for key in ("products", "deal_ids", "pipelines", "problems"))
+    return bool(source["problems"]) or any(source[key] for key in SOURCE_FIELDS)
 
 
 def parse_source_line(line, number, portal, problems, excluded=False):
-    products, pipelines, deal_ids = set(), set(), set()
     prefix = "-CRM" if excluded else "CRM"
+    company = re.match(r"^CRM\s*:\s*Название\s+компании\b(.*)$", line, re.I)
+    if company:
+        value = company[1].strip()
+        name = value[1:].strip().removesuffix(";").strip() if value.startswith("=") else ""
+        if (name.startswith("«") and name.endswith("»")) or (name.startswith('"') and name.endswith('"')):
+            name = name[1:-1].strip()
+        if not name:
+            problems.append(f"Строка {prefix} №{number}: используйте «{prefix}: Название компании = Магнит»")
+            return {}
+        return {"companies": {name}}
+
+    products, pipelines, deal_ids = set(), set(), set()
     for match in re.finditer(r'(?<!\w)(?:CRM[^\S\r\n]*:[^\S\r\n]*)?Продукты[^\S\r\n]*[:=][^\S\r\n]*(?:"([^"\r\n]+)"|«([^»\r\n]+)»|([^\r\n;]+))', line, re.I):
         value = next(value for value in match.groups() if value is not None)
         value = re.split(r"https?://", value, flags=re.I)[0].strip().rstrip("., ")
@@ -61,8 +75,7 @@ NOTE_COMMENTS = re.compile(r"^[^\S\n]*//[^\n]*|/\*.*?(?:\*/|\Z)", re.M | re.S)
 
 
 def topic_sources(topic, portal):
-    source = {key: set() for key in ("products", "deal_ids", "pipelines",
-                                     "excluded_products", "excluded_deal_ids", "excluded_pipelines")}
+    source = {prefix + key: set() for key in SOURCE_FIELDS for prefix in ("", "excluded_")}
     problems = source["problems"] = []
     references = source["references"] = []
     note = (topic.get("note") or "").replace("\r\n", "\n").replace("\r", "\n")
@@ -199,13 +212,13 @@ def products_index(items):
     return index
 
 
-def matching_ids(by_product, patterns):
+def matching_ids(by_name, patterns):
     ids = set()
     for pattern in patterns:
         if "*" not in pattern:
-            ids.update(by_product.get(pattern.casefold(), ()))
+            ids.update(by_name.get(pattern.casefold(), ()))
         else:
-            for name, matches in by_product.items():
+            for name, matches in by_name.items():
                 if matches_name(name, pattern):
                     ids.update(matches)
     return ids
@@ -314,10 +327,19 @@ def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_
     include_deal_details = include_deal_details or check_coverage
     selectors = {selector for key in needed for selector in sources[key]["pipelines"] | sources[key]["excluded_pipelines"]}
     by_pipeline, pipeline_errors = pipeline_deals(selectors, deals)
+    by_company = {}
+    if any(sources[key]["companies"] or sources[key]["excluded_companies"] for key in needed):
+        for deal_id, deal in deals.items():
+            name = (deal.get("company_name") or "").strip()
+            if name:
+                by_company.setdefault(name.casefold(), set()).add(deal_id)
 
     def deal_ids(source, prefix=""):
-        return source[prefix + "deal_ids"] | set().union(*(
-            by_pipeline.get(selector, set()) for selector in source[prefix + "pipelines"]))
+        ids = matching_ids(by_company, source[prefix + "companies"])
+        ids.update(source[prefix + "deal_ids"])
+        for selector in source[prefix + "pipelines"]:
+            ids.update(by_pipeline.get(selector, ()))
+        return ids
 
     with_invoices = {item["deal_id"] for item in snapshots.invoices.values() if item.get("deal_id")}
     invoices = {key: item for key, item in snapshots.invoices.items()
@@ -351,7 +373,7 @@ def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_
             excluded.update(topic_deals.get(target, ()))
         requested = deal_ids(source) - excluded
         problems.extend(f"Сделка №{key} не найдена в срезе" for key in sorted(requested - deals.keys()))
-        # Product filters select individual invoices; links and pipelines select all invoices of a deal.
+        # Product filters select individual invoices; the other sources select whole deals.
         selected = matching_ids(by_product, source["products"])
         selected.update(set().union(*(by_deal.get(key, set()) for key in requested & deals.keys())))
         selected.difference_update(matching_ids(by_product, names))
@@ -359,6 +381,8 @@ def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_
         parents = {invoices[i]["deal_id"] for i in selected if invoices[i].get("deal_id")}
         if names and parents - deals.keys():
             problems.append("Не удалось проверить продукты некоторых сделок по счетам.")
+        if source["excluded_companies"] and parents - deals.keys():
+            problems.append("Не удалось проверить компании некоторых сделок по счетам.")
         # Do not bring back a deal whose year invoices were all excluded.
         requested.difference_update((requested & by_deal.keys()) - parents)
         requested_deals.update(requested)

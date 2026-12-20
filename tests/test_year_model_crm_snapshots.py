@@ -79,6 +79,40 @@ def test_check_preview_copy_and_excel_use_the_same_as_of_snapshots(
     assert deal[1] == title and deal[3:6] == (amount, 42, customer)
 
 
+def test_company_uses_name_in_historical_deal_not_current_dictionary(saved_model):
+    client, _, _, _ = saved_model
+
+    def preview(day):
+        response = client.post("/api/year-model/crm-deals", json={
+            "year": 2027, "note": "CRM: Название компании = Первый", "as_of": day})
+        assert response.status_code == 200
+        return response.json()
+
+    assert preview("2026-10-09")["copy_amount"] == "3"
+    assert preview("2026-10-12")["deals"] == []
+
+
+def test_company_filter_in_check_preview_and_direction_export(saved_model):
+    client, _, direction, _ = saved_model
+    data = {"name": "По компании", "amount": "3", "confidence": "high", "direction_id": direction,
+            "note": "CRM: Название компании = Второй", "expected_date": "2027-01-01"}
+    response = client.post("/api/year-model/items", json={"year": 2027, "kind": "topic", "data": data})
+    assert response.status_code == 200
+    topic_id = response.json()["id"]
+    report = client.get("/api/year-model/crm-check?year=2027").json()
+    row = next(item for item in report["rows"] if item["id"] == topic_id)
+    assert row["deal_ids"] == [42] and row["crm_amount"] == 3
+    assert report["duplicate_pairs"][0]["deals"][0]["id"] == 42
+    preview = client.post("/api/year-model/crm-deals", json={
+        "year": 2027, "topic_id": topic_id, "note": data["note"]}).json()
+    assert preview["deals"] == row["deals"] and preview["copy_amount"] == "3"
+    response = client.get(f"/api/year-model/directions/{direction}/export?year=2027")
+    rows = list(load_workbook(BytesIO(response.content)).active.values)
+    index = next(i for i, record in enumerate(rows) if record[1] == data["name"])
+    assert rows[index][3] == 3
+    assert rows[index + 1][3:6] == (3, 42, "Второй")
+
+
 def test_historical_pipeline_products_and_exclusions_do_not_use_current_deal(saved_model):
     client, _, _, _ = saved_model
     def preview(day, stage, exclusion):

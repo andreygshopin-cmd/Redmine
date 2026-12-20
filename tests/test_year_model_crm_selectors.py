@@ -18,6 +18,10 @@ def report(topics):
     ("https://example.org/source", "", True),
     ("", PORTAL + "/crm/deal/details/10/", True),
     ("", "CRM: Продукты = Test product", True),
+    ("", "CRM: Название компании = Магнит", True),
+    ("", "- CRM: Название компании = Магнит", False),
+    ("", "//CRM: Название компании = Магнит", False),
+    ("", "/* CRM: Название компании = Магнит */", False),
     ("", "Продукты: Test product", True),
     ("", "CRM: Воронка = Pipeline A; Стадия = Signed", True),
     ("", "CRM: Воронка = Pipeline A", True),
@@ -142,6 +146,44 @@ def test_wildcards_combine_multiple_pipelines_and_stages_and_exclude_one(crm):
         assert row["deal_ids"] == [10, 30]
         assert row["crm_amount"] == 6
     assert crm["reads"] == [AS_OF, AS_OF]
+
+
+def test_company_name_selects_entire_deals_across_pipelines_once(crm):
+    crm["deals"][0]["company_name"] = " МАГНИТ "
+    crm["deals"][1].update(company_name="Магнит Плюс", title="Магнит")
+    crm["deals"][2]["company_name"] = "Магнит"
+    crm["invoices"].append({**crm["invoices"][0], "id": 5, "product": [9]})
+    note = "CRM: Название компании = Магнит"
+    row, = report([topic(note=note, url="")])["rows"]
+    assert row["deal_ids"] == [10, 30]
+    assert [i["id"] for i in row["invoices"]] == [1, 5]
+    assert row["crm_amount"] == 7 and row["fallback_deal_amount"] == 5
+    result = check.preview_deals(note + '\ncrm: Название компании = «магнит» /* ещё раз */',
+                                 topic()["url"], 2027, AS_OF, PORTAL)
+    assert result["copy_amount"] == "7"
+    assert [d["id"] for d in result["deals"]] == [10, 30]
+
+
+def test_company_patterns_and_exclusions_also_remove_invoices_selected_by_product(crm):
+    crm["deals"][0]["company_name"] = "Магнит"
+    crm["deals"][1]["company_name"] = 'ООО "Магнит Плюс"'
+    note = "CRM: Название компании = *Магнит*"
+    row, = report([topic(note=note, url="")])["rows"]
+    assert row["deal_ids"] == [10, 20]
+    note += "\nCRM: Продукты = Test product\n- CRM: Название компании = *Плюс*"
+    row, = report([topic(note=note, url="")])["rows"]
+    assert row["deal_ids"] == [10] and row["crm_amount"] == 1
+    assert [i["id"] for i in row["invoices"]] == [1]
+    row, = report([topic(note='CRM: Название компании = ООО "Магнит Плюс"', url="")])["rows"]
+    assert row["deal_ids"] == [20]
+
+
+@pytest.mark.parametrize("line", ["CRM: Название компании =", "- CRM: Название компании = «»",
+                                  "CRM: Название компании: Магнит"])
+def test_malformed_company_lines_report_line_number(line, crm):
+    row, = report([topic(note="Комментарий\n" + line)])["rows"]
+    assert "№2" in row["problems"][0]
+    assert row["crm_amount"] is None
 
 
 def test_multiple_canonical_product_and_pipeline_lines():
