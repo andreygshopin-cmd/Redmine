@@ -61,7 +61,7 @@ def assert_grid(book):
 def test_event_order_attention_and_todo_rich_text_in_both_exports(environment):
     client, _, _ = environment
     direction = create(client, "direction", name="Проверка")
-    note = "=текст\nTODO: уточнить сумму\n// TODO: не выделять\n/*\nTODO: отключено\n*/\n  TODO: позвонить"
+    note = "=текст\nTODO: уточнить сумму\n// TODO: не выделять\n/*\nTODO: отключено\n*/\n  TODO:   позвонить\nTODO:\nКонец"
     for name, confidence, day in [("Решение", "fact", 1), ("Янтарь", "high", 2),
                                   ("альфа", "high", 3), ("Низкая", "low", 4), ("Факт", "fact", 5)]:
         decision = name == "Решение"
@@ -89,4 +89,5 @@ def test_event_order_attention_and_todo_rich_text_in_both_exports(environment):
             assert isinstance(row[comment].value, CellRichText) == flagged
             if flagged:
                 blocks = [part for part in row[comment].value if isinstance(part, TextBlock)]
-                assert [(part.text, part.font.color.rgb) for part in blocks] == [("TODO:", "FFFF0000")] * 2
+                assert [(part.text, part.font.color.rgb) for part in blocks] == [
+                    ("уточнить сумму", "FFFF0000"), ("позвонить", "FFFF0000")]

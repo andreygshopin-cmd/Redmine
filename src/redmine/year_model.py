@@ -179,7 +179,7 @@ def validate_item(kind, year, data, items, old, delete):
             expected = date.fromisoformat(str(data.get("expected_date")))
         except ValueError:
             raise ValueError("Укажите корректную ожидаемую дату") from None
-        precision = data.get("date_precision", "month")
+        precision = data.get("date_precision", "month" if expected.day == 1 else "day")
         if precision not in {"month", "day"}:
             raise ValueError("Неизвестная точность даты")
         amount = event_amount(kind, data.get("amount", 0))
@@ -442,11 +442,13 @@ def highlight_excel_event(amount_cell, note_cell):
     for match in NOTE_COMMENTS.finditer(note):
         if not match["todo"]:
             continue
-        left, right = match.span("todo")
-        if left > start:
-            parts.append(note[start:left])
-        parts.append(TextBlock(InlineFont(color=EXCEL_ATTENTION), match["todo"]))
-        start = right
+        text = note[match.end("todo"):match.end()].strip()
+        if not text:
+            continue
+        left = note.index(text, match.end("todo"), match.end())
+        parts.append(note[start:left])
+        parts.append(TextBlock(InlineFont(color=EXCEL_ATTENTION), text))
+        start = left + len(text)
     if parts:
         if start < len(note):
             parts.append(note[start:])

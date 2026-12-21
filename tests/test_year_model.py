@@ -392,6 +392,17 @@ def test_defaults_empty_filters_and_export(environment):
     assert [row[16] for row in list(book["Команды"].values)[1:] if str(row[1]).startswith("Team ")] == [-24, -36, -12]
 
 
+@pytest.mark.parametrize("kind", ["topic", "decision"])
+def test_non_first_event_date_defaults_to_day(environment, kind):
+    client, _, _ = environment
+    data = {"name": "Уточнить", "direction_id": snapshot(client)["directions"][0]["id"],
+            "amount": "1", "confidence": "high", "expected_date": "2027-01-02"}
+    response = client.post("/api/year-model/items", json={"year": 2027, "kind": kind, "data": data})
+    assert response.status_code == 200
+    item = next(i for i in snapshot(client)["items"] if i["id"] == response.json()["id"])
+    assert item["date_precision"] == "day"
+
+
 @pytest.mark.parametrize("kind,amount", [("topic", "12,3456"), ("decision", "-2,75")])
 def test_event_defaults_to_month_and_preserves_comma_amount(environment, kind, amount):
     client, _, _ = environment
