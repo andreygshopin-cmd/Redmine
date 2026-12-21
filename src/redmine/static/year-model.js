@@ -479,7 +479,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     ["-CRM: Продукты = КОТ ПОДДЕРЖКА", "Если совпал хотя бы один продукт сделки, исключить её целиком. Иначе исключить только те счета, где совпал хотя бы один продукт."],
     ["-CRM: Воронка = КОТ; Стадия = В бюджете на след. год", "Исключить сделки указанной воронки и стадии."],
     ["-https://sms-it.bitrix24.ru/crm/deal/details/35355/", "Исключить отдельную сделку. Замените номер на нужный."],
-    ["- Deal: Направление.Тема", "Выберите направление и дело, чтобы исключить все его сделки после его собственных исключений. Петли и неверные ссылки останавливают сверку.", "reference"],
+    ["- Deal: Направление.Тема", "Выберите направление и дело или задайте маску. Например, - Deal: КОТ.Джокеры:* исключит сделки всех дел направления «КОТ», названия которых начинаются с «Джокеры:». Петли и неверные ссылки останавливают сверку.", "reference"],
   ];
   function crmNoteLegend() {
     return `<section class="crm-note-help full" aria-label="Форматы примечания CRM"><strong>Привязка темы к CRM</strong>
@@ -601,7 +601,11 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     const decision = editing.kind === "decision";
     const choices = referenceChoices(model.items, editing.item?.id, editing.kind);
     const direction = $("referenceDirection"), target = $("referenceTarget");
-    $("referenceTitle").textContent = decision ? "Выбрать решение" : "Исключить сделки другого дела";
+    const useMask = $("referenceUseMask"), mask = $("referenceMask");
+    useMask.parentElement.hidden = decision;
+    useMask.checked = false;
+    mask.value = "";
+    $("referenceTitle").textContent = decision ? "Выбрать решение" : "Исключить сделки других дел";
     $("referenceLabel").textContent = decision ? "Решение" : "Дело";
     const current = $("editForm").elements.direction_id.value;
     direction.replaceChildren(new Option("Выберите направление", ""), ...choices.map(d => new Option(d.name, d.id)));
@@ -610,25 +614,35 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     else if (choices.length === 1) direction.value = choices[0].id;
     function reference() {
       const prefix = decision ? "Minus decision:" : "- Deal:";
-      return target.value ? `${prefix} ${direction.selectedOptions[0].text}.${target.selectedOptions[0].text}` : "";
+      const name = useMask.checked ? mask.value.trim() : target.value && target.selectedOptions[0].text;
+      return direction.value && name ? `${prefix} ${direction.selectedOptions[0].text}.${name}` : "";
     }
     function updateHint() {
-      $("insertReference").disabled = !target.value;
+      $("insertReference").disabled = !reference();
       $("referenceHint").textContent = choices.length ? reference() :
         `В плане на выбранную дату нет других ${decision ? "решений" : "дел"}.`;
+    }
+    function updateMode() {
+      useMask.disabled = decision || !direction.value;
+      target.parentElement.hidden = useMask.checked;
+      target.disabled = !direction.value || useMask.checked;
+      mask.parentElement.hidden = !useMask.checked;
+      mask.disabled = !direction.value || !useMask.checked;
+      updateHint();
     }
     function updateTargets() {
       const selected = choices.find(d => d.id === direction.value);
       const placeholder = decision ? "Выберите решение" : "Выберите дело";
       target.replaceChildren(new Option(placeholder, ""), ...(selected?.targets || []).map(t => new Option(t.name, t.id)));
-      target.disabled = !selected;
-      updateHint();
+      updateMode();
     }
     direction.onchange = updateTargets;
     target.onchange = updateHint;
+    useMask.onchange = updateMode;
+    mask.oninput = updateHint;
     $("referenceForm").onsubmit = event => {
       event.preventDefault();
-      if (!target.value) return;
+      if (!reference()) return;
       $("referenceDialog").close();
       insertRule(reference());
     };

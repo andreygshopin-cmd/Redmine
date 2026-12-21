@@ -128,6 +128,18 @@ def test_rename_rewrites_active_qualified_references_in_both_kinds_and_preserves
                                             "Minus decision: Новое направление.Бюджет новый")
 
 
+def test_rename_keeps_deal_mask_and_updates_only_its_direction(environment):
+    client, _, _ = environment
+    a, b = [d["id"] for d in snapshot(client)["directions"][:2]]
+    target = create(client, a, "Джокеры: 2026", kind="topic")
+    note = "- Deal: Alpha.Джокеры:*\n// - Deal: Alpha.Джокеры:*\n- Deal: Beta.Тема*"
+    source = create(client, b, "План", note, kind="topic")
+    edit(client, items(client)[target], name="Джокеры: 2027")
+    assert items(client)[source]["note"] == note
+    edit(client, items(client)[a], name="КОТ")
+    assert items(client)[source]["note"] == note.replace("Alpha.", "КОТ.", 1)
+
+
 def test_overlong_rewritten_note_rolls_back_the_whole_rename(environment):
     client, _, _ = environment
     a = snapshot(client)["directions"][0]["id"]

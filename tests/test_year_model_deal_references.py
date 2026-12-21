@@ -34,6 +34,51 @@ def test_dependency_order_and_multiple_exclusions(crm):
     assert crm["reads"] == [AS_OF]
 
 
+def test_deal_mask_excludes_all_matching_topics_after_their_own_exclusions(crm):
+    all_deals = "\n".join(link(n) for n in (10, 20, 30))
+    topics = [
+        rule("План", all_deals + "\n- Deal: КОТ.Джокеры:*\n- Deal: кот . джокеры:"),
+        rule("Джокеры:", link(10)),
+        rule("Джокеры: 2026", all_deals + "\n- Deal: КОТ.Оставить"),
+        rule("Оставить", link(30)),
+        rule("Джокеры", link(30)),
+        rule("Джокеры: 2026", link(30), "АСУРЭО"),
+    ]
+    report = check.reconcile(topics, 2027, PORTAL, AS_OF, selected_topics={topics[0]["id"]})
+    row, = report["rows"]
+    assert row["deal_ids"] == [30] and row["crm_amount"] == 5
+    assert not row["problems"] and crm["reads"] == [AS_OF]
+
+
+def test_mask_respects_dotted_direction_and_literal_punctuation(crm):
+    topics = [
+        rule("План", link(10) + "\n" + link(20) + "\n- Deal: кот . тп . *[а]?*"),
+        rule("Джокеры: [А]?.2026", link(10), "КОТ.ТП"),
+        rule("Джокеры: А1", link(20), "КОТ.ТП"),
+        rule("ТП.Джокеры: [А]?.2026", link(20)),
+    ]
+    report = check.reconcile(topics, 2027, PORTAL, AS_OF)
+    assert report["rows"][0]["deal_ids"] == [20]
+
+
+def test_mask_validation_reports_each_cyclic_line_and_missing_matches_before_calculation(crm):
+    note = ("- Deal: КОТ.Джокеры:*\n- Deal: КОТ.Джокеры: Б\n- Deal: КОТ.Нет*\n"
+            "- Deal: КОТ.*\n- Deal: КОТ.Джокеры: А*")
+    topics = [rule("План", note), rule("Джокеры: А", link(10)), rule("Джокеры: Б", "- Deal: КОТ.План")]
+    items = [{"kind": "direction", "name": "КОТ", "id": "d"}, *topics]
+    result = check.validate_note(note, "", 2027, AS_OF, PORTAL, items=items, topic_id=topics[0]["id"])
+    errors = {row["line"]: row["error"] for row in result["lines"]}
+    assert "Джокеры: Б" in errors[1] and "Петля" in errors[1]
+    assert "Петля" in errors[2] and "Петля" in errors[4]
+    assert "Не найдено дело" in errors[3] and not errors[5]
+    with pytest.raises(check.InvalidDealReferences) as error:
+        check.reconcile(topics, 2027, PORTAL, AS_OF)
+    messages = [row["message"] for row in error.value.errors]
+    assert any("Нет*" in message for message in messages)
+    assert any("План → КОТ.Джокеры: Б → КОТ.План" in message for message in messages)
+    assert not crm["reads"]
+
+
 def test_partial_product_selection_excludes_whole_deal_but_not_unlinked_invoices(crm):
     crm["invoices"][1]["parentId2"] = 10
     crm["invoices"][0]["product"] = ["Special"]
@@ -81,7 +126,8 @@ def test_report_all_bad_names_ambiguity_and_cycles_before_reading_snapshots(crm)
     assert not crm["reads"]
 
 
-def test_check_preview_export_and_draft_repair_use_entire_plan(environment, crm):
+@pytest.mark.parametrize("reference", ["Beta.Б.2026", "Beta.Б.*"])
+def test_check_preview_export_and_draft_repair_use_entire_plan(environment, crm, reference):
     client, _, _ = environment
     alpha, beta = snapshot(client)["directions"][:2]
 
@@ -93,7 +139,7 @@ def test_check_preview_export_and_draft_repair_use_entire_plan(environment, crm)
         return {"year": 2027, "name": name, "topic_id": response.json()["id"],
                 "direction_id": direction["id"], "note": note}
 
-    a = create(alpha, "А", "CRM: Продукты = Test product\n- Deal: Beta.Б.2026", "fact")
+    a = create(alpha, "А", f"CRM: Продукты = Test product\n- Deal: {reference}", "fact")
     b = create(beta, "Б.2026", "CRM: Воронка = Pipeline A; Стадия = Signed", "none")
     url = "/api/year-model/crm-check?year=2027&confidence=fact"
     preview = "/api/year-model/crm-deals"

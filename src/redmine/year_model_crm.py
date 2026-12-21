@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from src.redmine import year_model_store as store
 from src.redmine.bitrix_client import normalizeBitrixDealStageGroup
-from src.redmine.year_model_references import active_note, check_decisions, reference_key
+from src.redmine.year_model_references import active_note, check_decisions, deal_mask_parts, reference_key
 
 
 SOURCE_FIELDS = ("products", "deal_ids", "pipelines", "companies", "filters")
@@ -174,12 +174,14 @@ def plan_topics(items):
 def reference_graph(topics, sources):
     labels = {}
     index = {}
+    by_direction = {}
     for topic in topics:
         key = topic["id"]
         direction, name = topic.get("direction_name"), topic["name"]
         labels[key] = f"{direction}.{name}" if direction and name else name or "Новая тема"
         if direction and name:
             index.setdefault(reference_key(labels[key]), []).append(key)
+            by_direction.setdefault(reference_key(direction), {})[key] = reference_key(name)
 
     errors = []
     edges = {key: {} for key in sources}
@@ -190,15 +192,22 @@ def reference_graph(topics, sources):
     for key, source in sources.items():
         for line, text in source["references"]:
             name = reference_key(text)
-            matches = index.get(name, [])
             if not all(name.partition(".")):
                 problem(key, line, "Укажите ссылку в формате «- Deal: Направление.Тема».")
-            elif not matches:
+                continue
+            if "*" in name:
+                direction, mask = deal_mask_parts(name, by_direction)
+                matches = [target for target, title in by_direction.get(direction, {}).items()
+                           if matches_name(title, mask)]
+            else:
+                matches = index.get(name, [])
+            if not matches:
                 problem(key, line, f'Не найдено дело «{text}». Проверьте названия направления и темы.')
-            elif len(matches) > 1:
+            elif "*" not in name and len(matches) > 1:
                 problem(key, line, f'Ссылка «{text}» неоднозначна: найдено дел: {len(matches)}.')
             else:
-                edges[key].setdefault(matches[0], line)
+                for target in matches:
+                    edges[key].setdefault(target, []).append(line)
     return labels, edges, errors
 
 
@@ -224,7 +233,7 @@ def resolve_references(topics, sources):
                 ordered.append(key)
             elif child in active:
                 path = [labels[node] for node, _ in stack[active[child]:]]
-                errors.append({"id": key, "topic": labels[key], "line": edges[key][child],
+                errors.append({"id": key, "topic": labels[key], "line": edges[key][child][0],
                                "message": "Петля: " + " → ".join([*path, labels[child]])})
             elif child not in done:
                 active[child] = len(stack)
@@ -510,9 +519,9 @@ def select_topic_deals(snapshots, sources, references, order, needed, invoices, 
                 target_deals.update(ids)
                 target_invoices.update(items)
                 problems.extend(error for error in errors if error not in problems)
-        for target, line in references[topic_id].items():
+        for target, lines in references[topic_id].items():
             if sources[target]["problems"]:
-                problems.append(f"Строка №{line}: отбор сделок указанного дела неполный.")
+                problems.append(f"Строка №{lines[0]}: отбор сделок указанного дела неполный.")
             excluded.update(topic_deals.get(target, ()))
         requested.difference_update(excluded)
         problems.extend(f"Сделка №{key} не найдена в срезе" for key in sorted(requested - deals.keys()))
@@ -810,10 +819,10 @@ def draft_reference_errors(key, topics, source):
             if parent not in reached:
                 reached.add(parent)
                 pending.append(parent)
-    cyclic = {reference_key(labels[target]) for target in edges[key] if target in reached}
-    for number, text in source["references"]:
-        if reference_key(text) in cyclic:
-            result[number] = f"Петля: дело «{text}» ссылается на текущее дело."
+    for target, lines in edges[key].items():
+        if target in reached:
+            for number in lines:
+                result.setdefault(number, f"Петля: дело «{labels[target]}» ссылается на текущее дело.")
     return result
 
 

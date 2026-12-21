@@ -16,6 +16,15 @@ def reference_key(name):
     return re.sub(r"\s*\.\s*", ".", " ".join(name.casefold().split()))
 
 
+def deal_mask_parts(text, directions):
+    # Both names can contain dots. Prefer the longest known direction and keep the original mask on rename.
+    key = reference_key(text)
+    direction = max((d for d in directions if key.startswith(d + ".")), key=len, default=None)
+    if not direction:
+        return None, ""
+    return direction, text.split(".", direction.count(".") + 1)[-1].strip()
+
+
 def active_note(note):
     note = (note or "").replace("\r\n", "\n").replace("\r", "\n")
     return NOTE_COMMENTS.sub(lambda match: "\n" * match[0].count("\n"), note)
@@ -64,7 +73,7 @@ def check_decisions(items):
     return {"checked": checked, "errors": errors}
 
 
-def _rewrite_note(note, changes):
+def _rewrite_note(note, changes, direction_names):
     # Mask comments without changing offsets so spacing, CRLF and comments survive a rename.
     masked = NOTE_COMMENTS.sub(lambda m: re.sub(r"[^\n]", "\0", m[0]), note)
     lines = note.split("\n")
@@ -75,7 +84,12 @@ def _rewrite_note(note, changes):
         match = match or DECISION_LINE.fullmatch(visible)
         if not match or not match[1]:
             continue
-        replacement = changes.get((kind, reference_key(match[1])))
+        if kind == "topic" and "*" in match[1]:
+            direction, mask = deal_mask_parts(match[1], direction_names)
+            new_name = direction_names.get(direction)
+            replacement = f"{new_name}.{mask}" if new_name else None
+        else:
+            replacement = changes.get((kind, reference_key(match[1])))
         if not replacement:
             continue
         positions = [pos for pos, char in enumerate(line) if char != "\0"]
@@ -93,6 +107,8 @@ def renamed_notes(items, old, clean):
             old["name"] == clean["name"] and old.get("direction_id") == clean.get("direction_id")):
         return {}
     directions = {d["id"]: d["name"] for d in items if d["kind"] == "direction"}
+    direction_names = {reference_key(name): clean["name"] if key == old["id"] else None
+                       for key, name in directions.items()} if kind == "direction" else {}
     events = [i for i in items if i["kind"] in NOTE_LIMITS]
     changes = {}
     names = defaultdict(list)
@@ -112,7 +128,7 @@ def renamed_notes(items, old, clean):
         note = data.get("note") or ""
         if not note:
             continue
-        updated = _rewrite_note(note, changes)
+        updated = _rewrite_note(note, changes, direction_names)
         if updated == note:
             continue
         if len(updated) > NOTE_LIMITS[event["kind"]]:
