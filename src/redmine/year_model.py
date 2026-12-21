@@ -25,6 +25,7 @@ KINDS = {"direction", "team", "topic", "decision"}
 TEMPLATE = Path(__file__).with_name("templates") / "year_model.html"
 MONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"]
 YEAR_COST_KEYS = ("previous_year_cost", "next_year_cost")
+EXCEL_AMOUNT_FORMAT = "#,##0.00"
 
 
 def money(value, *, places=6):
@@ -460,7 +461,7 @@ def direction_workbook(direction, year, as_of, rows, snapshot_dates):
             if isinstance(value, str):
                 cell.data_type = "s"
             if cell.column in (3, 4):
-                cell.number_format = '#,##0.00######'
+                cell.number_format = EXCEL_AMOUNT_FORMAT
             cell.alignment = Alignment(vertical="top", wrap_text=cell.column in (2, 6, 9, 10),
                                        indent=1 if detail and cell.column == 2 else 0)
             if not detail:
@@ -703,8 +704,8 @@ def register_year_model(app, require_user, has_roles, render_html):
                 for cell in row:
                     if isinstance(cell.value, str):
                         cell.data_type = "s"  # User text is never an Excel formula.
-                    elif isinstance(cell.value, (int, float)):
-                        cell.number_format = '#,##0.#;-#,##0.#;0'
+                    elif isinstance(cell.value, (int, float, Decimal)):
+                        cell.number_format = EXCEL_AMOUNT_FORMAT
             for cell in sheet[2 if sheet is summary else 1]:
                 cell.font = Font(bold=True, color="FFFFFF")
                 cell.fill = PatternFill("solid", fgColor="375D77")

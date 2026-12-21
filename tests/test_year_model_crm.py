@@ -443,6 +443,9 @@ def test_direction_excel_includes_all_events_and_groups_deals_without_other_dire
     assert all(row[3] is None for row in sheet.values if row[1] in ("Decision", "Topic 0"))
     details = [row for row in sheet if row[0].value == "Сделка"]
     assert [(row[4].value, row[3].value) for row in details] == [(10, 1.23456789), (20, 2.5)]
+    for row in sheet.iter_rows(min_row=3):
+        assert all(cell.number_format == "#,##0.00" for cell in row[2:4] if cell.value is not None)
+    assert all(row[4].number_format == "General" for row in details)
     assert [row[5].value for row in details] == ["Компания А", "=Компания Б"]
     assert details[1][5].data_type == "s"
     assert details[0][4].hyperlink.target == topic()["url"]

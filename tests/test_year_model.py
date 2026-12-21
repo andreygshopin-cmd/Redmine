@@ -376,6 +376,9 @@ def test_defaults_empty_filters_and_export(environment):
     response=client.get("/api/year-model/export?year=2027&confidence=fact")
     book=load_workbook(BytesIO(response.content))
     assert book.sheetnames == ["Резюме","Темы и решения","Команды","Направления"]
+    for sheet in book:
+        amounts = [cell for row in sheet for cell in row if isinstance(cell.value, (int, float))]
+        assert amounts and all(cell.number_format == "#,##0.00" for cell in amounts)
     assert book["Темы и решения"].max_row == 2
     assert book["Темы и решения"]["E2"].value == 12.34
     assert book["Команды"].max_row == 18
