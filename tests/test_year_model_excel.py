@@ -34,11 +34,12 @@ def test_metrolog_export_without_topics(environment, with_decision, bad_referenc
                confidence="high", expected_date="2027-01-15", note="- Deal: Нет.Такого дела")
     sheet = workbook(client, f"/api/year-model/directions/{metrolog}/export").active
     assert sheet["A1"].value.startswith("Метролог · план на 2027")
-    assert sheet["A2"].value == "Тип" and sheet.max_column == 10
+    assert sheet["A2"].value == "Тип" and sheet.max_column == 11
     if with_decision:
         assert sheet.max_row == 3
         assert [cell.value for cell in sheet[3][:3]] == ["Решение", "Подготовка", -1.25]
-        assert sheet["I3"].value == "TODO: уточнить сумму"
+        assert sheet["D3"].value == "уточнить сумму"
+        assert sheet["J3"].value == "TODO: уточнить сумму"
     else:
         assert sheet.max_row == 2
 
@@ -46,6 +47,25 @@ def test_metrolog_export_without_topics(environment, with_decision, bad_referenc
 def test_todo_is_inactive_and_does_not_consume_following_rules():
     note = "  TODO: проверить /* сумму\r\nCRM: Продукты = КОТ\r\ntodo: ещё\r\n- Deal: КОТ.Счета"
     assert active_note(note) == "\nCRM: Продукты = КОТ\n\n- Deal: КОТ.Счета"
+
+
+def test_direction_export_widths_and_todo_text(environment):
+    client, _, _ = environment
+    direction = create(client, "direction", name="Проверка")
+    for day, note in enumerate(["TODO: =1+1", "Нет задачи\nTODO:  \n/*\nTODO: пропустить\n*/"], 1):
+        create(client, "decision", direction_id=direction, name=f"Проверка {day}", amount="1",
+               confidence="high", expected_date=f"2027-01-0{day}", note=note)
+    sheet = workbook(client, f"/api/year-model/directions/{direction}/export").active
+    assert [cell.value for cell in sheet[2]] == [
+        "Тип", "Название", "План, млн ₽", "TODO", "CRM, млн ₽", "ID сделки", "Заказчик",
+        "Уверенность", "Ожидаемая дата", "Примечание", "Уточнение"]
+    assert "A1:K1" in sheet.merged_cells
+    for col in "ACEFHI":
+        assert sheet.column_dimensions[col].width == len(sheet[f"{col}2"].value) + 2
+    for col, width in {"B": 41.6, "G": 18, "J": 52, "K": 22}.items():
+        assert sheet.column_dimensions[col].width == width
+    assert sheet["D3"].value == "=1+1" and sheet["D3"].data_type == "s"
+    assert sheet["D4"].value is None
 
 
 def assert_grid(book):
@@ -78,7 +98,11 @@ def test_event_order_attention_and_todo_rich_text_in_both_exports(environment):
     assert [row[1].value for row in all_rows] == sorted(
         (row[1].value for row in all_rows), key=lambda kind: kind == "Решение")
     general_rows = [row for row in all_rows if row[0].value == "Проверка"]
-    for rows, name, amount, comment in [(detail_rows, 1, 2, 8), (general_rows, 2, 4, 6)]:
+    for row in detail_rows:
+        todo = row[3]
+        assert todo.value == "уточнить сумму\nпозвонить"
+        assert todo.alignment.wrap_text and todo.font.color.rgb == row[2].font.color.rgb
+    for rows, name, amount, comment in [(detail_rows, 1, 2, 9), (general_rows, 2, 4, 6)]:
         assert [row[name].value for row in rows] == ["Факт", "альфа", "Янтарь", "Низкая", "Решение"]
         for row in rows:
             flagged = row[name].value in ("альфа", "Решение")

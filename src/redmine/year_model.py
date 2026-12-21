@@ -429,23 +429,33 @@ def excel_event_order(item):
     return 0, EXCEL_CONFIDENCE_ORDER[item["confidence"]], name
 
 
-def highlight_excel_event(amount_cell, note_cell):
+def format_excel_event(amount_cell, note_cell, attention, todo_cell=None):
     from openpyxl.cell.rich_text import CellRichText, TextBlock
     from openpyxl.cell.text import InlineFont
 
-    font = copy(amount_cell.font)
-    font.color = EXCEL_ATTENTION
-    amount_cell.font = font
+    if not attention and todo_cell is None:
+        return
     note = note_cell.value or ""
-    parts = []
-    start = 0
+    todos = []
     for match in NOTE_COMMENTS.finditer(note):
         if not match["todo"]:
             continue
         text = note[match.end("todo"):match.end()].strip()
-        if not text:
-            continue
-        left = note.index(text, match.end("todo"), match.end())
+        if text:
+            todos.append((note.index(text, match.end("todo"), match.end()), text))
+    if todo_cell is not None and todos:
+        todo_cell.value = "\n".join(text for _, text in todos)
+        todo_cell.data_type = "s"  # A task starting with "=" is still text.
+    if not attention:
+        return
+    font = copy(amount_cell.font)
+    font.color = EXCEL_ATTENTION
+    amount_cell.font = font
+    if todo_cell is not None and todos:
+        todo_cell.font = font
+    parts = []
+    start = 0
+    for left, text in todos:
         parts.append(note[start:left])
         parts.append(TextBlock(InlineFont(color=EXCEL_ATTENTION), text))
         start = left + len(text)
@@ -479,17 +489,18 @@ def direction_workbook(direction, year, as_of, rows, snapshot_dates):
     sheet.title = "Дела и решения"
     sheet.freeze_panes = "C3"
     sheet.sheet_properties.outlinePr.summaryBelow = False
-    sheet.merge_cells("A1:J1")
+    sheet.merge_cells("A1:K1")
     sheet["A1"] = f"{direction['name']} · план на {year} год · на {as_of} · суммы в млн ₽"
     if snapshot_dates:
         sheet["A1"].value += f" · Срез сделок: {snapshot_dates['deals']} · Срез счетов: {snapshot_dates['invoices']}"
     sheet["A1"].data_type = "s"
     sheet["A1"].font = Font(bold=True, size=14, color="24475E")
     sheet.row_dimensions[1].height = 28
-    sheet.append(["Тип", "Название", "План, млн ₽", "CRM, млн ₽", "ID сделки", "Заказчик", "Уверенность",
+    sheet.append(["Тип", "Название", "План, млн ₽", "TODO", "CRM, млн ₽", "ID сделки", "Заказчик", "Уверенность",
                   "Ожидаемая дата", "Примечание", "Уточнение"])
-    for cell, width in zip(sheet[2], [17, 52, 18, 18, 14, 36, 17, 22, 52, 44]):
-        sheet.column_dimensions[cell.column_letter].width = width
+    widths = {"Название": 41.6, "TODO": 32, "Заказчик": 18, "Примечание": 52, "Уточнение": 22}
+    for cell in sheet[2]:
+        sheet.column_dimensions[cell.column_letter].width = widths.get(cell.value, len(cell.value) + 2)
         cell.fill = PatternFill("solid", fgColor="375D77")
         cell.font = Font(bold=True, color="FFFFFF")
 
@@ -504,16 +515,16 @@ def direction_workbook(direction, year, as_of, rows, snapshot_dates):
             cell = sheet.cell(index, column, value)
             if isinstance(value, str):
                 cell.data_type = "s"
-            if cell.column in (3, 4):
+            if cell.column in (3, 5):
                 cell.number_format = EXCEL_AMOUNT_FORMAT
-            cell.alignment = Alignment(vertical="top", wrap_text=cell.column in (2, 6, 9, 10),
+            cell.alignment = Alignment(vertical="top", wrap_text=cell.column in (1, 2, 4, 7, 10, 11),
                                        indent=1 if detail and cell.column in (1, 2) else 0)
             if not detail:
                 cell.fill = PatternFill("solid", fgColor="E4EFF5")
                 cell.font = Font(bold=True, color="24475E")
         if link:
-            sheet.cell(index, 5).hyperlink = link
-            sheet.cell(index, 5).style = "Hyperlink"
+            sheet.cell(index, 6).hyperlink = link
+            sheet.cell(index, 6).style = "Hyperlink"
 
     for item in sorted(direction["events"], key=excel_event_order):
         decision = item["kind"] == "decision"
@@ -527,18 +538,17 @@ def direction_workbook(direction, year, as_of, rows, snapshot_dates):
             if not status and not row["deals"] and not row["unlinked_invoice_count"]:
                 status = "Нет сделок с ненулевой суммой" if row["deal_count"] else "Нет сделок"
         append(["Решение" if decision else "Дело", item["name"], event_amount(item["kind"], item["amount"]),
-                row["deal_total"] if row else None, None, None, CONFIDENCE[item["confidence"]],
+                None, row["deal_total"] if row else None, None, None, CONFIDENCE[item["confidence"]],
                 item["expected_date"], item.get("note", ""), status])
-        if item.get("attention"):
-            highlight_excel_event(sheet.cell(index, 3), sheet.cell(index, 9))
+        format_excel_event(sheet.cell(index, 3), sheet.cell(index, 10), item.get("attention"), sheet.cell(index, 4))
         if not row:
             continue
         for deal in row["deals"]:
-            append(["Сделка", deal["title"], None, deal["amount"], deal["id"], deal.get("customer"), None, None, None,
+            append(["Сделка", deal["title"], None, None, deal["amount"], deal["id"], deal.get("customer"), None, None, None,
                     "Сумма сделки без счетов" if deal["uses_deal_amount"] else f'Счетов: {len(deal["invoices"])}'],
                    detail=True, link=deal["url"])
         if row["unlinked_invoice_count"]:
-            append(["Счета", "Счета без сделки", None, row["unlinked_invoice_amount"]], detail=True)
+            append(["Счета", "Счета без сделки", None, None, row["unlinked_invoice_amount"]], detail=True)
     return book
 
 
@@ -751,8 +761,7 @@ def register_year_model(app, require_user, has_roles, render_html):
                            item["expected_date"], item.get("note", ""), "Да" if item.get("attention") else "Нет",
                            ("Да" if item.get("adjust_revenue") else "Нет") if decision else None])
             events.cell(index, 7).alignment = Alignment(wrap_text=True, vertical="top")
-            if item.get("attention"):
-                highlight_excel_event(events.cell(index, 5), events.cell(index, 7))
+            format_excel_event(events.cell(index, 5), events.cell(index, 7), item.get("attention"))
         for sheet in book:
             sheet.freeze_panes = "C3" if sheet is summary else "C2"
             for row in sheet:

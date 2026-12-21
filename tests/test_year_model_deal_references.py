@@ -104,7 +104,7 @@ def test_check_preview_export_and_draft_repair_use_entire_plan(environment, crm)
     assert not report["coverage"]["deals"] and not report["duplicate_pairs"]
     assert client.post(preview, json=a).json()["copy_amount"] == "1"
     sheet = load_workbook(BytesIO(client.get(export).content)).active
-    assert [row[4] for row in sheet.values if row[0] == "Сделка"] == [10]
+    assert [row[5] for row in sheet.values if row[0] == "Сделка"] == [10]
     assert not any(row[1] == "Б.2026" for row in sheet.values)
     crm["reads"].clear()
     # Unsaved edits replace (rather than duplicate) the topic, including its qualified name.

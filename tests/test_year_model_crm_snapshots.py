@@ -82,7 +82,7 @@ def test_check_preview_copy_and_excel_use_the_same_as_of_snapshots(
     sheet = load_workbook(BytesIO(response.content)).active
     assert deal_day in sheet["A1"].value and invoice_day in sheet["A1"].value
     deal, = (row for row in sheet.values if row[0] == "Сделка")
-    assert deal[1] == title and deal[3:6] == (amount, 42, customer)
+    assert deal[1] == title and deal[4:7] == (amount, 42, customer)
 
 
 @pytest.mark.parametrize("semantic,group", [
@@ -122,7 +122,7 @@ def test_old_snapshot_without_groups_never_returns_a_misleading_total(saved_mode
     response = client.get(f"/api/year-model/directions/{direction}/export", params=params)
     sheet = load_workbook(BytesIO(response.content)).active
     entry, = (r for r in sheet.values if r[1] == "План")
-    assert entry[3] is None and "новый срез" in entry[9]
+    assert entry[4] is None and "новый срез" in entry[10]
 
 
 def test_stage_filter_uses_order_saved_with_each_deal_run(saved_model):
@@ -188,8 +188,8 @@ def test_company_filter_in_check_preview_and_direction_export(saved_model):
     response = client.get(f"/api/year-model/directions/{direction}/export?year=2027")
     rows = list(load_workbook(BytesIO(response.content)).active.values)
     index = next(i for i, record in enumerate(rows) if record[1] == data["name"])
-    assert rows[index][3] == 3
-    assert rows[index + 1][3:6] == (3, 42, "Второй")
+    assert rows[index][4] == 3
+    assert rows[index + 1][4:7] == (3, 42, "Второй")
 
 
 def test_historical_pipeline_products_and_exclusions_do_not_use_current_deal(saved_model):

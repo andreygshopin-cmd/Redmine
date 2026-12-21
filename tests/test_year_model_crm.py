@@ -437,23 +437,24 @@ def test_direction_excel_includes_all_events_and_groups_deals_without_other_dire
     sheet = load_workbook(BytesIO(response.content)).active
     assert [row[1] for row in sheet.values if row[0] == "Дело"] == ["Topic 0", "Topic 1", "Topic 2", "Hidden topic"]
     assert [row[1] for row in sheet.values if row[0] == "Решение"] == ["Decision"]
-    assert sheet["F2"].value == "Заказчик"
+    assert sheet["G2"].value == "Заказчик"
     assert "Срез сделок:" in sheet["A1"].value and "Срез счетов:" in sheet["A1"].value
-    assert next(row[3] for row in sheet.values if row[1] == "Hidden topic") == 3.73456789
-    assert all(row[3] is None for row in sheet.values if row[1] in ("Decision", "Topic 0"))
+    assert next(row[4] for row in sheet.values if row[1] == "Hidden topic") == 3.73456789
+    assert all(row[4] is None for row in sheet.values if row[1] in ("Decision", "Topic 0"))
     details = [row for row in sheet if row[0].value == "Сделка"]
-    assert [(row[4].value, row[3].value) for row in details] == [(10, 1.23456789), (20, 2.5)]
+    assert [(row[5].value, row[4].value) for row in details] == [(10, 1.23456789), (20, 2.5)]
+    assert all(row[3].value is None for row in details)
     for row in sheet.iter_rows(min_row=3):
-        assert all(cell.number_format == "#,##0.00" for cell in row[2:4] if cell.value is not None)
-    assert all(row[4].number_format == "General" for row in details)
+        assert all(cell.number_format == "#,##0.00" for cell in (row[2], row[4]) if cell.value is not None)
+    assert all(row[5].number_format == "General" for row in details)
     assert all(row[0].alignment.indent == row[1].alignment.indent == 1 for row in details)
-    assert all(row[4].border.bottom.style == "thin" for row in details)
-    assert [row[5].value for row in details] == ["Компания А", "=Компания Б"]
-    assert details[1][5].data_type == "s"
-    assert details[0][4].hyperlink.target == topic()["url"]
+    assert all(row[5].border.bottom.style == "thin" for row in details)
+    assert [row[6].value for row in details] == ["Компания А", "=Компания Б"]
+    assert details[1][6].data_type == "s"
+    assert details[0][5].hyperlink.target == topic()["url"]
     assert details[0][1].data_type == "s"
     assert sheet.row_dimensions[details[0][0].row].outlineLevel == 1
-    assert [row[3] for row in sheet.values if row[0] == "Счета"] == [0.25]
+    assert [row[4] for row in sheet.values if row[0] == "Счета"] == [0.25]
     assert crm["reads"] == [plan["as_of"]]
     assert client.get(url.replace("2027", "2029")).status_code == 404
     user["roles"] = ["User"]
