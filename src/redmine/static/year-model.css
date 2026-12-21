@@ -271,6 +271,10 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 .crm-invalid{color:#ba2029}
 #noteValidation{margin-top:5px;font-size:13px;white-space:pre-line;overflow-wrap:anywhere;line-height:1.45}
 #noteValidation:empty{display:none}
+.deal-matches{font-size:14px;line-height:1.45;overflow-wrap:anywhere;max-height:28dvh;overflow:auto}
+.deal-matches:empty{display:none}
+.deal-matches ul{margin:4px 0 8px;padding-left:22px}
+#noteMatches:not(:empty){margin-top:8px}
 #topicNote{position:relative;min-height:calc(90px + 2lh);background:transparent;color:transparent;caret-color:var(--text);overflow:auto}
 #topicNote::selection{background:#b4d7fa;color:var(--text)}
 @media (forced-colors:active){

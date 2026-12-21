@@ -68,6 +68,9 @@ def test_mask_validation_reports_each_cyclic_line_and_missing_matches_before_cal
     items = [{"kind": "direction", "name": "КОТ", "id": "d"}, *topics]
     result = check.validate_note(note, "", 2027, AS_OF, PORTAL, items=items, topic_id=topics[0]["id"])
     errors = {row["line"]: row["error"] for row in result["lines"]}
+    assert result["lines"][0]["matched_topics"] == ["КОТ.Джокеры: А", "КОТ.Джокеры: Б"]
+    assert result["lines"][2]["matched_topics"] == []
+    assert "КОТ.План" in result["lines"][3]["matched_topics"]
     assert "Джокеры: Б" in errors[1] and "Петля" in errors[1]
     assert "Петля" in errors[2] and "Петля" in errors[4]
     assert "Не найдено дело" in errors[3] and not errors[5]
@@ -76,6 +79,29 @@ def test_mask_validation_reports_each_cyclic_line_and_missing_matches_before_cal
     messages = [row["message"] for row in error.value.errors]
     assert any("Нет*" in message for message in messages)
     assert any("План → КОТ.Джокеры: Б → КОТ.План" in message for message in messages)
+    assert not crm["reads"]
+
+
+def test_mask_preview_lists_topics_per_active_rule_without_reading_crm(environment, crm):
+    client, _, _ = environment
+    alpha, beta = snapshot(client)["directions"][:2]
+    for direction, kind, name in [(alpha, "topic", "Джокеры: Б"), (alpha, "topic", "Джокеры: А"),
+                                  (alpha, "topic", "Джокеры"), (alpha, "decision", "Джокеры: В"),
+                                  (beta, "topic", "Джокеры: Г")]:
+        data = {"name": name, "direction_id": direction["id"], "confidence": "none",
+                "expected_date": "2027-01-01", "amount": "1"}
+        response = client.post("/api/year-model/items", json={"year": 2027, "kind": kind, "data": data})
+        assert response.status_code == 200
+    note = ("// - Deal: Alpha.*\n- Deal: Alpha.Джокеры:*\n- Deal: Beta.*: г\n"
+            "/* - Deal: Beta.* */\n- Deal: Alpha.Джокеры\n- Deal: Alpha.*Нет*")
+    response = client.post("/api/year-model/crm-note-validation", json={"year": 2027, "note": note})
+    assert response.status_code == 200
+    rows = response.json()["lines"]
+    assert [row["line"] for row in rows] == [2, 3, 5, 6]
+    assert [row["mask"] for row in rows] == [True, True, False, True]
+    assert [row["matched_topics"] for row in rows] == [
+        ["Alpha.Джокеры: А", "Alpha.Джокеры: Б"], ["Beta.Джокеры: Г"], ["Alpha.Джокеры"], []]
+    assert [row["line"] for row in rows if row["error"]] == [6]
     assert not crm["reads"]
 
 

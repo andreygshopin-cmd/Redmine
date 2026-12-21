@@ -801,14 +801,15 @@ def draft_topics(note, url, items, topic_id, name, direction_id):
     return key, topics
 
 
-def draft_reference_errors(key, topics, source):
+def draft_reference_checks(key, topics, source):
     # Find all paths back to the draft, so a cycle is marked on the edited line,
     # regardless of which edge the full reconciliation visits last.
     sources = {topic["id"]: {"references": [(n, ref) for n, _, _, ref in source_lines(topic) if ref is not None]}
                for topic in topics if topic["id"] != key}
     sources[key] = source
     labels, edges, errors = reference_graph(topics, sources)
-    result = {error["line"]: error["message"] for error in errors if error["id"] == key}
+    problems = {error["line"]: error["message"] for error in errors if error["id"] == key}
+    matches = {number: [] for number, _ in source["references"]}
     parents = {}
     for parent, children in edges.items():
         for child in children:
@@ -820,10 +821,12 @@ def draft_reference_errors(key, topics, source):
                 reached.add(parent)
                 pending.append(parent)
     for target, lines in edges[key].items():
-        if target in reached:
-            for number in lines:
-                result.setdefault(number, f"Петля: дело «{labels[target]}» ссылается на текущее дело.")
-    return result
+        for number in lines:
+            matches[number].append(labels[target])
+            if target in reached:
+                problems.setdefault(number, f"Петля: дело «{labels[target]}» ссылается на текущее дело.")
+    return [{"line": n, "error": problems.get(n, ""), "mask": "*" in text,
+             "matched_topics": sorted(matches[n], key=str.casefold)} for n, text in source["references"]]
 
 
 def rule_format_error(line, parsed, problems):
@@ -850,9 +853,7 @@ def validate_note(note, url, year, as_of, portal, *, items=(), topic_id=None, na
     rules = {}
     source = topic_sources(topics[-1], portal, rules=rules)
     errors = {n: rule_format_error(line, parsed, problems) for n, (line, _, parsed, problems) in rules.items()}
-    if source["references"]:
-        errors.update(dict.fromkeys((n for n, _ in source["references"]), ""))
-        errors.update(draft_reference_errors(key, topics, source))
+    references = draft_reference_checks(key, topics, source) if source["references"] else []
     pending = [n for n in rules if not errors[n]]
     warning = ""
     if pending:
@@ -893,7 +894,8 @@ def validate_note(note, url, year, as_of, portal, *, items=(), topic_id=None, na
                     else:
                         problems.append(f"Продукт «{product}» не найден в срезе.")
                 errors[number] = " ".join(problems)
-    return {"lines": [{"line": n, "error": errors[n]} for n in sorted(errors)], "warning": warning}
+    lines = [{"line": n, "error": error} for n, error in errors.items()]
+    return {"lines": sorted(lines + references, key=lambda row: row["line"]), "warning": warning}
 
 
 def preview_deals(note, url, year, as_of, portal, *, items=(), topic_id=None, name=None, direction_id=None):

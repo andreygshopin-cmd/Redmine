@@ -1,4 +1,4 @@
-import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, decisionReference, linkedDeals, matchesDealChanges, newDealTopic, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=12";
+import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, dealTopicName, decisionReference, linkedDeals, matchesDealChanges, newDealTopic, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=13";
 
 (() => {
   "use strict";
@@ -531,6 +531,19 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       style ? `<span class="${style}">${esc(text)}</span>` : esc(text)
     ).join("");
   }
+  async function validateNote(payload, signal) {
+    const response = await api("/api/year-model/crm-note-validation", {
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload), signal,
+    });
+    return response.json();
+  }
+  function matchList(row, showLine=false) {
+    const names = row.matched_topics;
+    const prefix = showLine ? `Строка ${row.line}. ` : "";
+    const heading = names.length ? `Подходящих дел: ${names.length}` : "Подходящих дел нет";
+    return `<div>${prefix}${heading}</div>` +
+      (names.length ? `<ul>${names.map(name => `<li>${esc(name)}</li>`).join("")}</ul>` : "");
+  }
   function highlightNote(note) {
     const preview = note.previousElementSibling, status = $("noteValidation"), fields = $("editForm").elements;
     let timer, request;
@@ -548,6 +561,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       render();
       return;
     }
+    const matches = $("noteMatches");
     function cancel() {
       clearTimeout(timer);
       request?.abort();
@@ -556,12 +570,10 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       request = new AbortController();
       const {signal} = request;
       try {
-        const response = await api("/api/year-model/crm-note-validation", {
-          method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(previewPayload(fields)), signal,
-        });
-        const {lines, warning} = await response.json();
+        const {lines, warning} = await validateNote(previewPayload(fields), signal);
         if (signal.aborted) return;
         render(lines);
+        matches.innerHTML = lines.filter(row => row.mask).map(row => matchList(row, true)).join("");
         const errors = lines.filter(row => row.error).map(row => `Строка ${row.line}: ${row.error}`);
         status.className = errors.length ? "crm-invalid" : "field-note";
         status.textContent = [...errors, warning].filter(Boolean).join("\n") || (lines.length ? `Проверено правил: ${lines.length}` : "");
@@ -572,6 +584,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     function schedule(delay) {
       cancel();
       render();
+      matches.replaceChildren();
       status.className = "field-note";
       status.textContent = "";
       if (!note.value.trim()) return;
@@ -602,6 +615,14 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     const choices = referenceChoices(model.items, editing.item?.id, editing.kind);
     const direction = $("referenceDirection"), target = $("referenceTarget");
     const useMask = $("referenceUseMask"), mask = $("referenceMask");
+    const matches = $("referenceMatches");
+    let timer, request;
+    function cancelPreview() {
+      clearTimeout(timer);
+      request?.abort();
+      matches.replaceChildren();
+    }
+    $("referenceDialog").addEventListener("close", cancelPreview, {once:true});
     useMask.parentElement.hidden = decision;
     useMask.checked = false;
     mask.value = "";
@@ -617,10 +638,30 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       const name = useMask.checked ? mask.value.trim() : target.value && target.selectedOptions[0].text;
       return direction.value && name ? `${prefix} ${direction.selectedOptions[0].text}.${name}` : "";
     }
+    async function previewMask(rule) {
+      request = new AbortController();
+      const {signal} = request;
+      try {
+        const payload = {...previewPayload($("editForm").elements), note:rule};
+        const {lines} = await validateNote(payload, signal);
+        if (signal.aborted) return;
+        const row = lines[0];
+        matches.innerHTML = matchList(row) +
+          (row.error ? `<div class="crm-invalid">${esc(row.error)}</div>` : "");
+      } catch (error) {
+        if (!signal.aborted) matches.textContent = "Не удалось проверить маску. " + error.message;
+      }
+    }
     function updateHint() {
-      $("insertReference").disabled = !reference();
-      $("referenceHint").textContent = choices.length ? reference() :
+      cancelPreview();
+      const rule = reference();
+      $("insertReference").disabled = !rule;
+      $("referenceHint").textContent = choices.length ? rule :
         `В плане на выбранную дату нет других ${decision ? "решений" : "дел"}.`;
+      if (useMask.checked && rule) {
+        matches.textContent = "Ищем подходящие дела…";
+        timer = setTimeout(() => previewMask(rule), 250);
+      }
     }
     function updateMode() {
       useMask.disabled = decision || !direction.value;
@@ -834,8 +875,16 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
           fields.name.value !== payload.name || fields.direction_id.value !== payload.direction_id) {
         throw new Error("Данные дела изменились. Повторите копирование.");
       }
-      fields.amount.value = copyAmount(result);
-      status.textContent = `${snapshotSource(result.snapshot_dates)} Сумма подставлена. Чтобы записать её в план, нажмите «Сохранить».`;
+      const amount = copyAmount(result);
+      const name = dealTopicName(result.deals, payload.name);
+      const fillName = name !== payload.name;
+      fields.amount.value = amount;
+      if (fillName) {
+        fields.name.value = name;
+        fields.name.dispatchEvent(new Event("input", {bubbles:true}));
+      }
+      const message = fillName ? "Сумма и название подставлены." : "Сумма подставлена.";
+      status.textContent = `${snapshotSource(result.snapshot_dates)} ${message} Чтобы записать изменения в план, нажмите «Сохранить».`;
     } catch (error) {
       if (crmDealsController !== active) return;
       status.className = "error";
@@ -996,7 +1045,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       fields += `<div class="full"><div class="note-heading"><label for="topicNote">Примечание</label>
         ${topic ? '<button type="button" class="crm-deals-link" id="showCrmDeals">Показать сделки</button>' : ""}</div>
         <div class="topic-note-editor"><div class="topic-note-preview" aria-hidden="true"></div><textarea id="topicNote" name="note" maxlength="${topic ? 12001 : 10000}" spellcheck="false" ${topic ? 'aria-describedby="noteValidation"' : ""}>${esc(d.note)}</textarea></div>
-        ${topic ? '<div id="noteValidation" role="status"></div>' : ""}</div>`;
+        ${topic ? '<div id="noteValidation" role="status"></div><div id="noteMatches" class="deal-matches" aria-live="polite"></div>' : ""}</div>`;
       fields += topic ? crmNoteLegend() : decisionNoteLegend();
     } else fields += field("note",kind === "direction" || kind === "team" ? "Комментарий" : "Примечание",d.note,{textarea:true,full:true});
     if (costPeriod) {

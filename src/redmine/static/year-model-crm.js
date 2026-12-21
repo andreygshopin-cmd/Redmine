@@ -199,11 +199,18 @@ function appendLinks(note, deals) {
   return result;
 }
 
+export function dealTopicName(deals, currentName="") {
+  if (currentName.trim() || !deals.length) return currentName;
+  const titles = deals.map(deal => deal.title.trim()).filter(Boolean);
+  const names = titles.join("; ");
+  if (names.length <= 250) return names;
+  const suffix = titles.length > 1 ? ` и ещё ${titles.length - 1}` : "";
+  return titles[0].slice(0, 250 - suffix.length).trimEnd() + suffix;
+}
+
 export function newDealTopic(deals) {
   const note = appendLinks("", deals);
-  const names = deals.map(deal => deal.title).join("; ");
-  const suffix = deals.length > 1 ? ` и ещё ${deals.length - 1}` : "";
-  const name = names.length <= 250 ? names : deals[0].title.slice(0, 250 - suffix.length) + suffix;
+  const name = dealTopicName(deals);
   const dates = deals.map(deal => deal.invoices[0].date.slice(0,10));
   return {name, amount:selectionAmount(deals).millions, note, expected_date:dates.sort()[0], date_precision:"day"};
 }

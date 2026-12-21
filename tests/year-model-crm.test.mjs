@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, decisionReference, linkedDeals, matchesDealChanges, newDealTopic, noteParts, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "../src/redmine/static/year-model-crm.js";
+import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, dealTopicName, decisionReference, linkedDeals, matchesDealChanges, newDealTopic, noteParts, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "../src/redmine/static/year-model-crm.js";
 
 const link = "https://crm.example.org/crm/deal/details/10/";
 const data = {name:"Поставка", direction_id:"d", amount:"2.00000001", confidence:"high",
@@ -46,6 +46,16 @@ test("one new topic for all checked deals, using uncovered amounts and earliest 
   assert.equal(newDealTopic([deals[0]]).amount,"2.50000001");
   assert.equal(newDealTopic([deals[0]]).name,"Лицензии");
   assert.ok(newDealTopic([{...deals[0],title:"a".repeat(245)},deals[1]]).name.length <= 250);
+});
+
+test("copying from deals fills only a blank topic name and respects the title limit", () => {
+  assert.equal(dealTopicName(deals, "  "), "Лицензии; Обучение");
+  assert.equal(dealTopicName([deals[1]], ""), "Обучение");
+  assert.equal(dealTopicName(deals, "  Мой план  "), "  Мой план  ");
+  assert.equal(dealTopicName([], ""), "");
+  const many = [deals[0], {title:"д".repeat(250)}, deals[1]];
+  assert.equal(dealTopicName(many), "Лицензии и ещё 2");
+  assert.equal(dealTopicName([{title:"а".repeat(260)}]).length, 250);
 });
 
 test("selection totals preserve kopecks, whole millions, zero and negative corrections", () => {
