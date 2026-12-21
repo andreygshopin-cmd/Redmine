@@ -13919,7 +13919,7 @@ __BITRIX_TOP_NAV__
     const compareSortButtons = Array.from(document.querySelectorAll("[data-compare-sort]"));
     let compareChanges = [];
     let comparePage = 1;
-    let compareSort = { field: "deal_id", direction: "desc" };
+    let compareSort = { field: "title", direction: "asc" };
     let compareLeftDate = "";
     let compareRightDate = "";
 
@@ -14229,8 +14229,9 @@ __BITRIX_TOP_NAV__
         if (typeof leftValue === "number" && typeof rightValue === "number") {
           result = leftValue - rightValue;
         } else {
-          result = String(leftValue).localeCompare(String(rightValue), "ru");
+          result = String(leftValue).trim().localeCompare(String(rightValue).trim(), "ru");
         }
+        if (!result) return leftChange.deal_id - rightChange.deal_id;
         return compareSort.direction === "asc" ? result : -result;
       });
       return rows;
@@ -14361,6 +14362,7 @@ def buildBitrixDealSnapshotComparePage() -> str:
 def buildBitrixLeadSnapshotComparePage() -> str:
     return (
         buildBitrixDealSnapshotComparePage()
+        .replace('let compareSort = { field: "title", direction: "asc" };', 'let compareSort = { field: "deal_id", direction: "desc" };')
         .replace("Сравнение срезов сделок", "Сравнение срезов лидов")
         .replace("/api/bitrix/deal-snapshots/compare", "/api/bitrix/lead-snapshots/compare")
         .replace("срезы сделок", "срезы лидов")

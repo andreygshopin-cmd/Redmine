@@ -15,6 +15,8 @@ from src.redmine.year_model_references import NOTE_COMMENTS, active_note, check_
 
 
 SOURCE_FIELDS = ("products", "deal_ids", "pipelines", "companies", "filters")
+NOTE_URL = re.compile(r'https?://[^\s<>"\[\],;\0]+', re.I)
+DEAL_PATH = re.compile(r"/crm/deal/(?:details/|show/)?(\d+)/?", re.I)
 STAGE_COMPARISONS = {">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le}
 STAGE_GROUPS = {"сделка в работе": "P", "сделка успешна": "S", "сделка провалена": "F",
                 "все, кроме проваленных": "PS"}
@@ -104,14 +106,14 @@ def parse_source_line(line, number, portal, problems, excluded=False, *, validat
         value = re.split(r"https?://", value, flags=re.I)[0].strip().rstrip("., ")
         if value:
             products.add(value)
-    for url in re.findall(r'https?://[^\s<>"\[\],;]+', line, re.I):
+    for url in NOTE_URL.findall(line):
         try:
             parts = urlsplit(url.rstrip(".,;!)»"))
         except ValueError:
             if re.search(r"/crm/deal/", url, re.I):
                 problems.append("Некорректная ссылка на сделку CRM")
             continue
-        match = re.fullmatch(r"/crm/deal/(?:details/|show/)?(\d+)/?", parts.path, re.I)
+        match = DEAL_PATH.fullmatch(parts.path)
         if match and len(match[1]) <= 20:
             if (portal and parts.hostname != urlsplit(portal).hostname) or parts.username or parts.password:
                 problems.append("Ссылка на сделку ведет на другой CRM-портал")
@@ -136,31 +138,29 @@ def source_lines(topic):
         yield number, line[negative.end():] if negative else line, bool(negative), None
 
 
-def comment_deal_sources(note):
-    """Disable active deal rules while retaining free text, TODOs and existing comments."""
-    numbers = set()
-    for number, line, _, reference in source_lines({"note": note}):
-        if reference is not None or re.match(r"^CRM\s*:", line, re.I):
-            numbers.add(number)
-        else:
-            parsed = parse_source_line(line, number, "", [])
-            if parsed["deal_ids"] or parsed["products"]:
-                numbers.add(number)
-    if not numbers:
+def comment_deal_links(note):
+    """Keep CRM filters and topic references active, disabling only explicit deal URLs."""
+    if "/crm/deal/" not in note.lower():
         return note
-
     text = note.replace("\r\n", "\n").replace("\r", "\n")
-    # Prefixing // before a block opener would activate the next lines of the block.
+    # Mask comments without moving URL offsets, including lines crossing a block comment.
     masked = NOTE_COMMENTS.sub(lambda m: re.sub(r"[^\n]", "\0", m[0]), text).split("\n")
     lines = text.split("\n")
-    for number in numbers:
-        i = number - 1
-        if "\0" not in masked[i]:
-            lines[i] = "//" + lines[i]
+    for i, line in enumerate(masked):
+        if re.match(r"^\s*-?\s*(?:CRM|Deal)\s*:", line.replace("\0", ""), re.I):
             continue
-        for part in reversed(list(re.finditer(r"[^\0]+", masked[i]))):
-            if part[0].strip():
-                lines[i] = lines[i][:part.start()] + "/* " + part[0] + " */" + lines[i][part.end():]
+        for match in reversed(list(NOTE_URL.finditer(line))):
+            url = match[0].rstrip(".,;!)»")
+            try:
+                if not DEAL_PATH.fullmatch(urlsplit(url).path):
+                    continue
+            except ValueError:
+                continue
+            start, end = match.start(), match.start() + len(url)
+            if line[:start].strip() in {"", "-"} and not line[end:].strip():
+                lines[i] = "//" + lines[i]
+            else:
+                lines[i] = lines[i][:start] + "/* " + url + " */" + lines[i][end:]
     return "\n".join(lines)
 
 

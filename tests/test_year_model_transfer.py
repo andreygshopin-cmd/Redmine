@@ -128,8 +128,9 @@ def test_direct_copy_matches_file_with_and_without_deal_links(environment, keep)
     client, _, _ = environment
     alpha, _, company = snapshot(client)["directions"]
     link = "https://crm.example.org/crm/deal/details/12/"
-    rules = [link, "- " + link, "CRM: Продукты = Тест", "-CRM: Продукты = Другой", "- Deal: Beta.Topic*"]
-    unchanged = ["Обычный текст", "TODO: " + link, "//" + link, "/* CRM: Продукты = Нет */",
+    rules = [link, "- " + link, "-" + link]
+    unchanged = ["CRM: Продукты = Тест", "-CRM: Продукты = Другой", "- Deal: Beta.Topic*",
+                 "Обычный текст", "TODO: " + link, "//" + link, "/* CRM: Продукты = Нет */",
                  "https://example.org/", "- https://example.org/docs"]
     note = "\n".join(rules + unchanged)
     change(client, alpha["events"][0], note=note)
@@ -145,7 +146,10 @@ def test_direct_copy_matches_file_with_and_without_deal_links(environment, keep)
     assert len(after["items"]) == len(before["items"])
     topic = next(row for row in after["items"] if row["name"] == "Topic 0")
     assert topic["note"] == expected and topic["amount"] == "12.34" and topic["expected_date"] == "2026-04-01"
-    assert crm.has_crm_reference(topic) is keep
+    sources = crm.topic_sources(topic, "")
+    assert sources["deal_ids"] == sources["excluded_deal_ids"] == ({12} if keep else set())
+    assert sources["products"] == {"Тест"} and sources["excluded_products"] == {"Другой"}
+    assert sources["references"] == [(6, "Beta.Topic*")]
     assert next(r for r in after["items"] if r["kind"] == "decision")["note"] == "Minus decision: Alpha.Бюджет"
     assert save(client, COPY, **options).status_code == 409
     assert snapshot(client, year=2026)["items"] == after["items"]
@@ -169,20 +173,22 @@ def test_copy_only_selected_data_to_empty_year(environment):
 
 
 def test_comments_survive_transfer_including_multiline_boundaries():
-    note = ("CRM: Продукты = Тест /* причины\nCRM: Продукты = Внутри\n*/ - Deal: Alpha.*\n"
-            "Продукты: Старый формат\nTODO: CRM: Продукты = Проверить\nобычный текст")
-    updated = crm.comment_deal_sources(note)
-    assert not crm.has_crm_reference({"note": updated})
-    assert not crm.topic_sources({"note": updated}, "")["references"]
-    assert "/* причины\nCRM: Продукты = Внутри\n*/" in updated
-    assert updated.endswith("TODO: CRM: Продукты = Проверить\nобычный текст")
-    assert crm.comment_deal_sources(updated) == updated
+    url = "https://crm.example.org/crm/deal/details/12/"
+    note = (f"{url} /* причины\n{url}\n*/ - Deal: Alpha.*\nПродукты: Старый формат\n"
+            f"Ссылка: {url}, ещё {url}\nTODO: {url}\nобычный текст")
+    updated = crm.comment_deal_links(note)
+    parsed = crm.topic_sources({"note": updated}, "")
+    assert not parsed["deal_ids"] and parsed["references"] == [(3, "Alpha.*")]
+    assert parsed["products"] == {"Старый формат"}
+    assert f"/* причины\n{url}\n*/" in updated
+    assert updated.endswith(f"Ссылка: /* {url} */, ещё /* {url} */\nTODO: {url}\nобычный текст")
+    assert crm.comment_deal_links(updated) == updated
 
 
 def test_copy_does_not_truncate_long_note_or_partially_create_year(environment):
     client, _, _ = environment
     event = snapshot(client)["directions"][0]["events"][0]
-    change(client, event, note="CRM: Продукты = А\n".ljust(12000, "а"))
+    change(client, event, note="https://crm.example.org/crm/deal/details/12/\n".ljust(12000, "а"))
     for path in (COPY, SAVE):
         response = save(client, path)
         assert response.status_code == 422 and event["name"] in response.json()["detail"]

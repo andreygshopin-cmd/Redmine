@@ -5967,7 +5967,7 @@ def getBitrixDealSnapshotItems(
                        opportunity, currency_id, company_id, company_name, category_id, category_name, created_time, updated_time
                 FROM bitrix_deal_snapshot_items
                 WHERE {whereSql}
-                ORDER BY deal_id DESC
+                ORDER BY NULLIF(REPLACE(LOWER(TRIM(title)), 'ё', 'е'), '') ASC NULLS LAST, deal_id ASC
                 LIMIT :limit_value OFFSET :offset_value
                 """
             ),
@@ -6818,7 +6818,8 @@ def compareBitrixDealSnapshots(leftDate: str | None = None, rightDate: str | Non
                    OR l.company_name IS DISTINCT FROM r.company_name
                    OR l.category_id IS DISTINCT FROM r.category_id
                    OR l.category_name IS DISTINCT FROM r.category_name
-                ORDER BY COALESCE(l.deal_id, r.deal_id) DESC
+                ORDER BY NULLIF(REPLACE(LOWER(TRIM(COALESCE(NULLIF(r.title, ''), l.title))), 'ё', 'е'), '') ASC NULLS LAST,
+                         COALESCE(l.deal_id, r.deal_id) ASC
                 """
             ),
             {"left_run_id": int(leftRun["id"]), "right_run_id": int(rightRun["id"])},

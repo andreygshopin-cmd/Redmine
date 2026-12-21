@@ -450,7 +450,7 @@ def plan_for_transfer(items, options):
             fields += ("amount", "confidence", "expected_date", "date_precision", "adjust_revenue")
         data = {field: item[field] for field in fields if field in item}
         if options.skip_deals and kind == "topic" and data.get("note"):
-            data["note"] = year_model_crm.comment_deal_sources(data["note"])
+            data["note"] = year_model_crm.comment_deal_links(data["note"])
             if len(data["note"]) > NOTE_LIMITS[kind]:
                 raise ValueError(f'После комментирования сделок примечание дела «{item["name"]}» слишком длинное. '
                                  'Сократите его или снимите флажок «Не переносить сделки».')
