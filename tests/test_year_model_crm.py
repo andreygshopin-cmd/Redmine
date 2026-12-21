@@ -447,6 +447,7 @@ def test_direction_excel_includes_all_events_and_groups_deals_without_other_dire
     for row in sheet.iter_rows(min_row=3):
         assert all(cell.number_format == "#,##0.00" for cell in (row[2], row[4]) if cell.value is not None)
     assert all(row[5].number_format == "General" for row in details)
+    assert all(cell.alignment.vertical == "top" for cell in sheet["F"][1:])
     assert all(row[0].alignment.indent == row[1].alignment.indent == 1 for row in details)
     assert all(row[5].border.bottom.style == "thin" for row in details)
     assert [row[6].value for row in details] == ["Компания А", "=Компания Б"]

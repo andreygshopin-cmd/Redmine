@@ -2,7 +2,6 @@ from io import BytesIO
 
 import pytest
 from openpyxl import load_workbook
-from openpyxl.cell.rich_text import CellRichText, TextBlock
 
 from src.redmine.year_model_references import active_note
 from tests.test_year_model import environment, snapshot
@@ -60,7 +59,8 @@ def test_direction_export_widths_and_todo_text(environment):
         "Тип", "Название", "План, млн ₽", "TODO", "CRM, млн ₽", "ID сделки", "Заказчик",
         "Уверенность", "Ожидаемая дата", "Примечание", "Уточнение"]
     assert "A1:K1" in sheet.merged_cells
-    for col in "ACEFHI":
+    assert sheet.column_dimensions["A"].width == len("Решение") + 2
+    for col in "CEFHI":
         assert sheet.column_dimensions[col].width == len(sheet[f"{col}2"].value) + 2
     for col, width in {"B": 41.6, "G": 18, "J": 52, "K": 22}.items():
         assert sheet.column_dimensions[col].width == width
@@ -78,7 +78,7 @@ def assert_grid(book):
             assert sheet["A1"].border.left.style == sheet.cell(1, sheet.max_column).border.right.style == "thin"
 
 
-def test_event_order_attention_and_todo_rich_text_in_both_exports(environment):
+def test_event_order_attention_and_plain_notes_in_both_exports(environment):
     client, _, _ = environment
     direction = create(client, "direction", name="Проверка")
     note = "=текст\nTODO: уточнить сумму\n// TODO: не выделять\n/*\nTODO: отключено\n*/\n  TODO:   позвонить\nTODO:\nКонец"
@@ -109,9 +109,5 @@ def test_event_order_attention_and_todo_rich_text_in_both_exports(environment):
             assert row[amount].value == (-2.5 if row[name].value == "Решение" else 1.23456789)
             assert row[amount].number_format == "#,##0.00"
             assert (row[amount].font.color.rgb == "FFFF0000") == flagged
-            assert row[comment].data_type == "s" and str(row[comment].value) == note
-            assert isinstance(row[comment].value, CellRichText) == flagged
-            if flagged:
-                blocks = [part for part in row[comment].value if isinstance(part, TextBlock)]
-                assert [(part.text, part.font.color.rgb) for part in blocks] == [
-                    ("уточнить сумму", "FFFF0000"), ("позвонить", "FFFF0000")]
+            assert row[comment].data_type == "s" and row[comment].value == note
+            assert row[comment].font.color.rgb != "FFFF0000"

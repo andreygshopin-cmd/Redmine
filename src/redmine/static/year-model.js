@@ -465,7 +465,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
   }
   const checkbox = (name,label,checked=false) => `<label class="checkbox-field full"><input type="checkbox" name="${name}" ${checked ? 'checked' : ''}>${label}</label>`;
   const todoTemplate = `<div><button type="button" class="crm-note-template" data-add-todo>TODO: уточнить сумму</button>
-    <small>Заметка на отдельной строке выделяется синим курсивом и не участвует в сверке. При отметке «Обратить внимание» в Excel красным выделяются сумма плана и текст после метки «TODO:».</small></div>`;
+    <small>Заметка на отдельной строке выделяется синим курсивом и не участвует в сверке. При отметке «Обратить внимание» в Excel красным выделяется сумма плана, а в выгрузке направления также текст в отдельном столбце TODO.</small></div>`;
   const crmNoteTemplates = [
     ["CRM:", "Добавить только выбранные условия без ограничения по воронке."],
     ["CRM: Продукты = АСУРЭО-ТП", "Точное совпадение с одним из продуктов счета, без учета регистра. «АСУРЭО-ТП крупные» не подходит. Счет учитывается один раз."],
