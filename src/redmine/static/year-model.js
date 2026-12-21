@@ -1243,14 +1243,17 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     $("planParents").hidden = !kinds.length || !hints.length;
     $("planParents").textContent = hints.join(" ");
     $("shiftPlanDates").hidden = !events || year === model.year;
+    $("skipDealsOption").hidden = !kinds.includes("topic");
     const validYear = $("targetYear").validity.valid;
     $("downloadPlan").disabled = busy || !kinds.length || !validYear;
+    $("copyPlan").disabled = $("downloadPlan").disabled || year === model.year;
+    $("copyPlan").textContent = validYear ? `Сохранить в ${year}` : "Сохранить в другой год";
     $("savePlanError").textContent = kinds.length ? "" : "Выберите хотя бы один раздел.";
     const shift = events && $("shiftDates").checked && year !== model.year;
     const dates = shift ? `Например, 15.03.${model.year} станет 15.03.${year}. ` : "";
     $("savePlanHelp").textContent = validYear ? dates + (year === model.year
-      ? "Файл сохранит текущий план. Повторно загрузить его в заполненный год нельзя."
-      : `Откройте ${year} год и выберите «Загрузить начальный план». Загрузка доступна только для пустого года.`) : "";
+      ? "Для прямого сохранения выберите другой год. Сейчас можно только скачать файл."
+      : `Сохранить напрямую можно только в пустой ${year} год. Скачивание JSON не меняет данные в базе.`) : "";
   }
   $("savePlan").addEventListener("click", () => {
     if (!model || busy || $("apply").disabled) return;
@@ -1281,26 +1284,35 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
   }
   $("savePlanForm").addEventListener("submit", async event => {
     event.preventDefault();
-    if (busy || $("downloadPlan").disabled) return;
+    const direct = event.submitter === $("copyPlan");
+    const action = direct ? $("copyPlan") : $("downloadPlan");
+    if (busy || action.disabled) return;
     const payload = {year:model.year, as_of:model.as_of, target_year:$("targetYear").valueAsNumber,
-      kinds:planParts.filter(part => part.checked).map(part => part.value), shift_dates:$("shiftDates").checked};
+      kinds:planParts.filter(part => part.checked).map(part => part.value), shift_dates:$("shiftDates").checked,
+      skip_deals:$("skipDeals").checked};
     busy = true;
     const controls = [...event.currentTarget.elements].filter(el => !el.disabled);
     controls.forEach(el => el.disabled = true);
     $("savePlanError").textContent = "";
-    $("downloadPlan").textContent = "Сохраняем…";
+    const label = action.textContent;
+    action.textContent = "Сохраняем…";
     try {
-      const response = await api("/api/year-model/save-plan", {
+      const response = await api(direct ? "/api/year-model/copy-plan" : "/api/year-model/save-plan", {
         method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload),
       });
-      downloadFile(await response.blob(), `План-${payload.target_year}-из-${payload.year}.json`);
+      if (direct) {
+        const {year} = await response.json();
+        location.assign(`/year-model?year=${year}`);
+      } else {
+        downloadFile(await response.blob(), `План-${payload.target_year}-из-${payload.year}.json`);
+      }
       $("savePlanDialog").close();
     } catch (error) {
       $("savePlanError").textContent = error.message;
     } finally {
       busy = false;
       controls.forEach(el => el.disabled = false);
-      $("downloadPlan").textContent = "Скачать JSON";
+      action.textContent = label;
     }
   });
   $("importFile").addEventListener("change",async event=>{

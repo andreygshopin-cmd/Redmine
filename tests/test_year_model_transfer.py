@@ -4,18 +4,19 @@ from itertools import combinations
 import pytest
 from sqlalchemy import update
 
-from src.redmine import year_model_store as store
+from src.redmine import year_model_crm as crm, year_model_store as store
 from tests.test_year_model import environment, snapshot
 
 
 SAVE = "/api/year-model/save-plan"
+COPY = "/api/year-model/copy-plan"
 IMPORT = "/api/year-model/import"
 KINDS = ["direction", "team", "topic", "decision"]
 
 
-def save(client, **options):
+def save(client, path=SAVE, **options):
     payload = {"year": 2027, "target_year": 2026, "as_of": snapshot(client)["today"], "kinds": KINDS}
-    return client.post(SAVE, json={**payload, **options})
+    return client.post(path, json={**payload, **options})
 
 
 def change(client, row, **fields):
@@ -37,7 +38,7 @@ def test_plan_download_round_trip_keeps_company_teams_dates_and_notes(environmen
     change(client, alpha["events"][1], expected_date="2028-02-29", date_precision="day", confidence="none")
     change(client, company["events"][0], adjust_revenue=True, expected_date="2026-03-01")
     before = snapshot(client)
-    response = save(client)
+    response = save(client, skip_deals=False)
     assert response.status_code == 200, response.text
     assert 'filename="plan-2026-from-2027.json"' in response.headers["content-disposition"]
     assert "no-store" in response.headers["cache-control"]
@@ -118,3 +119,71 @@ def test_invalid_transfer_and_permissions(environment):
     user["roles"] = []
     assert client.post(SAVE, json={"year": 2027, "as_of": "2026-01-01", "target_year": 2026,
                                   "kinds": KINDS}).status_code == 403
+    assert client.post(COPY, json={"year": 2027, "as_of": "2026-01-01", "target_year": 2026,
+                                  "kinds": KINDS}).status_code == 403
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_direct_copy_matches_file_with_and_without_deal_links(environment, keep):
+    client, _, _ = environment
+    alpha, _, company = snapshot(client)["directions"]
+    link = "https://crm.example.org/crm/deal/details/12/"
+    rules = [link, "- " + link, "CRM: Продукты = Тест", "-CRM: Продукты = Другой", "- Deal: Beta.Topic*"]
+    unchanged = ["Обычный текст", "TODO: " + link, "//" + link, "/* CRM: Продукты = Нет */",
+                 "https://example.org/", "- https://example.org/docs"]
+    note = "\n".join(rules + unchanged)
+    change(client, alpha["events"][0], note=note)
+    change(client, company["events"][0], note="Minus decision: Alpha.Бюджет")
+    before = snapshot(client)
+    options = {"skip_deals": False} if keep else {}
+    file = save(client, **options).json()
+    expected = note if keep else "\n".join(["//" + line for line in rules] + unchanged)
+    assert next(i for i in file["items"] if i["data"]["name"] == "Topic 0")["data"]["note"] == expected
+    result = save(client, COPY, **options)
+    assert result.status_code == 200 and result.json()["year"] == 2026
+    after = snapshot(client, year=2026)
+    assert len(after["items"]) == len(before["items"])
+    topic = next(row for row in after["items"] if row["name"] == "Topic 0")
+    assert topic["note"] == expected and topic["amount"] == "12.34" and topic["expected_date"] == "2026-04-01"
+    assert crm.has_crm_reference(topic) is keep
+    assert next(r for r in after["items"] if r["kind"] == "decision")["note"] == "Minus decision: Alpha.Бюджет"
+    assert save(client, COPY, **options).status_code == 409
+    assert snapshot(client, year=2026)["items"] == after["items"]
+    assert snapshot(client)["items"] == before["items"]
+
+
+def test_copy_only_selected_data_to_empty_year(environment):
+    client, _, _ = environment
+    assert save(client, COPY, target_year=2027).status_code == 422
+    assert save(client, COPY, kinds=[]).status_code == 422
+    assert save(client, COPY, kinds=["topic"], shift_dates=False).status_code == 200
+    result = snapshot(client, year=2026)
+    assert all(d["target"] == "0" for d in result["directions"])
+    assert not any(i["kind"] == "decision" or i["kind"] == "team" and not i.get("team_role") for i in result["items"])
+    assert [r["expected_date"] for r in result["items"] if r["kind"] == "topic"] == ["2027-04-01"] * 4
+    assert client.post("/api/year-model/items", json={"year": 2025, "kind": "direction",
+                                                     "data": {"name": "Не трогать"}}).status_code == 200
+    saved = snapshot(client, year=2025)["items"]
+    assert save(client, COPY, target_year=2025).status_code == 409
+    assert snapshot(client, year=2025)["items"] == saved
+
+
+def test_comments_survive_transfer_including_multiline_boundaries():
+    note = ("CRM: Продукты = Тест /* причины\nCRM: Продукты = Внутри\n*/ - Deal: Alpha.*\n"
+            "Продукты: Старый формат\nTODO: CRM: Продукты = Проверить\nобычный текст")
+    updated = crm.comment_deal_sources(note)
+    assert not crm.has_crm_reference({"note": updated})
+    assert not crm.topic_sources({"note": updated}, "")["references"]
+    assert "/* причины\nCRM: Продукты = Внутри\n*/" in updated
+    assert updated.endswith("TODO: CRM: Продукты = Проверить\nобычный текст")
+    assert crm.comment_deal_sources(updated) == updated
+
+
+def test_copy_does_not_truncate_long_note_or_partially_create_year(environment):
+    client, _, _ = environment
+    event = snapshot(client)["directions"][0]["events"][0]
+    change(client, event, note="CRM: Продукты = А\n".ljust(12000, "а"))
+    for path in (COPY, SAVE):
+        response = save(client, path)
+        assert response.status_code == 422 and event["name"] in response.json()["detail"]
+    assert not snapshot(client, year=2026)["items"]

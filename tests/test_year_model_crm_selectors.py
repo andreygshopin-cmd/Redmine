@@ -13,6 +13,7 @@ def report(topics):
 @pytest.mark.parametrize("url,note,expected", [
     ("", "", False), (" ", "Обычный комментарий", False),
     ("", "https://example.org/document", False),
+    ("", "- https://example.org/document", False),
     ("", "https://example.org：oops", False),
     (PORTAL + "/crm/deal/details/10/", "", True),
     ("https://example.org/source", "", True),
@@ -645,6 +646,7 @@ def test_excluded_invoice_free_deal_is_not_counted_even_if_another_topic_uses_it
     "-CRM: Воронка = Pipeline A",
     "-CRM: Продукты =",
     "-https://foreign.example.org/crm/deal/details/10/",
+    "- https://crm.example.org/crm/deal/details/invalid/",
 ])
 def test_invalid_exclusion_is_not_silently_ignored(note, crm):
     row = report([topic(note=note)])["rows"][0]
@@ -798,7 +800,7 @@ def test_coverage_excluded_deal_without_invoices_can_be_assigned_to_another_topi
     topics = [topic(id="excluded", note=note, url=""), topic(id="included", url=PORTAL + "/crm/deal/details/30/")]
     result = check.reconcile(topics, 2027, PORTAL, AS_OF, check_coverage=True)
     assert [row["crm_amount"] for row in result["rows"]] == [0, 5]
-    assert [d["id"] for d in result["coverage"]["deals"]] == [20, 10]
+    assert [d["id"] for d in result["coverage"]["deals"]] == [10, 20]
     assert not result["duplicate_pairs"]
     assert crm["reads"] == [AS_OF]
 

@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from src.redmine import year_model_store as store
 from src.redmine.bitrix_client import normalizeBitrixDealStageGroup
-from src.redmine.year_model_references import active_note, check_decisions, deal_mask_parts, reference_key
+from src.redmine.year_model_references import NOTE_COMMENTS, active_note, check_decisions, deal_mask_parts, reference_key
 
 
 SOURCE_FIELDS = ("products", "deal_ids", "pipelines", "companies", "filters")
@@ -132,8 +132,36 @@ def source_lines(topic):
             reference = re.fullmatch(r"-\s*Deal\s*:\s*(.*)", line, re.I)
             yield number, line, True, reference[1] if reference else ""
             continue
-        negative = re.match(r"^-\s*(?=CRM\s*:|https?://)", line, re.I)
+        negative = re.match(r"^-\s*(?=CRM\s*:|https?://\S+/crm/deal\b)", line, re.I)
         yield number, line[negative.end():] if negative else line, bool(negative), None
+
+
+def comment_deal_sources(note):
+    """Disable active deal rules while retaining free text, TODOs and existing comments."""
+    numbers = set()
+    for number, line, _, reference in source_lines({"note": note}):
+        if reference is not None or re.match(r"^CRM\s*:", line, re.I):
+            numbers.add(number)
+        else:
+            parsed = parse_source_line(line, number, "", [])
+            if parsed["deal_ids"] or parsed["products"]:
+                numbers.add(number)
+    if not numbers:
+        return note
+
+    text = note.replace("\r\n", "\n").replace("\r", "\n")
+    # Prefixing // before a block opener would activate the next lines of the block.
+    masked = NOTE_COMMENTS.sub(lambda m: re.sub(r"[^\n]", "\0", m[0]), text).split("\n")
+    lines = text.split("\n")
+    for number in numbers:
+        i = number - 1
+        if "\0" not in masked[i]:
+            lines[i] = "//" + lines[i]
+            continue
+        for part in reversed(list(re.finditer(r"[^\0]+", masked[i]))):
+            if part[0].strip():
+                lines[i] = lines[i][:part.start()] + "/* " + part[0] + " */" + lines[i][part.end():]
+    return "\n".join(lines)
 
 
 def topic_sources(topic, portal, *, rules=None):
@@ -440,14 +468,24 @@ def deal_owners(topic_deals):
     return owners
 
 
-def duplicate_topic_pairs(topics, topic_deals, portal):
+def deal_order(title, deal_id):
+    name = (title or "").strip().casefold().replace("ё", "е")
+    return not name, name, deal_id
+
+
+def sorted_deal_ids(ids, titles):
+    return sorted(ids, key=lambda i: deal_order(titles.get(i), i))
+
+
+def duplicate_topic_pairs(topics, topic_deals, portal, titles):
     by_id = {topic["id"]: topic for topic in topics}
     pairs = {}
     for deal_id, topic_ids in deal_owners(topic_deals).items():
         for pair in combinations(sorted(topic_ids), 2):
             pairs.setdefault(pair, set()).add(deal_id)
     return [{"topics": [{key: by_id[topic_id][key] for key in ("id", "name", "direction_id")} for topic_id in pair],
-             "deals": [{"id": deal_id, "url": f"{portal.rstrip('/')}/crm/deal/details/{deal_id}/"} for deal_id in sorted(deal_ids)]}
+             "deals": [{"id": deal_id, "url": f"{portal.rstrip('/')}/crm/deal/details/{deal_id}/"}
+                       for deal_id in sorted_deal_ids(deal_ids, titles)]}
             for pair, deal_ids in sorted(pairs.items())]
 
 
@@ -471,7 +509,7 @@ def deal_breakdown(ids, invoices, titles, portal, amounts, fallback, fallback_er
         return totals.get(deal_id, Decimal(0)) + fallback.get(deal_id, Decimal(0))
 
     details = []
-    for deal_id in sorted(ids):
+    for deal_id in sorted_deal_ids(ids, titles):
         rubles = amount(deal_id)
         details.append({"id": deal_id, "title": titles.get(deal_id) or f"Сделка №{deal_id}",
                         "url": f"{portal.rstrip('/')}/crm/deal/details/{deal_id}/",
@@ -618,7 +656,7 @@ def compare_plan_deals(current, baseline, warning, topic_deals, sources, referen
         result["warnings"].append("На дату сравнения нет среза счетов. Показаны сделки из действующего отбора плана.")
     deal_ids = owners.keys() | previous.keys()
     invoices = plan_invoice_changes(current, baseline, deal_ids, year, portal)
-    for key in sorted(deal_ids, reverse=True):
+    for key in deal_ids:
         before, after = deal_values(baseline.deals.get(key)), deal_values(current.deals.get(key))
         if before == after and (key not in invoices or not before):
             continue
@@ -626,6 +664,7 @@ def compare_plan_deals(current, baseline, warning, topic_deals, sources, referen
                                "before": before, "after": after,
                                "invoices": invoices.get(key, []),
                                "topic_ids": sorted(owners.get(key, set()) | previous.get(key, set()))})
+    result["rows"].sort(key=lambda row: deal_order((row["after"] or row["before"]).get("title"), row["id"]))
     return result
 
 
@@ -660,9 +699,9 @@ def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_
         if baseline and any(sources[key]["problems"] for key in topic_deals):
             comparison["warnings"].append("Отбор сделок плана неполный. Проверьте ошибки в контроле изменений CRM.")
         report["deal_changes"] = comparison
-    report["duplicate_pairs"] = duplicate_topic_pairs(linked, {key: ids for key, ids in topic_deals.items()
-                                                               if key in visible}, portal)
     titles = {deal_id: item.get("title") for deal_id, item in deals.items()}
+    report["duplicate_pairs"] = duplicate_topic_pairs(linked, {key: ids for key, ids in topic_deals.items()
+                                                               if key in visible}, portal, titles)
 
     fallback_amounts, fallback_errors, fallback_details = {}, {}, {}
     for deal_id in (requested_deals & deals.keys()) - with_invoices:
@@ -711,7 +750,7 @@ def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_
                                "crm_amount": None if problems else float(actual),
                                "copy_amount": None if problems else topic_amount(actual),
                                "fallback_deal_amount": float(deal_total),
-                               "fallback_deals": [fallback_details[deal_id] for deal_id in sorted(ids) if deal_id in fallback_details],
+                               "fallback_deals": [fallback_details[i] for i in sorted_deal_ids(ids & fallback_details.keys(), titles)],
                                "deviation_percent": None if problems or percent is None else float(percent),
                                "zero_base": not problems and expected == 0 and actual != 0,
                                "problems": problems, "deal_count": len(ids),
@@ -746,7 +785,6 @@ def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_
                 deal["partial"] = deal["id"] in covered
                 deal["topic_amount"] = topic_amount(Decimal(deal["amount_rub"]).scaleb(-6))
                 coverage["deals"].append(deal)
-        coverage["deals"].sort(key=lambda deal: -abs(Decimal(deal["amount_rub"])))
         coverage["total_rub"] = str(sum((Decimal(deal["amount_rub"]) for deal in coverage["deals"]), Decimal(0)))
     return report
 

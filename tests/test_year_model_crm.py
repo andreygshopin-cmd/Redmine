@@ -66,6 +66,18 @@ def crm(monkeypatch):
     return state
 
 
+def test_deal_lists_use_title_then_id_instead_of_amount_or_input_order(crm):
+    for deal, name in zip(crm["deals"], ["Ярмарка", "Ёлка", "Апрель"]):
+        deal["title"] = name
+    crm["deals"].append({**crm["deals"][2], "id": 40, "title": "апрель"})
+    note = "\n".join(f"{PORTAL}/crm/deal/details/{key}/" for key in [40, 10, 30, 20])
+    topics = [topic(id="a", url="", note=note), topic(id="b", url="", note=note)]
+    result = check.reconcile(topics, 2027, PORTAL, AS_OF, include_deal_details=True)
+    assert [row["id"] for row in result["rows"][0]["deals"]] == [30, 40, 20, 10]
+    assert [row["id"] for row in result["duplicate_pairs"][0]["deals"]] == [30, 40, 20, 10]
+    assert [row["id"] for row in result["rows"][0]["fallback_deals"]] == [30, 40]
+
+
 def test_note_validation_checks_each_active_rule_in_one_snapshot_read(crm):
     crm["deals"][0]["company_name"] = "Магнит"
     note = "\r\n".join([

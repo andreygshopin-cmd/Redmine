@@ -6,8 +6,8 @@
   <title>Модель года · СМС</title>
   <link rel="icon" href="https://sms-it.ru/favicon.ico" sizes="any">
   <style></style>
-  <link rel="stylesheet" href="/static/year-model.css?v=40">
-  <script type="module" src="/static/year-model.js?v=53"></script>
+  <link rel="stylesheet" href="/static/year-model.css?v=41">
+  <script type="module" src="/static/year-model.js?v=54"></script>
 </head>
 <body>
   <header class="topbar">
@@ -33,7 +33,7 @@
     </section>
     <details class="legend"><summary>Как читать модель и расчеты</summary>
       <div class="legend-grid">
-        <p><b>Сохранить план.</b> В исходном году выберите разделы и год назначения. Скачанный файл JSON можно загрузить в пустой год кнопкой «Загрузить начальный план». В файл попадают все записи выбранных разделов на дату состояния, независимо от фильтров. Сохранение файла не меняет данные в базе.</p>
+        <p><b>Сохранить план.</b> Выберите разделы и год назначения. Сохраните копию сразу в пустой год или скачайте JSON для «Загрузить начальный план». В обоих случаях берутся все записи выбранных разделов на дату состояния независимо от фильтров. Исходный год не изменяется.</p>
         <p><b>TODO.</b> В примечании дела или решения начните отдельную строку с <span class="crm-comment">TODO: уточнить сумму</span>. Эта строка не участвует в сверке. При отметке «Обратить внимание» в Excel красным выделяется сумма плана, а в выгрузке направления также текст в столбце <b>TODO</b>. В столбце «Примечание» подсветки нет.</p>
         <p><b>Изменения сделок плана.</b> «Было» — последний срез сделок на дату сравнения или раньше, «Стало» — на дату состояния. По умолчанию сравниваем два последних среза на дату состояния. Для возврата к этому режиму очистите дату сравнения и нажмите «Показать». Правила дел выбранного плана применяются к обоим срезам: видны и сделки, которые перестали подходить. Сравниваются и отображаются только отмеченные столбцы. Сумма берётся из сделки, а не из счетов. Нажмите на название дела, чтобы открыть его.</p>
         <p><b>Изменения счетов.</b> Срезы счетов выбираются отдельно на те же даты. Сравниваем все счета сделки, у которых дата выставления хотя бы в одном срезе попадает в год плана, независимо от отбора счетов внутри дела. По ссылке в столбце «Счета» новые счета выделены бирюзовым, пропавшие зачёркнуты, в изменённых ячейках рядом с новым значением зачёркнуто старое. По ID открывается счёт в Bitrix.</p>
@@ -144,12 +144,17 @@
         </fieldset>
         <p class="full field-note" id="planParents" hidden></p>
         <label class="full checkbox-field" id="shiftPlanDates"><input id="shiftDates" type="checkbox" checked>Сдвинуть ожидаемые даты на разницу лет</label>
+        <div class="full" id="skipDealsOption">
+          <label class="checkbox-field"><input id="skipDeals" type="checkbox" checked>Не переносить сделки</label>
+          <small>В копии ссылки на сделки, фильтры CRM и исключения, включая «- Deal:», станут комментариями. Суммы дел сохранятся.</small>
+        </div>
         <p class="full field-note" id="savePlanHelp"></p>
         <p class="full error" id="savePlanError" role="alert"></p>
       </div>
       <div class="dialog-actions">
         <span class="spacer"></span><button type="button" class="button" id="cancelSavePlan">Отмена</button>
-        <button type="submit" class="button primary" id="downloadPlan">Скачать JSON</button>
+        <button type="submit" class="button" id="downloadPlan">Скачать JSON</button>
+        <button type="submit" class="button primary" id="copyPlan">Сохранить в другой год</button>
       </div>
     </form>
   </dialog>

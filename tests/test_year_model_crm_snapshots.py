@@ -304,8 +304,8 @@ def test_plan_changes_only_include_linked_deals_on_either_side_once(saved_model)
             (10, 47, 'Та же', 2, 'A', 'Первый', 100.2, 'RUB')""")
         conn.exec_driver_sql("UPDATE bitrix_deal_snapshot_runs SET total_deals = CASE WHEN id=20 THEN 4 ELSE 5 END")
     result = compare(client, comparison_date="2026-10-08")
-    assert [row["id"] for row in result["rows"]] == [46, 45, 43, 42]
-    added, removed, departed, shared = result["rows"]
+    assert [row["id"] for row in result["rows"]] == [46, 42, 43, 45]
+    added, shared, departed, removed = result["rows"]
     assert added["before"] is None and added["topic_ids"] == [right]
     assert removed["after"] is None and removed["topic_ids"] == [left]
     assert departed["after"]["company"] == "Другой" and departed["topic_ids"] == [left]

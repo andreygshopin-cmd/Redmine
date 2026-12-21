@@ -413,6 +413,7 @@ class SavePlanPayload(BaseModel):
     target_year: int = Field(ge=2000, le=2100)
     kinds: set[str] = Field(min_length=1)
     shift_dates: bool = True
+    skip_deals: bool = True
 
 
 def plan_for_transfer(items, options):
@@ -448,6 +449,11 @@ def plan_for_transfer(items, options):
         else:
             fields += ("amount", "confidence", "expected_date", "date_precision", "adjust_revenue")
         data = {field: item[field] for field in fields if field in item}
+        if options.skip_deals and kind == "topic" and data.get("note"):
+            data["note"] = year_model_crm.comment_deal_sources(data["note"])
+            if len(data["note"]) > NOTE_LIMITS[kind]:
+                raise ValueError(f'После комментирования сделок примечание дела «{item["name"]}» слишком длинное. '
+                                 'Сократите его или снимите флажок «Не переносить сделки».')
         if delta and kind in {"topic", "decision"}:
             original = date.fromisoformat(item["expected_date"])
             year = original.year + delta
@@ -750,28 +756,47 @@ def register_year_model(app, require_user, has_roles, render_html):
     def create(payload: WritePayload, user=Depends(access)):
         return write(payload, user)
 
-    @app.post("/api/year-model/save-plan", dependencies=[Depends(access)])
-    def save_plan(payload: SavePlanPayload):
+    def prepare_transfer(payload):
         items, _ = store.read_snapshot(payload.year, model_date(payload.as_of))
         try:
             plan = plan_for_transfer(items, payload)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        if len(plan["items"]) > 1000:
+            raise HTTPException(422, "В плане больше 1 000 записей. Выберите меньше разделов.")
+        return plan
+
+    @app.post("/api/year-model/save-plan", dependencies=[Depends(access)])
+    def save_plan(payload: SavePlanPayload):
+        plan = prepare_transfer(payload)
         content = json.dumps(plan, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if len(plan["items"]) > 1000 or len(content) > 2_000_000:
-            raise HTTPException(422, "План превышает лимит загрузки: 1 000 записей или 2 МБ. Выберите меньше разделов.")
+        if len(content) > 2_000_000:
+            raise HTTPException(422, "Размер файла превышает 2 МБ. Сохраните план напрямую или выберите меньше разделов.")
         return Response(content, media_type="application/json", headers={
             "Content-Disposition": f'attachment; filename="plan-{payload.target_year}-from-{payload.year}.json"',
             "Cache-Control": "private, no-store"})
 
-    @app.post("/api/year-model/import")
-    def initial_import(payload: ImportPayload, user=Depends(access)):
+    def write_initial_plan(payload, user):
         try:
             return import_plan(payload, str(user["login"]))
         except FileExistsError as exc:
             raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+
+    @app.post("/api/year-model/import")
+    def initial_import(payload: ImportPayload, user=Depends(access)):
+        return write_initial_plan(payload, user)
+
+    @app.post("/api/year-model/copy-plan")
+    def copy_plan(payload: SavePlanPayload, user=Depends(access)):
+        if payload.year == payload.target_year:
+            raise HTTPException(422, "Выберите год, отличный от исходного.")
+        plan = ImportPayload.model_validate(prepare_transfer(payload))
+        result = write_initial_plan(plan, user)
+        if result["already_imported"]:
+            raise HTTPException(409, f"План на {plan.year} год уже загружен. Существующие данные не изменены.")
+        return {"year": plan.year, "created": result["created"]}
 
     @app.put("/api/year-model/items/{entity_id}")
     def update(entity_id: str, payload: WritePayload, user=Depends(access)):
