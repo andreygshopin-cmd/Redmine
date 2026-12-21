@@ -794,7 +794,7 @@ def direction_deals(items, year, as_of, portal, *, direction_id=None):
 def draft_topics(note, url, items, topic_id, name, direction_id):
     key = topic_id or "preview"
     saved = next((item for item in items if item["kind"] == "topic" and item["id"] == key), {})
-    draft = {"kind": "topic", "id": key, "amount": "0", "note": note, "url": url,
+    draft = {"kind": "topic", "id": key, "amount": saved.get("amount", "0"), "note": note, "url": url,
              "name": name.strip() if name is not None else saved.get("name", ""),
              "direction_id": direction_id if direction_id is not None else saved.get("direction_id", "")}
     topics = plan_topics([item for item in items if item["id"] != key] + [draft])
@@ -809,6 +809,7 @@ def draft_reference_checks(key, topics, source):
     sources[key] = source
     labels, edges, errors = reference_graph(topics, sources)
     problems = {error["line"]: error["message"] for error in errors if error["id"] == key}
+    amounts = {topic["id"]: Decimal(str(topic["amount"])) for topic in topics}
     matches = {number: [] for number, _ in source["references"]}
     parents = {}
     for parent, children in edges.items():
@@ -822,11 +823,18 @@ def draft_reference_checks(key, topics, source):
                 pending.append(parent)
     for target, lines in edges[key].items():
         for number in lines:
-            matches[number].append(labels[target])
+            matches[number].append(target)
             if target in reached:
                 problems.setdefault(number, f"Петля: дело «{labels[target]}» ссылается на текущее дело.")
-    return [{"line": n, "error": problems.get(n, ""), "mask": "*" in text,
-             "matched_topics": sorted(matches[n], key=str.casefold)} for n, text in source["references"]]
+    rows = []
+    for number, text in source["references"]:
+        targets = sorted(matches[number], key=lambda target: labels[target].casefold())
+        total = sum((amounts[target] for target in targets), Decimal(0))
+        rows.append({"line": number, "error": problems.get(number, ""), "mask": "*" in text,
+                     "matched_topics": [labels[target] for target in targets],
+                     "matched_amounts": [format(amounts[target], "f") for target in targets],
+                     "total_amount": format(total, "f")})
+    return rows
 
 
 def rule_format_error(line, parsed, problems):

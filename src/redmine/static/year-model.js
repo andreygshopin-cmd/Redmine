@@ -537,12 +537,16 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     });
     return response.json();
   }
+  const topicCost = new Intl.NumberFormat("ru-RU", {minimumFractionDigits:2, maximumFractionDigits:8});
   function matchList(row, showLine=false) {
     const names = row.matched_topics;
     const prefix = showLine ? `Строка ${row.line}. ` : "";
-    const heading = names.length ? `Подходящих дел: ${names.length}` : "Подходящих дел нет";
-    return `<div>${prefix}${heading}</div>` +
-      (names.length ? `<ul>${names.map(name => `<li>${esc(name)}</li>`).join("")}</ul>` : "");
+    if (!names.length) return `<div>${prefix}Подходящих дел нет</div>`;
+    return `<table>
+      <thead><tr><th scope="col">${prefix}Подходящих дел: ${names.length}</th><th scope="col">Стоимость, млн ₽</th></tr></thead>
+      <tbody>${names.map((name, i) => `<tr><td>${esc(name)}</td><td>${topicCost.format(row.matched_amounts[i])}</td></tr>`).join("")}</tbody>
+      <tfoot><tr><th scope="row">Итого</th><td>${topicCost.format(row.total_amount)}</td></tr></tfoot>
+    </table>`;
   }
   function highlightNote(note) {
     const preview = note.previousElementSibling, status = $("noteValidation"), fields = $("editForm").elements;

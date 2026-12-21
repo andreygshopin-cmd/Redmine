@@ -273,7 +273,12 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 #noteValidation:empty{display:none}
 .deal-matches{font-size:14px;line-height:1.45;overflow-wrap:anywhere;max-height:28dvh;overflow:auto}
 .deal-matches:empty{display:none}
-.deal-matches ul{margin:4px 0 8px;padding-left:22px}
+.deal-matches table{width:100%;border-spacing:0;text-align:left}
+.deal-matches table+*{margin-top:8px}
+.deal-matches th,.deal-matches td{padding:5px 8px;border-bottom:1px solid var(--line);text-align:left}
+.deal-matches tr>:last-child{width:1%;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.deal-matches thead th{color:var(--blue);background:#edf3f7;font-weight:500}
+.deal-matches tfoot tr>*{position:sticky;bottom:0;background:#edf3f7;font-weight:600}
 #noteMatches:not(:empty){margin-top:8px}
 #topicNote{position:relative;min-height:calc(90px + 2lh);background:transparent;color:transparent;caret-color:var(--text);overflow:auto}
 #topicNote::selection{background:#b4d7fa;color:var(--text)}

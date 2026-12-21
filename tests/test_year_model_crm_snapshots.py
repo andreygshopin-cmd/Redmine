@@ -158,6 +158,16 @@ def test_note_validation_endpoint_uses_plan_and_crm_on_selected_date(saved_model
     assert client.post(path, json=data).status_code == 403
 
 
+def test_deal_mask_uses_plan_amount_even_when_crm_totals_change_or_snapshots_are_missing(saved_model):
+    client, _, _, _ = saved_model
+    for day in ("2026-09-10", "2026-10-04", "2026-10-12"):
+        response = client.post("/api/year-model/crm-note-validation", json={
+            "year": 2027, "as_of": day, "note": "- Deal: Alpha.Пл*"})
+        row, = response.json()["lines"]
+        assert row["matched_topics"] == ["Alpha.План"]
+        assert row["matched_amounts"] == ["5"] and row["total_amount"] == "5"
+
+
 def test_company_uses_name_in_historical_deal_not_current_dictionary(saved_model):
     client, _, _, _ = saved_model
 
