@@ -481,7 +481,7 @@ def direction_workbook(direction, year, as_of, rows, snapshot_dates):
     sheet.row_dimensions[1].height = 28
     sheet.append(["Тип", "Название", "План, млн ₽", "TODO", "CRM, млн ₽", "ID сделки", "Заказчик", "Уверенность",
                   "Ожидаемая дата", "Примечание", "Уточнение"])
-    widths = {"Тип": len("Решение") + 2, "Название": 41.6, "TODO": 32,
+    widths = {"Тип": len("Решение") + 2, "Название": 83.2, "TODO": 32,
               "Заказчик": 18, "Примечание": 52, "Уточнение": 22}
     for cell in sheet[2]:
         sheet.column_dimensions[cell.column_letter].width = widths.get(cell.value, len(cell.value) + 2)

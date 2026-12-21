@@ -62,7 +62,7 @@ def test_direction_export_widths_and_todo_text(environment):
     assert sheet.column_dimensions["A"].width == len("Решение") + 2
     for col in "CEFHI":
         assert sheet.column_dimensions[col].width == len(sheet[f"{col}2"].value) + 2
-    for col, width in {"B": 41.6, "G": 18, "J": 52, "K": 22}.items():
+    for col, width in {"B": 83.2, "G": 18, "J": 52, "K": 22}.items():
         assert sheet.column_dimensions[col].width == width
     assert sheet["D3"].value == "=1+1" and sheet["D3"].data_type == "s"
     assert sheet["D4"].value is None
