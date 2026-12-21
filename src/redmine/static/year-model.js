@@ -259,7 +259,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
   }
   function refreshOnNewDay() {
     if (!nextDayAt || Date.now() < nextDayAt || crmDirty || document.hidden || $("editor").open || $("linkDealDialog").open || $("invoiceChangesDialog").open ||
-        busy || $("apply").disabled || queryFromControls() !== currentQuery ||
+        busy || $("savePlanDialog").open || $("apply").disabled || queryFromControls() !== currentQuery ||
         (comparisonEdited ? $("comparisonDate").value : "") !== comparisonDate) return;
     load();
   }
@@ -299,7 +299,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     const active = new AbortController(); controller = active;
     const query = afterWrite ? currentQuery : queryFromControls();
     $("status").className = ""; $("status").textContent = "Загружаем модель…";
-    $("board").classList.add("loading"); $("apply").disabled = true;
+    $("board").classList.add("loading"); $("apply").disabled = $("savePlan").disabled = true;
     try {
       const response = await api(`/api/year-model?${query}`, {signal:active.signal});
       const result = await response.json();
@@ -452,6 +452,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     $("openToday")?.addEventListener("click",openToday);
     $("openSeedYear")?.addEventListener("click",()=>{$("year").value=2027;openToday();});
     $("addDirection").disabled = isHistorical();
+    $("savePlan").disabled = !model.directions.length;
     $("importLabel").hidden = !!model.directions.length || isHistorical();
     renderLanes();
   }
@@ -1231,6 +1232,77 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
   });
   $("closeInvoiceChanges").addEventListener("click",()=>$("invoiceChangesDialog").close());
   $("invoiceChangesDialog").addEventListener("close",refreshOnNewDay);
+  const planParts = [...$("planParts").querySelectorAll('input[name="kinds"]')];
+  function updatePlanOptions() {
+    const kinds = planParts.filter(part => part.checked).map(part => part.value);
+    const events = kinds.includes("topic") || kinds.includes("decision");
+    const year = $("targetYear").valueAsNumber;
+    const hints = [];
+    if (!kinds.includes("direction")) hints.push("Для выбранных записей перенесутся только названия нужных направлений, без целей и примечаний.");
+    if (!kinds.includes("team")) hints.push("Обязательные строки команд создадутся с нулевыми затратами.");
+    $("planParents").hidden = !kinds.length || !hints.length;
+    $("planParents").textContent = hints.join(" ");
+    $("shiftPlanDates").hidden = !events || year === model.year;
+    const validYear = $("targetYear").validity.valid;
+    $("downloadPlan").disabled = busy || !kinds.length || !validYear;
+    $("savePlanError").textContent = kinds.length ? "" : "Выберите хотя бы один раздел.";
+    const shift = events && $("shiftDates").checked && year !== model.year;
+    const dates = shift ? `Например, 15.03.${model.year} станет 15.03.${year}. ` : "";
+    $("savePlanHelp").textContent = validYear ? dates + (year === model.year
+      ? "Файл сохранит текущий план. Повторно загрузить его в заполненный год нельзя."
+      : `Откройте ${year} год и выберите «Загрузить начальный план». Загрузка доступна только для пустого года.`) : "";
+  }
+  $("savePlan").addEventListener("click", () => {
+    if (!model || busy || $("apply").disabled) return;
+    $("savePlanForm").reset();
+    $("targetYear").value = model.year > 2000 ? model.year - 1 : 2001;
+    $("savePlanSource").textContent = `План на ${model.year} год по состоянию на ${model.as_of.split("-").reverse().join(".")}. Фильтры экрана не применяются.`;
+    for (const part of planParts) {
+      const count = model.items.filter(item => item.kind === part.value).length;
+      part.checked = count > 0;
+      part.disabled = !count;
+      part.nextElementSibling.textContent = count;
+    }
+    updatePlanOptions();
+    $("savePlanDialog").showModal();
+  });
+  $("savePlanForm").addEventListener("input", updatePlanOptions);
+  $("savePlanDialog").addEventListener("close", refreshOnNewDay);
+  $("savePlanDialog").addEventListener("cancel", event => { if (busy) event.preventDefault(); });
+  for (const id of ["closeSavePlan", "cancelSavePlan"]) $(id).onclick = () => {
+    if (!busy) $("savePlanDialog").close();
+  };
+  function downloadFile(blob, name) {
+    const url = URL.createObjectURL(blob), a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+  $("savePlanForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (busy || $("downloadPlan").disabled) return;
+    const payload = {year:model.year, as_of:model.as_of, target_year:$("targetYear").valueAsNumber,
+      kinds:planParts.filter(part => part.checked).map(part => part.value), shift_dates:$("shiftDates").checked};
+    busy = true;
+    const controls = [...event.currentTarget.elements].filter(el => !el.disabled);
+    controls.forEach(el => el.disabled = true);
+    $("savePlanError").textContent = "";
+    $("downloadPlan").textContent = "Сохраняем…";
+    try {
+      const response = await api("/api/year-model/save-plan", {
+        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload),
+      });
+      downloadFile(await response.blob(), `План-${payload.target_year}-из-${payload.year}.json`);
+      $("savePlanDialog").close();
+    } catch (error) {
+      $("savePlanError").textContent = error.message;
+    } finally {
+      busy = false;
+      controls.forEach(el => el.disabled = false);
+      $("downloadPlan").textContent = "Скачать JSON";
+    }
+  });
   $("importFile").addEventListener("change",async event=>{
     const file=event.target.files[0]; if(!file)return;
     $("status").textContent="Загружаем начальный план…";
@@ -1238,8 +1310,9 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       if(file.size>2000000)throw new Error("Файл плана не должен превышать 2 МБ");
       const payload=JSON.parse(await file.text());
       if(payload.year !== model.year)throw new Error(`Сначала выберите год ${payload.year}, указанный в плане`);
-      await api("/api/year-model/import",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+      const result = await (await api("/api/year-model/import",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)})).json();
       await load({afterWrite:true});
+      if (result.already_imported) $("status").textContent = "План уже загружен. Существующие данные не изменены.";
     } catch(error){$("status").className="error";$("status").textContent=`Не удалось загрузить план: ${error.message}`;}
     finally{event.target.value="";}
   });
@@ -1285,8 +1358,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     button.textContent = "Выгружаем…";
     try {
       const response=await api(url);
-      const download=URL.createObjectURL(await response.blob());const a=document.createElement("a");
-      a.href=download;a.download=`${direction?.name || "Модель"}-${year}.xlsx`;a.click();setTimeout(()=>URL.revokeObjectURL(download),10000);
+      downloadFile(await response.blob(), `${direction?.name || "Модель"}-${year}.xlsx`);
     } catch(error){$("status").className="error";$("status").textContent=error.message;}
     finally{button.disabled=false; button.textContent=original;}
   }

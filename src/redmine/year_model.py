@@ -1,10 +1,12 @@
 """Annual company model: validation, scenario totals and protected HTTP routes."""
 
+from calendar import monthrange
 from collections import Counter, defaultdict
 from copy import copy
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
+import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -18,7 +20,7 @@ from src.redmine import year_model_crm
 from src.redmine.year_model_references import NOTE_COMMENTS, NOTE_LIMITS, check_decisions, reference_key
 from src.redmine.config import loadConfig
 from src.redmine.user_access import CFO_ROLE
-from src.redmine.year_model_teams import CALCULATED_ROLES, SIGNED_ROLES, TEAM_NAMES, split_overhead, team_sort_key
+from src.redmine.year_model_teams import CALCULATED_ROLES, SIGNED_ROLES, TEAM_NAMES, default_roles, split_overhead, team_sort_key
 
 CONFIDENCE = {"none": "Нет", "low": "Низкая", "medium": "Средняя", "high": "Высокая", "fact": "Факт"}
 DEFAULT_CONFIDENCE = ["low", "medium", "high", "fact"]
@@ -400,7 +402,81 @@ class ImportItem(BaseModel):
 class ImportPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     year: int = Field(ge=2000, le=2100)
-    items: list[ImportItem] = Field(min_length=1, max_length=1000)
+    items: list[ImportItem] = Field(max_length=1000)
+    company: dict | None = None
+
+
+class SavePlanPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    year: int = Field(ge=2000, le=2100)
+    as_of: date
+    target_year: int = Field(ge=2000, le=2100)
+    kinds: set[str] = Field(min_length=1)
+    shift_dates: bool = True
+
+
+def plan_for_transfer(items, options):
+    if not options.kinds <= KINDS:
+        raise ValueError("Неизвестный тип записи плана")
+    children = [item for item in items if item["kind"] != "direction" and item["kind"] in options.kinds]
+    required = {item["direction_id"] for item in children}
+    include_directions = "direction" in options.kinds
+    directions = sorted((item for item in items if item["kind"] == "direction"
+                         and (include_directions or item["id"] in required)),
+                        key=lambda item: (item.get("order", 0), item["name"]))
+    if not directions:
+        raise ValueError("В выбранных разделах нет записей для переноса.")
+    records, keys = [], {}
+    company = None
+    for index, direction in enumerate(directions):
+        data = {"name": direction["name"]}
+        if include_directions:
+            data.update(target=direction["target"], note=direction.get("note", ""),
+                        attention=direction.get("attention", False))
+        if direction.get("company"):
+            keys[direction["id"]] = "company"
+            company = data
+        else:
+            key = keys[direction["id"]] = f"direction-{index}"
+            records.append({"key": key, "kind": "direction", "data": data})
+    delta = options.target_year - options.year if options.shift_dates else 0
+    for index, item in enumerate(children):
+        kind = item["kind"]
+        fields = ("name", "note", "attention")
+        if kind == "team":
+            fields += ("team_role", "monthly_costs", "monthly_cost", *YEAR_COST_KEYS)
+        else:
+            fields += ("amount", "confidence", "expected_date", "date_precision", "adjust_revenue")
+        data = {field: item[field] for field in fields if field in item}
+        if delta and kind in {"topic", "decision"}:
+            original = date.fromisoformat(item["expected_date"])
+            year = original.year + delta
+            day = min(original.day, monthrange(year, original.month)[1])
+            data["expected_date"] = original.replace(year=year, day=day).isoformat()
+        records.append({"key": f"item-{index}", "kind": kind, "direction_key": keys[item["direction_id"]],
+                        "data": data})
+    return {"year": options.target_year, "items": records, "company": company}
+
+
+def import_plan(payload, actor):
+    if not payload.items and not payload.company:
+        raise ValueError("Нет записей для загрузки.")
+
+    def validate(kind, data, current, old):
+        if kind == "team" and data.get("team_role") is not None:
+            # Validate built-ins like edits of their default rows, including signed transfers.
+            parent = next((item for item in current if item["id"] == data["direction_id"]
+                           and item["kind"] == "direction"), None)
+            role = data["team_role"]
+            if not parent or role not in default_roles(parent):
+                raise ValueError("Обязательная команда не соответствует направлению.")
+            if any(item.get("direction_id") == parent["id"] and item.get("team_role") == role for item in current):
+                raise ValueError("Обязательная команда указана дважды.")
+            old = {"team_role": role, "direction_id": parent["id"]}
+        return validate_item(kind, payload.year, data, current, old, False)
+
+    return store.import_initial(payload.year, [item.model_dump() for item in payload.items], actor, validate,
+                                company=payload.company)
 
 
 class ViewSettingsPayload(BaseModel):
@@ -674,11 +750,24 @@ def register_year_model(app, require_user, has_roles, render_html):
     def create(payload: WritePayload, user=Depends(access)):
         return write(payload, user)
 
+    @app.post("/api/year-model/save-plan", dependencies=[Depends(access)])
+    def save_plan(payload: SavePlanPayload):
+        items, _ = store.read_snapshot(payload.year, model_date(payload.as_of))
+        try:
+            plan = plan_for_transfer(items, payload)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        content = json.dumps(plan, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(plan["items"]) > 1000 or len(content) > 2_000_000:
+            raise HTTPException(422, "План превышает лимит загрузки: 1 000 записей или 2 МБ. Выберите меньше разделов.")
+        return Response(content, media_type="application/json", headers={
+            "Content-Disposition": f'attachment; filename="plan-{payload.target_year}-from-{payload.year}.json"',
+            "Cache-Control": "private, no-store"})
+
     @app.post("/api/year-model/import")
     def initial_import(payload: ImportPayload, user=Depends(access)):
         try:
-            return store.import_initial(payload.year, [item.model_dump() for item in payload.items], str(user["login"]),
-                lambda kind, data, current: validate_item(kind, payload.year, data, current, None, False))
+            return import_plan(payload, str(user["login"]))
         except FileExistsError as exc:
             raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:

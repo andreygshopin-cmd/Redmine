@@ -308,7 +308,7 @@ def _ensure_default_teams(conn, year, actor, now):
     return added
 
 
-def import_initial(year, records, actor, validate):
+def import_initial(year, records, actor, validate, *, company=None):
     """Import private initialization data atomically, once per year, without source-code seeds."""
     ensure_storage()
     with get_engine().begin() as conn:
@@ -319,6 +319,8 @@ def import_initial(year, records, actor, validate):
             raise FileExistsError("Первоначальный импорт доступен только для пустого года")
         now = datetime.now(UTC)
         company_data = {"name": "Компания", "target": "0", "company": True, "order": 9999, "note": "", "attention": False}
+        if company is not None:
+            company_data = validate("direction", company, [], company_data)
         company_id = _create(conn, year, "direction", company_data, actor, now, f"company-{year}")
         ids = {"company": company_id}
         current = [{**company_data, "id": company_id, "kind": "direction"}]
@@ -331,7 +333,7 @@ def import_initial(year, records, actor, validate):
                 if record.get("direction_key") not in ids:
                     raise ValueError("Не найдено направление импортируемой записи")
                 data["direction_id"] = ids[record["direction_key"]]
-            clean = validate(kind, data, current)
+            clean = validate(kind, data, current, None)
             entity_id = _create(conn, year, kind, clean, actor, now)
             ids[key] = entity_id
             current.append({**clean, "id": entity_id, "kind": kind})
