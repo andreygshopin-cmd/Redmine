@@ -1,4 +1,4 @@
-import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, decisionReference, linkedDeals, matchesDealChanges, newDealTopic, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=11";
+import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, decisionReference, linkedDeals, matchesDealChanges, newDealTopic, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=12";
 
 (() => {
   "use strict";
@@ -464,6 +464,8 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     return `<label class="${options.full ? 'full' : ''}">${label}${input}${options.note ? `<small>${options.note}</small>` : ''}</label>`;
   }
   const checkbox = (name,label,checked=false) => `<label class="checkbox-field full"><input type="checkbox" name="${name}" ${checked ? 'checked' : ''}>${label}</label>`;
+  const todoTemplate = `<div><button type="button" class="crm-note-template" data-add-todo>TODO: уточнить сумму</button>
+    <small>Заметка на отдельной строке выделяется синим курсивом и не участвует в сверке. При отметке «Обратить внимание» сумма плана и метка TODO: в Excel будут красными.</small></div>`;
   const crmNoteTemplates = [
     ["CRM:", "Добавить только выбранные условия без ограничения по воронке."],
     ["CRM: Продукты = АСУРЭО-ТП", "Точное совпадение с одним из продуктов счета, без учета регистра. «АСУРЭО-ТП крупные» не подходит. Счет учитывается один раз."],
@@ -482,6 +484,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
   function crmNoteLegend() {
     return `<section class="crm-note-help full" aria-label="Форматы примечания CRM"><strong>Привязка темы к CRM</strong>
       <p>Нажмите на формат, чтобы добавить строку в конец примечания. Затем укажите нужные значения.</p>
+      ${todoTemplate}
       <p><span class="crm-valid">Зелёный: правило проверено.</span> <span class="crm-invalid">Красный: ошибка в записи или значение не найдено.</span> Используются срезы на выбранную дату.</p>
       <details class="crm-advanced-options">
         <summary>Расширенные настройки</summary>
@@ -500,6 +503,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     return `<section class="crm-note-help full" aria-label="Ссылка на решение"><strong>Ссылка на другое решение</strong>
       <p>Нажмите на формат, выберите направление и решение. Ссылка добавится в конец примечания.</p>
       <button type="button" class="crm-note-template" id="chooseDecision">Minus decision: Направление.Решение</button>
+      ${todoTemplate}
       <p>Укажите одну ссылку. «Скопировать из Решения» подставит сумму с противоположным знаком. Например, из 5 получится −5, а из −5 получится 5. Сумма не обновляется автоматически. «Контроль изменений CRM» покажет расхождение, если решение не найдено или сумма двух решений не равна нулю.</p></section>`;
   }
   function setupDecisionCopy() {
@@ -538,6 +542,12 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       preview.innerHTML = noteHtml(note.value, lines) + (note.value.endsWith("\n") ? "\u200b" : "");
       syncScroll();
     }
+    note.addEventListener("scroll", syncScroll);
+    if (!status) {
+      note.addEventListener("input", () => render());
+      render();
+      return;
+    }
     function cancel() {
       clearTimeout(timer);
       request?.abort();
@@ -571,7 +581,6 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       input.addEventListener("input", () => schedule(450));
     }
     $("editor").addEventListener("close", cancel, {once:true});
-    note.addEventListener("scroll", syncScroll);
     schedule(0);
   }
   function insertRule(rule) {
@@ -968,13 +977,14 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       }
     }
     fields += checkbox("attention","Обратить внимание",d.attention === true);
-    if (kind === "topic") {
-      fields += `<div class="full"><div class="note-heading"><label for="topicNote">Примечание</label><button type="button" class="crm-deals-link" id="showCrmDeals">Показать сделки</button></div>
-        <div class="topic-note-editor"><div class="topic-note-preview" aria-hidden="true"></div><textarea id="topicNote" name="note" maxlength="12001" spellcheck="false" aria-describedby="noteValidation">${esc(d.note)}</textarea></div>
-        <div id="noteValidation" role="status"></div></div>`;
-      fields += crmNoteLegend();
+    if (kind === "topic" || kind === "decision") {
+      const topic = kind === "topic";
+      fields += `<div class="full"><div class="note-heading"><label for="topicNote">Примечание</label>
+        ${topic ? '<button type="button" class="crm-deals-link" id="showCrmDeals">Показать сделки</button>' : ""}</div>
+        <div class="topic-note-editor"><div class="topic-note-preview" aria-hidden="true"></div><textarea id="topicNote" name="note" maxlength="${topic ? 12001 : 10000}" spellcheck="false" ${topic ? 'aria-describedby="noteValidation"' : ""}>${esc(d.note)}</textarea></div>
+        ${topic ? '<div id="noteValidation" role="status"></div>' : ""}</div>`;
+      fields += topic ? crmNoteLegend() : decisionNoteLegend();
     } else fields += field("note",kind === "direction" || kind === "team" ? "Комментарий" : "Примечание",d.note,{textarea:true,full:true});
-    if (kind === "decision") fields += decisionNoteLegend();
     if (costPeriod) {
       $("editorTitle").textContent = `Затраты команды · ${periodLabel(costPeriod)}${historical ? ' · просмотр' : ''}`;
       fields = `<p class="full cost-team-title">${esc(d.name)} · план на ${model.year} год</p>`;
@@ -1043,7 +1053,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
         if (key==="deleted") value="Да";
         if (key==="attention" || key==="adjust_revenue") value=value ? "Да" : "Нет";
         if (key==="monthly_costs") value=value.map((amount,index)=>`${months[index]}: ${fmt(amount)}`).join('; ')+" млн ₽";
-        const content = key === "note" && editing.kind === "topic" ? noteHtml(value) : esc(value);
+        const content = key === "note" && ["topic","decision"].includes(editing.kind) ? noteHtml(value) : esc(value);
         return `<dt>${label}</dt><dd>${content}</dd>`;
       }).join("")}</dl></article>`).join("")}`;
     } catch(error) {$("history").textContent=error.message;}
@@ -1115,6 +1125,10 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     }
   });
   $("editFields").addEventListener("click",event=>{
+    if (event.target.closest("[data-add-todo]") && !isHistorical()) {
+      insertRule("TODO: ");
+      return;
+    }
     if (event.target.closest("#chooseDecision") && editing?.kind === "decision" && !isHistorical()) {
       chooseReference();
       return;

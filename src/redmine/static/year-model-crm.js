@@ -88,7 +88,7 @@ const linkKey = line => line.trim().replace(/\/$/, "");
 
 // Mirrors NOTE_COMMENTS on the server. An unfinished block runs to the end of the note.
 export function noteParts(note) {
-  const comments = /^[^\S\n]*\/\/[^\n]*|\/\*[\s\S]*?(\*\/|(?![\s\S]))/gm;
+  const comments = /^[^\S\n]*(?:\/\/|TODO[^\S\n]*:)[^\n]*|\/\*[\s\S]*?(\*\/|(?![\s\S]))/gim;
   const parts = [];
   let start = 0;
   for (const match of note.matchAll(comments)) {

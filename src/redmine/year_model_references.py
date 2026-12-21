@@ -5,8 +5,8 @@ from decimal import Decimal
 import re
 
 
-# Keep in sync with noteParts in year-model-crm.js. Only a leading // comments out a line.
-NOTE_COMMENTS = re.compile(r"^[^\S\n]*//[^\n]*|/\*.*?(?:\*/|\Z)", re.M | re.S)
+# Keep in sync with noteParts in year-model-crm.js. TODO and // apply to a whole line.
+NOTE_COMMENTS = re.compile(r"^[^\S\n]*(?://|(?P<todo>TODO[^\S\n]*:))[^\n]*|/\*.*?(?:\*/|\Z)", re.M | re.S | re.I)
 NOTE_LIMITS = {"topic": 12001, "decision": 10000}
 DECISION_LINE = re.compile(r"\s*Minus\s+decision\s*:\s*(.*?)\s*$", re.I)
 DEAL_LINE = re.compile(r"\s*(?:-\s*)?Deal\s*:\s*(.*?)\s*$", re.I)

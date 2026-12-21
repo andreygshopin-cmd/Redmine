@@ -126,6 +126,18 @@ test("copying never guesses between missing, self-referencing or ambiguous decis
   }
 });
 
+test("TODO is highlighted as a comment without hiding the next rule or decision", () => {
+  const note = "  TODO: уточнить сумму /*\n" + link + "\ntodo: ещё";
+  const parts = styledNoteParts(note, [{line:2,error:""}]);
+  assert.equal(parts.map(p=>p.text).join(""), note);
+  assert.deepEqual(parts.filter(p=>p.style==="crm-comment").map(p=>p.text), ["  TODO: уточнить сумму /*","todo: ещё"]);
+  assert.equal(parts.find(p=>p.text.startsWith(link)).style, "crm-valid");
+  assert.deepEqual(linkedDeals(deals,note), [deals[0]]);
+  const line = "Minus decision: КОТ.План 1.2";
+  assert.equal(decisionReference("TODO: " + line, decisions).amount, undefined);
+  assert.equal(decisionReference("TODO: /*\n" + line, decisions).amount, decisionReference(line, decisions).amount);
+});
+
 test("colored rules preserve comments, plain text, blank lines and positions", () => {
   const note = "Заметка\n\n" + link + " /* текст\nещё */\n//не проверять\n- Deal: ошибка";
   const parts = styledNoteParts(note, [{line:3,error:""}, {line:6,error:"Ошибка"}]);

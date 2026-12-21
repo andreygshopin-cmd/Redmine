@@ -1,6 +1,7 @@
 """Annual company model: validation, scenario totals and protected HTTP routes."""
 
 from collections import Counter, defaultdict
+from copy import copy
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
@@ -14,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from src.redmine.dates import getSnapshotBusinessDate
 from src.redmine import year_model_store as store
 from src.redmine import year_model_crm
-from src.redmine.year_model_references import NOTE_LIMITS, check_decisions, reference_key
+from src.redmine.year_model_references import NOTE_COMMENTS, NOTE_LIMITS, check_decisions, reference_key
 from src.redmine.config import loadConfig
 from src.redmine.user_access import CFO_ROLE
 from src.redmine.year_model_teams import CALCULATED_ROLES, SIGNED_ROLES, TEAM_NAMES, split_overhead, team_sort_key
@@ -26,6 +27,8 @@ TEMPLATE = Path(__file__).with_name("templates") / "year_model.html"
 MONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"]
 YEAR_COST_KEYS = ("previous_year_cost", "next_year_cost")
 EXCEL_AMOUNT_FORMAT = "#,##0.00"
+EXCEL_ATTENTION = "FFFF0000"
+EXCEL_CONFIDENCE_ORDER = {key: rank for rank, key in enumerate(reversed(CONFIDENCE))}
 
 
 def money(value, *, places=6):
@@ -419,7 +422,46 @@ class CrmDealPreviewPayload(BaseModel):
     url: str = Field(default="", max_length=2000)
 
 
+def excel_event_order(item):
+    if item["kind"] == "decision":
+        return (1,)
+    name = item["name"].casefold().replace("ё", "е")
+    return 0, EXCEL_CONFIDENCE_ORDER[item["confidence"]], name
+
+
+def highlight_excel_event(amount_cell, note_cell):
+    from openpyxl.cell.rich_text import CellRichText, TextBlock
+    from openpyxl.cell.text import InlineFont
+
+    font = copy(amount_cell.font)
+    font.color = EXCEL_ATTENTION
+    amount_cell.font = font
+    note = note_cell.value or ""
+    parts = []
+    start = 0
+    for match in NOTE_COMMENTS.finditer(note):
+        if not match["todo"]:
+            continue
+        left, right = match.span("todo")
+        if left > start:
+            parts.append(note[start:left])
+        parts.append(TextBlock(InlineFont(color=EXCEL_ATTENTION), match["todo"]))
+        start = right
+    if parts:
+        if start < len(note):
+            parts.append(note[start:])
+        note_cell.value = CellRichText(parts)
+
+
 def excel_response(book, filename):
+    from openpyxl.styles import Border, Side
+
+    edge = Side(style="thin", color="FF9AABB8")
+    grid = Border(top=edge, bottom=edge, left=edge, right=edge)
+    for sheet in book:
+        for row in sheet:
+            for cell in row:
+                cell.border = grid
     stream = BytesIO()
     book.save(stream)
     return Response(stream.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -463,7 +505,7 @@ def direction_workbook(direction, year, as_of, rows, snapshot_dates):
             if cell.column in (3, 4):
                 cell.number_format = EXCEL_AMOUNT_FORMAT
             cell.alignment = Alignment(vertical="top", wrap_text=cell.column in (2, 6, 9, 10),
-                                       indent=1 if detail and cell.column == 2 else 0)
+                                       indent=1 if detail and cell.column in (1, 2) else 0)
             if not detail:
                 cell.fill = PatternFill("solid", fgColor="E4EFF5")
                 cell.font = Font(bold=True, color="24475E")
@@ -471,7 +513,7 @@ def direction_workbook(direction, year, as_of, rows, snapshot_dates):
             sheet.cell(index, 5).hyperlink = link
             sheet.cell(index, 5).style = "Hyperlink"
 
-    for item in direction["events"]:
+    for item in sorted(direction["events"], key=excel_event_order):
         decision = item["kind"] == "decision"
         row = rows.get(item["id"])
         if decision:
@@ -485,6 +527,8 @@ def direction_workbook(direction, year, as_of, rows, snapshot_dates):
         append(["Решение" if decision else "Дело", item["name"], event_amount(item["kind"], item["amount"]),
                 row["deal_total"] if row else None, None, None, CONFIDENCE[item["confidence"]],
                 item["expected_date"], item.get("note", ""), status])
+        if item.get("attention"):
+            highlight_excel_event(sheet.cell(index, 3), sheet.cell(index, 9))
         if not row:
             continue
         for deal in row["deals"]:
@@ -654,15 +698,17 @@ def register_year_model(app, require_user, has_roles, render_html):
         direction = next((item for item in plan["directions"] if item["id"] == direction_id), None)
         if not direction:
             raise HTTPException(404, "Направление не найдено в выбранном срезе")
-        rows, dates = run_crm_check(year_model_crm.direction_deals, plan["items"], year, plan["as_of"],
-                                    direction_id=direction_id)
+        rows, dates = {}, None
+        if any(event["kind"] == "topic" for event in direction["events"]):
+            rows, dates = run_crm_check(year_model_crm.direction_deals, plan["items"], year, plan["as_of"],
+                                        direction_id=direction_id)
         book = direction_workbook(direction, year, plan["as_of"], rows, dates)
         return excel_response(book, f"direction-{year}")
 
     @app.get("/api/year-model/export", dependencies=[Depends(access)])
     def export(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None, without_crm: bool = False):
         from openpyxl import Workbook
-        from openpyxl.styles import Font, PatternFill
+        from openpyxl.styles import Alignment, Font, PatternFill
         payload = query_model(year, as_of, confidence, without_crm)
         book = Workbook()
         summary = book.active
@@ -685,10 +731,6 @@ def register_year_model(app, require_user, has_roles, render_html):
                 values = [None if index > 0 and (key == "target" or key == "costs" and value == 0) else value
                           for index, value in enumerate(direction["summary"][key])]
                 summary.append([direction["name"], label, *values])
-            for item in direction["events"]:
-                events.append([direction["name"], "Тема" if item["kind"] == "topic" else "Решение", item["name"],
-                               CONFIDENCE[item["confidence"]], float(event_amount(item["kind"], item["amount"])), item["expected_date"], item.get("note", ""), "Да" if item.get("attention") else "Нет",
-                               ("Да" if item.get("adjust_revenue") else "Нет") if item["kind"] == "decision" else None])
             for item in direction["teams"]:
                 teams.append([direction["name"], item["name"], item["previous_year_cost"], *item["monthly_costs"], item["next_year_cost"],
                               item["annual_cost"], item.get("note", ""), "Да" if item.get("attention") else "Нет"])
@@ -698,6 +740,17 @@ def register_year_model(app, require_user, has_roles, render_html):
             for cell in teams[teams.max_row]:
                 cell.font = Font(bold=True, color="24475E")
                 cell.fill = PatternFill("solid", fgColor="D4E5EF" if direction.get("company") else "E4EFF5")
+        plan_events = (item for direction in payload["directions"] for item in direction["events"])
+        direction_names = {d["id"]: d["name"] for d in payload["directions"]}
+        for index, item in enumerate(sorted(plan_events, key=excel_event_order), 2):
+            decision = item["kind"] == "decision"
+            events.append([direction_names[item["direction_id"]], "Решение" if decision else "Тема", item["name"],
+                           CONFIDENCE[item["confidence"]], float(event_amount(item["kind"], item["amount"])),
+                           item["expected_date"], item.get("note", ""), "Да" if item.get("attention") else "Нет",
+                           ("Да" if item.get("adjust_revenue") else "Нет") if decision else None])
+            events.cell(index, 7).alignment = Alignment(wrap_text=True, vertical="top")
+            if item.get("attention"):
+                highlight_excel_event(events.cell(index, 5), events.cell(index, 7))
         for sheet in book:
             sheet.freeze_panes = "C3" if sheet is summary else "C2"
             for row in sheet:
@@ -711,4 +764,5 @@ def register_year_model(app, require_user, has_roles, render_html):
                 cell.fill = PatternFill("solid", fgColor="375D77")
             for column in sheet.columns:
                 sheet.column_dimensions[column[0].column_letter].width = min(58, max(18, max(len(str(c.value or "")) for c in column) + 2))
+        summary.merge_cells("A1:E1")
         return excel_response(book, f"year-model-{payload['year']}")
