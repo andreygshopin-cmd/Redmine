@@ -537,7 +537,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     });
     return response.json();
   }
-  const topicCost = new Intl.NumberFormat("ru-RU", {minimumFractionDigits:2, maximumFractionDigits:8});
+  const topicCost = new Intl.NumberFormat("ru-RU", {minimumFractionDigits:2, maximumFractionDigits:2});
   function matchList(row, showLine=false) {
     const names = row.matched_topics;
     const prefix = showLine ? `Строка ${row.line}. ` : "";
