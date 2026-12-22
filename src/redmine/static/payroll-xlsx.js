@@ -1,4 +1,4 @@
-import { SOURCE, TEXT_FIELDS, normalize, decimal } from "./payroll-model.js";
+import { BREAKDOWN_SOURCE, SOURCE, TEXT_FIELDS, components, hasBreakdown, normalize, decimal } from "./payroll-model.js";
 import {calendarDate} from "./payroll-calendar.js";
 
 class SheetError extends Error {}
@@ -101,23 +101,40 @@ function cellValue(cell, strings, line) {
   return raw;
 }
 
-const header = value => normalize(value).replace(/^бонусы есн(?:\d{2,4})?_год$/, "бонусы есн_год");
+const header = value => normalize(value).replace(/^в\s*т\.\s*ч\.\s*/, "в т. ч. ")
+  .replace(/^бонусы есн(?:\d{2,4})?_год$/, "бонусы есн_год");
+
+export function payrollColumns(cells, grouped = false) {
+  const entries = Array.from(cells, ([col,value]) => [col,header(value)]);
+  const breakdown = grouped || entries.some(([,label]) => label === "затраты с начала года");
+  const columns = new Map();
+  for (const [key,label] of breakdown ? BREAKDOWN_SOURCE : SOURCE) {
+    const matches = entries.filter(([,value]) => value === header(label));
+    if (matches.length !== 1) throw new SheetError("В строке заголовков нужен один столбец «" + label + "».");
+    columns.set(matches[0][0], [key,label]);
+  }
+  return columns;
+}
+
+function isTotalsRow(cells) {
+  const populated = cells.filter(cell => cell.textContent.trim());
+  return populated.length > 0 && populated.every(cell => {
+    const formula = parts(cell,"f")[0]?.textContent ?? "";
+    return /^\s*SUBTOTAL\s*\(/i.test(formula) || /\[\[#Totals\],\[[^\]]+\]\]\s*\*\s*12\s*$/i.test(formula);
+  });
+}
+
 function table(sheet, strings, legacyMac) {
-  let columns;
+  let columns, grouped = false;
   const output = [], names = new Map();
   const data = parts(sheet, "sheetData")[0];
   const lines = parts(data, "row");
-  if (lines.length > 5001) throw new SheetError("На листе больше 5 000 строк. Уберите пустые строки и повторите загрузку.");
+  if (lines.length > 5004) throw new SheetError("На листе больше 5 000 строк. Уберите пустые строки и повторите загрузку.");
   for (const [index, row] of lines.entries()) {
     const line = Number(row.getAttribute("r")) || index + 1;
-    // An Excel table footer can consist solely of SUBTOTAL formulas with
-    // cached values. It is not a payroll row, even when the totals are zero.
+    // The sample has a SUBTOTAL row, an annualized table total and trailing blank rows.
     const rowCells = parts(row,"c");
-    if (columns && index === lines.length-1) {
-      const populated = rowCells.filter(cell => cell.textContent.trim());
-      if (populated.length && populated.every(cell =>
-        /^\s*SUBTOTAL\s*\(/i.test(parts(cell,"f")[0]?.textContent ?? ""))) continue;
-    }
+    if (columns && isTotalsRow(rowCells)) continue;
     const cells = new Map();
     for (const cell of rowCells) {
       const col = /^([A-Z]+)\d+$/.exec(cell.getAttribute("r"))?.[1];
@@ -128,12 +145,11 @@ function table(sheet, strings, legacyMac) {
     }
     if (!cells.size) continue;
     if (!columns) {
-      columns = new Map();
-      for (const [key,label] of SOURCE) {
-        const matches = [...cells].filter(([,value]) => header(value) === header(label));
-        if (matches.length !== 1) throw new SheetError(`В первой строке нужен один столбец «${label}».`);
-        columns.set(matches[0][0], [key,label]);
+      if (!grouped && [...cells.values()].some(value => header(value) === "затраты на зарплату")) {
+        grouped = true;
+        continue;
       }
+      columns = payrollColumns(cells,grouped);
       continue;
     }
     const result = {};
@@ -147,6 +163,17 @@ function table(sheet, strings, legacyMac) {
       }
     }
     if (!result.name) throw new SheetError(`Строка ${line}. Заполните ФИО сотрудника.`);
+    if (output.length >= 5000) throw new SheetError("На листе больше 5 000 сотрудников.");
+    if (hasBreakdown(result)) {
+      for (const {paid,actual,deferred,label} of components) {
+        if (result[paid] == null && (result[actual] != null || result[deferred] != null)) {
+          throw new SheetError("Строка " + line + ". " + label + ": укажите затраты с начала года.");
+        }
+        if (result[paid] != null && result[actual] == null) {
+          throw new SheetError("Строка " + line + ". " + label + ": укажите сумму, проведённую в текущем году.");
+        }
+      }
+    }
     const start = calendarDate(result.start), end = calendarDate(result.end);
     if (Number.isNaN(start) || Number.isNaN(end) || (start != null && end != null && start > end)) {
       throw new SheetError("Строка " + line + ". Проверьте даты начала и завершения работы. Формат ДД.ММ.ГГГГ.");

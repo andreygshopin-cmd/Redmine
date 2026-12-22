@@ -1,4 +1,4 @@
-import {MONTHS, INFO, METRICS, SUPPLEMENTS, decimal, normalize} from "./payroll-model.js";
+import {MONTHS, INFO, METRICS, BREAKDOWN_METRICS, SUPPLEMENTS, hasBreakdown, decimal, normalize} from "./payroll-model.js";
 
 function total(values) {
   let sum = null;
@@ -55,10 +55,16 @@ export function overheadField(index) {
 
 export function staffReport(people, year, selected, expanded, search = "") {
   const query = normalize(search);
-  const monthly = expanded ? METRICS.flatMap(field => {
-    const item = SUPPLEMENTS.find(s => s.actual === field[0]);
-    return item ? [field,[item.key,item.label + " за месяц"]] : [field];
-  }) : METRICS;
+  const monthlyFields = month => {
+    if (!expanded && selected !== month) return METRICS.filter(([key])=>key==="cost");
+    const breakdown = people.some(person => hasBreakdown(person.history[month]));
+    const fields = breakdown ? BREAKDOWN_METRICS : METRICS;
+    if (!expanded) return fields;
+    return fields.flatMap(field => {
+      const item = SUPPLEMENTS.find(s => (breakdown ? s.deferred : s.actual) === field[0]);
+      return item ? [field,[item.key,item.label + " за месяц"]] : [field];
+    });
+  };
   const periodFields = (key,label) => [
     [key,label],
     ...(expanded ? SUPPLEMENTS.map(item => [key,item.label,item.key]) : []),
@@ -67,7 +73,7 @@ export function staffReport(people, year, selected, expanded, search = "") {
     {title:"Информация о сотруднике", fields:INFO},
     {title:year-1, fields:periodFields("previous","Затраты за предыдущий год")},
     ...MONTHS.map((title,i) => ({
-      title, month:i+1, fields:expanded || selected === i+1 ? monthly : METRICS.filter(([key])=>key==="cost"),
+      title, month:i+1, fields:monthlyFields(i+1),
     })),
     {title:year+1, fields:periodFields("next","Затраты на следующий год")},
     {title:"Итого по году", fields:periodFields("annual","Затраты на зарплату")},

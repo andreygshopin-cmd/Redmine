@@ -192,7 +192,7 @@ export function employees(people, year, selected) {
   const query = normalize($("search").value);
   const expanded = $("expand").checked;
   const {groups,columns,rows,totals,employees:visible,departments} = staffReport(people,year,selected,expanded,query);
-  const layout = `${selected}:${expanded}`;
+  const layout = `${selected}:${expanded}:${groups.map(group=>group.fields.length).join(",")}`;
   if (!table.tHead || table.dataset.layout !== layout) {
     const head = document.createElement("thead");
     const titles = head.insertRow(), labels = head.insertRow();

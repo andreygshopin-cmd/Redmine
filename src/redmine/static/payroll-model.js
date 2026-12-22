@@ -20,12 +20,28 @@ export const METRICS = [
 ];
 export const SOURCE = [...INFO, ...METRICS.filter(([field]) => !["cost", "hourly"].includes(field))];
 export const SUPPLEMENTS = [
-  {key:"extraCost", label:"Дежур/Перер.", paid:"extra", actual:"extraYtd"},
-  {key:"bonusCost", label:"Бонусы", paid:"bonus", actual:"bonusYtd"},
-  {key:"premiumCost", label:"Премия", paid:"premium", actual:"premiumYtd"},
+  {key:"extraCost", label:"Дежур/Перер.", paid:"extra", actual:"extraYtd", deferred:"extraNext"},
+  {key:"bonusCost", label:"Бонусы", paid:"bonus", actual:"bonusYtd", deferred:"bonusNext"},
+  {key:"premiumCost", label:"Премия", paid:"premium", actual:"premiumYtd", deferred:"premiumNext"},
 ];
-const salary = {key:"cost", label:"Зарплата", paid:"paid", actual:"actual"};
-const components = [salary,...SUPPLEMENTS];
+const salary = {key:"cost", label:"Зарплата", paid:"paid", actual:"actual", deferred:"salaryNext"};
+export const components = [salary,...SUPPLEMENTS];
+
+// Keep the stored keys for cumulative and posted amounts. The third field
+// distinguishes the new layout even when every deferred cell is blank.
+export const hasBreakdown = row => row != null && Object.hasOwn(row, salary.deferred);
+export const BREAKDOWN_METRICS = METRICS.flatMap(field => {
+  const component = components.find(c => field[0] === c.paid || field[0] === c.actual);
+  if (!component) return [field];
+  if (field[0] === component.actual) return [];
+  const prefix = {cost:"",extraCost:"Дежур/Перер ",bonusCost:"Бонусы ",premiumCost:"Премии "}[component.key];
+  return [
+    [component.paid, (prefix || "Затраты ") + "с начала года"],
+    [component.actual, "В т. ч. " + prefix + "проведено в текущем году"],
+    [component.deferred, "В т.ч. " + prefix + "для выплаты в следующем году"],
+  ];
+});
+export const BREAKDOWN_SOURCE = [...INFO, ...BREAKDOWN_METRICS.filter(([field]) => !["cost", "hourly"].includes(field))];
 export const TEXT_FIELDS = new Set(["name", "redmine", "start", "end", "position", "office", "center", "role"]);
 
 export function normalize(value) {
@@ -66,8 +82,20 @@ function balance() {
   return {previous:null, next:null, sum:0};
 }
 
-// Each type of payment has its own running sum and signed year transfers.
-function currentCost(actual, paid, state, choices, counts, month) {
+function breakdownCost(row, {paid, actual, deferred}, state, month) {
+  const ytd = row[paid];
+  if (ytd == null) return null;
+  const previous = ytd - row[actual];
+  const next = row[deferred] ?? 0;
+  if (state.previous !== previous) state.previousMonth = month;
+  if (state.next !== next) state.nextMonth = month;
+  state.previous = previous;
+  state.next = next;
+  return ytd - next - state.sum - previous;
+}
+
+// Older imports store the user's choices instead of explicit deferred amounts.
+function legacyCost(actual, paid, state, choices, counts, month) {
   if (actual == null) return null;
   if (paid != null) {
     if (exceeds(paid, actual)) {
@@ -125,10 +153,12 @@ export function calculate(year, slots, through = 12) {
       if (slot.rows) person.forecast = row?.monthly ?? null;
       if (row) {
         const entry = {...row,rate:assignment.rate};
-        for (const {key,actual,paid} of components) {
+        for (const component of components) {
+          const {key,actual,paid} = component;
           const state = key === "cost" ? person : person.supplements[key];
           const choices = key === "cost" ? slot : slot.transfers?.[key];
-          entry[key] = currentCost(row[actual],row[paid],state,choices,period.eligible[key],m);
+          entry[key] = hasBreakdown(row) ? breakdownCost(row,component,state,m)
+            : legacyCost(row[actual],row[paid],state,choices,period.eligible[key],m);
         }
         person.months[m] = entry;
       } else if (!slot.rows && person.forecast != null) {
@@ -154,6 +184,10 @@ export function calculate(year, slots, through = 12) {
 
 export function prepareImport(year, slots, month, rows, ask) {
   const slot = {...slots[month], rows, takePrevious:false, takeNext:false};
+  if (hasBreakdown(rows[0])) {
+    delete slot.transfers;
+    return {...slots,[month]:slot};
+  }
   return chooseTransfers(year,{...slots,[month]:slot},month,ask,true);
 }
 

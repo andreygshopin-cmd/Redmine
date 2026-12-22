@@ -6,6 +6,73 @@ import {displayRubles} from "../src/redmine/static/payroll-tables.js";
 import {newKeyFile, readKeyFile, protect, reveal} from "../src/redmine/static/payroll-crypto.js";
 import {centerReport, overviewReport, staffReport, overheadField} from "../src/redmine/static/payroll-report.js";
 import {planTeamCosts, teamCostPayload} from "../src/redmine/static/payroll-teams.js";
+import {payrollColumns} from "../src/redmine/static/payroll-xlsx.js";
+
+test("two-row payroll headers map all four groups by caption and preserve the original layout",()=>{
+  const headers = [
+    "#","ФИО","ФИО в Redmine","Старт работы","Завершение работы","Должности","Ставка","Затраты в месяц на зарплату",
+    "Затраты с начала года"," В т. ч. проведено в текущем году","В т.ч. для выплаты в следующем году",
+    "Относим к АХЧ","Центр затрат","Роль на проекте",
+    "Дежур/Перер с начала года"," В т. ч. Дежур/Перер проведено в текущем году","В т.ч. Дежур/Перер для выплаты в следующем году",
+    "Бонусы с начала года"," В т. ч. бонусы проведено в текущем году","В т.ч. бонусы для выплаты в следующем году",
+    "Премии с начала года"," В т. ч. премии проведено в текущем году","В т.ч. премии для выплаты в следующем году",
+  ];
+  const columns = payrollColumns(new Map([...headers.entries()].reverse()),true);
+  assert.equal(columns.size,22);
+  assert.deepEqual([8,9,10,14,15,16,17,18,19,20,21,22].map(i=>columns.get(i)[0]),
+    ["paid","actual","salaryNext","extra","extraYtd","extraNext","bonus","bonusYtd","bonusNext","premium","premiumYtd","premiumNext"]);
+  assert.throws(()=>payrollColumns(headers.slice(0,-1).entries(),true),/Премии для выплаты/);
+  assert.throws(()=>payrollColumns([...headers,headers[10]].entries(),true),/для выплаты/);
+  assert.equal(payrollColumns(SOURCE.map(([,label])=>label).entries()).size,18);
+});
+
+test("explicit transfers use cumulative signed amounts separately for each employee and category",()=>{
+  const noPrompt = ()=>assert.fail("new imports do not need manual transfers");
+  const jan = {name:"A",center:"X",paid:-120,actual:-95,salaryNext:-5,
+    extra:-60,extraYtd:-40,extraNext:-4,bonus:100,bonusYtd:90,bonusNext:1,premium:-30,premiumYtd:-30,premiumNext:null};
+  const feb = {...jan,paid:-230,actual:-200,salaryNext:-12,
+    extra:-110,extraYtd:-85,extraNext:0,bonus:150,bonusYtd:130,bonusNext:8,premium:-90,premiumYtd:-80,premiumNext:-5};
+  const b = {name:"B",center:"Y",paid:-10,actual:0,salaryNext:null};
+  const first = prepareImport(2027,{},1,[jan,b],noPrompt);
+  const slots = prepareImport(2027,first,2,[feb],noPrompt);
+  const model = calculate(2027,JSON.parse(JSON.stringify(slots)));
+  const [a,other] = model.people;
+  assert.deepEqual([other.previous,other.months[1].cost,other.next],[-10,0,0]);
+  const report = staffReport(model.people,2027,2,true);
+  for (const [key,expected] of [
+    ["cost",[-30,-90,-98,-12,-230]],["extraCost",[-25,-36,-49,0,-110]],
+    ["bonusCost",[20,89,33,8,150]],["premiumCost",[-10,-30,-45,-5,-90]],
+  ]) {
+    const state = key==="cost" ? a : a.supplements[key];
+    assert.deepEqual([state.previous,a.months[1][key],a.months[2][key],state.next,
+      report.rows[0][report.columns.findIndex(c=>c.key==="annual"&&c.component===key)]],expected);
+    assert.deepEqual(model.periods[2].eligible[key],{previous:0,next:0});
+  }
+  const summary=overviewReport(model,2027);
+  assert.equal(summary.rows.find(row=>row.key==="combined").values[14],-290);
+  assert.deepEqual(centerReport(model,2027).totals.slice(16,21),[-110,150,-90,-12,-240]);
+  assert.deepEqual(calculate(2027,prepareImport(2027,slots,2,[feb],noPrompt)),calculate(2027,slots));
+  const revised = calculate(2027,prepareImport(2027,slots,1,[{...jan,actual:-85},b],noPrompt)).people[0];
+  assert.deepEqual([revised.previous,revised.months[1].cost,revised.months[2].cost,revised.next],[-30,-80,-108,-12]);
+});
+
+test("new imports preserve old months, deduct forecasts, reset zero transfers and skip blank groups",()=>{
+  const old = prepareImport(2027,{},1,[{name:"A",paid:-120,actual:-100,monthly:-40,bonus:-25,bonusYtd:-25}],()=>true);
+  const row = {name:"A",paid:-210,actual:-210,salaryNext:null,bonus:null,bonusYtd:null,bonusNext:null};
+  const mixed = prepareImport(2027,old,3,[row],()=>assert.fail());
+  const model = calculate(2027,mixed);
+  const [a] = model.people;
+  assert.deepEqual([a.previous,a.months[1].cost,a.months[2].cost,a.months[3].cost,a.next],[0,-120,-40,-50,0]);
+  assert.equal(a.months[3].bonusCost,null);
+  assert.equal(a.supplements.bonusCost.sum,-25);
+  const report = staffReport(model.people,2027,3,true);
+  assert.equal(report.columns.find(c=>c.month===1&&c.key==="bonusYtd").label,"Бонусы ЕСН_год");
+  assert.equal(report.columns.find(c=>c.month===3&&c.key==="salaryNext").label,"В т.ч. для выплаты в следующем году");
+  assert.equal(report.rows[0][report.columns.findIndex(c=>c.month===3&&c.key==="cost")],-50);
+  const replaced = prepareImport(2027,old,1,[row],()=>assert.fail());
+  assert.equal(replaced[1].transfers,undefined);
+  assert.equal(calculate(2027,replaced).people[0].months[1].cost,-210);
+});
 
 test("department styling follows the displayed Redmine name, month, and search",()=>{
   const rows = [{name:"Отдел",redmine:"  "},{name:"A",redmine:"Alice"}];
