@@ -65,7 +65,7 @@ def test_seed_and_company_consolidation(environment):
     assert company["summary"]["revenue_total"] == [32.34, 47.34, 54.34]
     assert company["summary"]["balance"] == [-47.66, -32.66, -25.66]
     assert company["summary"]["financial_result"] == company["summary"]["balance"]
-    assert all("financial_result" not in d["summary"] for d in data["directions"] if not d.get("company"))
+    assert all(d["summary"]["financial_result"] == d["summary"]["balance"] for d in data["directions"])
     assert company["team_annual_cost"] == -72
     alpha = data["directions"][0]
     assert alpha["summary"]["costs"] == [-60, 0, 0]
@@ -96,17 +96,22 @@ def test_company_financial_result_excludes_only_outside_decisions_by_confidence(
             "confidence": confidence, "amount": amount, "adjust_revenue": revenue,
         }})
         assert response.status_code == 200, response.text
-    summary = snapshot(client)["directions"][-1]["summary"]
+    a, b, consolidated = snapshot(client)["directions"]
+    assert a["summary"]["balance"] == [-23.66, -7.41, -7.41]
+    assert a["summary"]["financial_result"] == [-27.66, -11.41, -11.41]
+    assert b["summary"]["balance"] == [-12, -12, 4]
+    assert b["summary"]["financial_result"] == [-12, -12, -5]
+    summary = consolidated["summary"]
     assert summary["balance"] == [-43.66, -33.41, -18.41]
     assert summary["financial_result"] == [-47.66, -31.41, -25.41]
     filtered = snapshot(client, confidence="medium")["directions"][-1]["summary"]
     assert filtered["balance"] == [-72, -61.75, -61.75]
     assert filtered["financial_result"] == [-72, -55.75, -55.75]
     book = load_workbook(BytesIO(client.get("/api/year-model/export?year=2027").content))
-    assert list(book["Резюме"].values)[-2:] == [
-        ("Компания", "Баланс", *summary["balance"]),
-        ("Компания", "Финансовый результат", *summary["financial_result"]),
-    ]
+    rows = list(book["Резюме"].values)
+    for direction in (a, b, consolidated):
+        i = rows.index((direction["name"], "Баланс", *direction["summary"]["balance"]))
+        assert rows[i + 1] == (direction["name"], "Финансовый результат", *direction["summary"]["financial_result"])
 
 
 def test_reference_balance_and_decisions():

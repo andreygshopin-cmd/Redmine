@@ -220,9 +220,10 @@ def allocate_team_costs(directions, teams):
                 # All direct company teams, including both signed transfers, exactly once.
                 company_costs = [a + b for a, b in zip(company_costs, values)]
             else:
-                # Ordinary teams and both signed staff transfers, January to December.
                 salaries = [a + b for a, b in zip(salaries, values[1:-1])]
-        payroll[direction["id"]] = [max(0, -int(value.scaleb(6))) for value in salaries]
+        # Adjacent adjustments are allocated by January and full-year payroll, not by their own amounts.
+        bases = [salaries[0], *salaries, sum(salaries)]
+        payroll[direction["id"]] = [max(0, -int(value.scaleb(6))) for value in bases]
     if distribution:
         costs[distribution] = [-value for value in company_costs]
     percent = {team["id"]: [] for team in recipients}
@@ -230,14 +231,14 @@ def allocate_team_costs(directions, teams):
     if not recipients and any(not d.get("company") for d in directions):
         # A snapshot from before the direction rows were introduced.
         return costs, percent, unallocated
-    for month, amount in enumerate(company_costs[1:-1], 1):
-        weights = [payroll[team["direction_id"]][month - 1] for team in recipients]
+    for period, amount in enumerate(company_costs):
+        weights = [payroll[team["direction_id"]][period] for team in recipients]
         total = sum(weights)
         if not total and amount and distribution:
             # Keep the expense in the financial summary, outside direction totals.
-            unallocated[month] = amount
+            unallocated[period] = amount
         for team, weight, share in zip(recipients, weights, split_overhead(amount, weights)):
-            costs[team["id"]][month] = share
+            costs[team["id"]][period] = share
             percent[team["id"]].append(100 * weight / total if total else 0)
     return costs, percent, unallocated
 
@@ -252,8 +253,6 @@ def summarize(items, confidence, *, year, without_crm=False):
             grouped[item["direction_id"]].append(item)
     amounts, percent, unallocated = allocate_team_costs(directions, grouped)
     zero = Decimal(0)
-    # Signed amounts included in the company balance but outside the plan year.
-    outside_year = [zero, zero, zero]
     for direction in directions:
         children = [item for item in items if item.get("direction_id") == direction["id"]]
         teams = []
@@ -265,7 +264,8 @@ def summarize(items, confidence, *, year, without_crm=False):
             team = {**item, "calculated": calculated, **period_fields(values),
                     "annual_cost": float(sum(values, zero))}
             if item["id"] in percent:
-                team["overhead_percent"] = percent[item["id"]]
+                shares = percent[item["id"]]
+                team.update(previous_year_percent=shares[0], overhead_percent=shares[1:-1], next_year_percent=shares[-1])
             teams.append(team)
         events = sorted([{**item, "has_crm": year_model_crm.has_crm_reference(item)}
                          for item in children if item["kind"] in {"topic", "decision"}
@@ -273,7 +273,7 @@ def summarize(items, confidence, *, year, without_crm=False):
         if without_crm:
             events = [event for event in events if not event["has_crm"]]
         costs = [sum(periods, zero), zero, zero]
-        outside_year[0] += periods[0] + periods[-1]
+        outside_year = [periods[0] + periods[-1], zero, zero]
         revenue = [zero, zero, zero]
         decisions = [zero, zero, zero]
         for event in events:
@@ -293,17 +293,21 @@ def summarize(items, confidence, *, year, without_crm=False):
                 revenue[bucket] += amount
         direction.update(teams=teams, events=events, period_costs=periods,
                          summary={"target": [money(direction["target"]), zero, zero],
-                                  "costs": costs, "revenue": revenue, "decisions": decisions})
+                                  "costs": costs, "revenue": revenue, "decisions": decisions,
+                                  "outside_year": outside_year})
     company = next((direction for direction in directions if direction.get("company")), None)
     if company:
-        company["unallocated_months"] = list(unallocated)
+        company["unallocated_months"] = [p for p in unallocated if 1 <= p <= len(MONTHS)]
+        adjacent_years = {0: year - 1, len(MONTHS) + 1: year + 1}
+        company["unallocated_years"] = [adjacent_years[p] for p in unallocated if p in adjacent_years]
         company["summary"]["costs"][0] += sum(unallocated.values(), zero)
+        company["summary"]["outside_year"][0] += sum((unallocated.get(p, zero) for p in adjacent_years), zero)
         # "Затраты всех команд" is strictly the sum of non-company direction totals.
         company["period_costs"] = [zero] * len(company["period_costs"])
         for direction in directions:
             if direction is company:
                 continue
-            for key in ("target", "costs", "revenue", "decisions"):
+            for key in ("target", "costs", "revenue", "decisions", "outside_year"):
                 company["summary"][key] = [a + b for a, b in zip(company["summary"][key], direction["summary"][key])]
             company["period_costs"] = [a + b for a, b in zip(company["period_costs"], direction["period_costs"])]
     for direction in directions:
@@ -316,10 +320,8 @@ def summarize(items, confidence, *, year, without_crm=False):
             summary["balance"].append(balance)
             revenue_total += summary["revenue"][index]
             summary["revenue_total"].append(revenue_total)
-        if direction is company:
-            summary["financial_result"] = [
-                total - excluded for total, excluded in zip(summary["balance"], accumulate(outside_year))
-            ]
+        excluded = accumulate(summary.pop("outside_year"))
+        summary["financial_result"] = [total - other_years for total, other_years in zip(summary["balance"], excluded)]
         direction["summary"] = {key: [float(value) for value in values] for key, values in summary.items()}
         periods = direction.pop("period_costs")
         direction.update(period_fields(periods), team_annual_cost=float(sum(periods, zero)))
@@ -852,12 +854,11 @@ def register_year_model(app, require_user, has_roles, render_html):
             directions.append([direction["name"], float(money(direction["target"])), direction.get("note", ""),
                                "Да" if direction.get("attention") else "Нет"])
             for key, label in [("target", "Цель по выручке"), ("costs", "Затраты"), ("revenue", "Выручка"),
-                               ("revenue_total", "Выручка (нар. итог)"), ("balance", "Баланс")]:
+                               ("revenue_total", "Выручка (нар. итог)"), ("balance", "Баланс"),
+                               ("financial_result", "Финансовый результат")]:
                 values = [None if index > 0 and (key == "target" or key == "costs" and value == 0) else value
                           for index, value in enumerate(direction["summary"][key])]
                 summary.append([direction["name"], label, *values])
-            if direction.get("company"):
-                summary.append([direction["name"], "Финансовый результат", *direction["summary"]["financial_result"]])
             for item in direction["teams"]:
                 teams.append([direction["name"], item["name"], item["previous_year_cost"], *item["monthly_costs"], item["next_year_cost"],
                               item["annual_cost"], item.get("note", ""), "Да" if item.get("attention") else "Нет"])

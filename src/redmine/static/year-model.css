@@ -210,13 +210,14 @@ button.team-cost:hover{background:#eaf3f8;color:var(--blue)}
 .summary-table th:first-child,.summary-table td:first-child{text-align:left;width:40%;font-size:13px;line-height:1.25}
 .summary-table .revenue_total td{background:#f5f8fa;font-weight:500}
 .summary-table thead th{font-size:13px;font-weight:500;color:var(--muted);background:#f4f8fa}
-.summary-table .balance td{font-weight:600;color:var(--blue);background:#edf5f8;border-bottom:0}
+.summary-table .balance td,.summary-table .financial_result td{font-weight:600;color:var(--blue);background:#edf5f8;border-bottom:0}
+.summary-table .financial_result td{background:#dcebf3}
 .negative{color:#a4483e!important}
 .company{border-top:3px solid var(--blue)}
 .company .lane-label,.company .lane-summary{background:#eef5f8}
 .company .direction-name{font-size:19px}
 .company .summary-table .balance td,.company .summary-table .financial_result td{background:var(--blue);color:#fff!important}
-.company .summary-table .financial_result td{background:#48718d;font-weight:600;border-bottom:0}
+.company .summary-table .financial_result td{background:#48718d}
 .company .timeline{background-color:#f6fafc}
 .company .team-costs{background:#edf5f8}
 .lane .lane-total{background:#e4eff5;border-top:1px solid #b6cedb;font-weight:600;color:var(--blue)}
@@ -409,17 +410,15 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 .is-collapsed .direction-export{display:none}
 .direction-meta{margin-left:32px}
 .lane-actions{margin-left:32px}
-.is-collapsed .direction-label{min-height:0;height:44px;padding:8px 10px;flex:initial}
+.is-collapsed .direction-label{min-height:0;height:88px;padding:8px 10px;flex:initial;justify-content:center}
 .is-collapsed .direction-heading{align-items:center;height:28px}
 .is-collapsed .direction-name{font-size:14px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .is-collapsed .direction-meta,.is-collapsed .lane-actions,.is-collapsed .team-name{display:none}
-.is-collapsed .direction-summary{height:44px;padding:0 8px}
+.is-collapsed .direction-summary{height:88px;padding:0 8px}
 .is-collapsed .team-total-row{display:none}
 .is-collapsed .summary-table tr:not(.balance):not(.financial_result){display:none}
 .is-collapsed .summary-table td{height:44px;padding-top:0;padding-bottom:0}
-.company.is-collapsed :is(.direction-label,.direction-summary,.mini-months){height:88px}
-.company.is-collapsed .direction-label{justify-content:center}
-.mini-months{display:grid;grid-template-columns:repeat(var(--periods),minmax(0,1fr));height:44px}
+.mini-months{display:grid;grid-template-columns:repeat(var(--periods),minmax(0,1fr));height:88px}
 .mini-month{display:flex;align-items:center;justify-content:center}
 .month-count{min-width:22px;padding:1px 5px;border-radius:4px;background:#e9f3f8;color:var(--blue);font-size:13px;text-align:center}
 #viewStatus{font-size:14px;color:var(--muted);margin:8px 0}

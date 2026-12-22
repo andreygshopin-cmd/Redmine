@@ -16,14 +16,14 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
   const months = ["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"];
   const shortMonths = ["янв","фев","мар","апр","май","июн","июл","авг","сен","окт","ноя","дек"];
   const costPeriods = [
-    {key:"previous_year_cost",offset:-1},
+    {key:"previous_year_cost",percent:"previous_year_percent",basis:"январь года плана",offset:-1},
     ...months.map((label,index)=>({month:index+1,label})),
-    {key:"next_year_cost",offset:1},
+    {key:"next_year_cost",percent:"next_year_percent",basis:"12 месяцев года плана",offset:1},
   ];
   const periodLabel = period => period.month ? `${period.label} ${model.year}` : `${model.year + period.offset} год`;
   const periodCost = (team,period) => period.month ? teamCosts(team)[period.month-1] : team[period.key] ?? 0;
   const costFormulas = {
-    direction_overhead: "С января по декабрь распределяем затраты всех команд «Компании» пропорционально зарплате направлений за месяц. В зарплату входят обычные команды и оба перевода сотрудников со знаком. Суммы соседних лет не распределяются.",
+    direction_overhead: "Распределяем затраты «Компании» пропорционально зарплатным затратам направлений с учётом переводов сотрудников. Для каждого месяца берём затраты этого месяца, для предыдущего года — января года плана, для следующего — сумму за 12 месяцев года плана.",
     overhead_distribution: "Складываем затраты всех остальных команд «Компании», включая «Накладные», «АХЧ» и оба перевода сотрудников. Показываем результат с противоположным знаком.",
   };
   let model = null, editing = null, controller = null, currentQuery = "", busy = false;
@@ -340,11 +340,10 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
   }
   function summaryTable(summary) {
     const rows = [["target","Цель по выручке"],["costs","Затраты"],["revenue","Выручка"],["revenue_total","Выручка (нар. итог)"]];
-    rows.push(["balance","Баланс"]);
-    if (summary.financial_result) rows.push(["financial_result","Финансовый результат"]);
+    rows.push(["balance","Баланс"],["financial_result","Финансовый результат"]);
     return `<table class="summary-table"><tbody>${rows.map(([key,label]) => `<tr class="${key}"><td>${label}</td>${summary[key].map((value,index) => `<td class="${value < 0 ? 'negative' : ''}">${index > 0 && (key === 'target' || key === 'costs' && value === 0) ? '' : fmt(value)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
   }
-  function eventLayout(events, year, company) {
+  function eventLayout(events, year) {
     const rows = [], placements = [];
     const width = $("monthHeaders").getBoundingClientRect().width || 840;
     const span = Math.min(6/costPeriods.length, Math.max(2/costPeriods.length, 170/width));
@@ -360,7 +359,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       rows[row] = end;
       placements.push({event,start,anchor,row,span});
     }
-    return {placements,height:Math.max(company ? 268 : 228,rows.length*92+20)};
+    return {placements,height:Math.max(268,rows.length*92+20)};
   }
   function periodHeader(period) {
     if (!period.month) {
@@ -379,8 +378,8 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       if (team.calculated) {
         let formula = "Сумма всех остальных команд «Компании» с обратным знаком";
         if (team.team_role === "direction_overhead") {
-          if (!period.month) return '<span class="team-cost" title="За соседние годы распределения нет"></span>';
-          formula = `Доля затрат на зарплату за месяц — ${fmt(team.overhead_percent[period.month-1])} %`;
+          const share = period.month ? team.overhead_percent[period.month-1] : team[period.percent];
+          formula = `Доля затрат на зарплату за ${period.basis || "месяц"} — ${fmt(share)} %`;
         }
         const detail = `${label} · ${value} млн ₽ · ${formula}`;
         return `<span class="team-cost" aria-label="${detail}" title="${detail}">${value}</span>`;
@@ -390,7 +389,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     return `<div class="team-costs ${totalLabel ? 'lane-total' : team.calculated ? 'calculated-costs' : ''}">${cells.join("")}</div>`;
   }
   function lane(direction) {
-    const layout = eventLayout(direction.events, model.year, direction.company);
+    const layout = eventLayout(direction.events, model.year);
     const title = direction.company ? "Сводка по всем направлениям" : `${direction.teams.length} команд · ${direction.events.length} событий`;
     const actions = isHistorical()
       ? '<button data-today title="Исторический срез доступен только для просмотра">Открыть на сегодня</button>'
@@ -450,9 +449,11 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       $("overview").innerHTML = metrics.map(([label,value,...notes])=>`<div class="metric"><span class="metric-label">${label}</span><span class="metric-value">${value}</span>${notes.map(note=>`<small>${note}</small>`).join("")}</div>`).join("");
     }
     const messages = [];
-    if (company?.unallocated_months?.length) {
-      const labels = company.unallocated_months.map(month => months[month-1].toLowerCase());
-      messages.push(`За ${labels.join(", ")} у направлений нет затрат на зарплату. Расходы «Компании» за эти месяцы учтены в финансовой сводке, но не вошли в строку «Затраты всех команд».`);
+    if (company?.unallocated_months?.length || company?.unallocated_years?.length) {
+      const labels = costPeriods.filter(period => period.month
+        ? company.unallocated_months.includes(period.month)
+        : company.unallocated_years.includes(model.year + period.offset)).map(periodLabel);
+      messages.push(`Нет зарплатной базы для распределения за периоды: ${labels.join(", ")}. Суммы «Компании» учтены в балансе, но не распределены и не вошли в строку «Затраты всех команд».`);
     }
     if (isHistorical()) messages.push('Исторический срез доступен только для просмотра. <button id="openToday" class="button">Открыть на сегодня</button>');
     if (!model.directions.length) messages.push(`На выбранную дату данных за ${model.year} год нет. Предварительное заполнение находится в 2027 году.${model.year !== 2027 ? ' <button id="openSeedYear" class="button">Открыть 2027</button>' : ''}`);

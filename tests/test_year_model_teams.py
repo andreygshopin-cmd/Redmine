@@ -29,7 +29,6 @@ def edit_cost(client, direction_id, name, amount, month=1, copy_forward=True):
 def allocated(direction):
     row, = [team for team in direction["teams"] if team.get("team_role") == "direction_overhead"]
     assert row["calculated"] and row["name"] == "Накладные и АХЧ"
-    assert row["previous_year_cost"] == row["next_year_cost"] == 0
     return row
 
 
@@ -91,9 +90,10 @@ def test_company_office_and_overhead_transfer_recalculates_distribution(environm
     assert (distribution["previous_year_cost"], distribution["next_year_cost"]) == (-0.2, 0.3)
     assert allocated(alpha)["monthly_costs"] == [-2.708333] + [-2] * 11
     assert allocated(beta)["monthly_costs"] == [-0.541667] + [-0.4] * 11
-    assert after["team_annual_cost"] == -101.65
-    assert after["summary"]["costs"] == [-109.65, 0, 0]
-    assert after["summary"]["balance"] == [-77.31, -62.31, -55.31]
+    assert after["team_annual_cost"] == -101.75
+    assert after["summary"]["costs"] == [-109.75, 0, 0]
+    assert after["summary"]["balance"] == [-77.41, -62.41, -55.41]
+    assert after["summary"]["financial_result"] == [-77.31, -62.31, -55.31]
 
 
 def test_overhead_is_independent_of_named_teams_and_checks_revision(environment):
@@ -219,12 +219,63 @@ def test_adjacent_years_distribution_and_validation(environment):
     assert edit_team(client, company["id"], "Накладные", previous_year_cost="-1,3", next_year_cost="0,6").status_code == 200
     assert edit_team(client, company["id"], "АХЧ", previous_year_cost="-0,1", next_year_cost="-0,2").status_code == 200
     alpha, beta, current = snapshot(client)["directions"]
-    assert allocated(alpha)["annual_cost"] == allocated(beta)["annual_cost"] == 0
+    assert [allocated(d)["previous_year_cost"] for d in (alpha, beta)] == [-1.166667, -0.233333]
+    assert [allocated(d)["next_year_cost"] for d in (alpha, beta)] == [0.333333, 0.066667]
     calculated = next(team for team in current["teams"] if team["calculated"])
     assert (calculated["previous_year_cost"], calculated["next_year_cost"]) == (1.4, -0.4)
     assert calculated["annual_cost"] == 1
-    assert current["previous_year_cost"] == current["next_year_cost"] == 0
-    assert current["summary"] == company["summary"]
+    assert (current["previous_year_cost"], current["next_year_cost"]) == (-1.4, 0.4)
+    assert current["summary"]["balance"] == [-48.66, -33.66, -26.66]
+    assert current["summary"]["financial_result"] == company["summary"]["balance"]
+
+
+def test_adjacent_overhead_uses_january_and_annual_payroll_not_adjacent_amounts(environment):
+    client, _, _ = environment
+    alpha, beta, company = snapshot(client)["directions"]
+    # January 3:3, February to December 5:3; annual shares differ from the mean of monthly shares.
+    assert edit_cost(client, alpha["id"], "Отдали другим направлениям", "2", 1, False).status_code == 200
+    assert edit_cost(client, beta["id"], "Сотрудники с других направлений", "-2", 1, False).status_code == 200
+    assert edit_cost(client, beta["id"], "Team 2", "-3", 2).status_code == 200
+    assert edit_team(client, company["id"], "Накладные", previous_year_cost="-2", next_year_cost="-9.4").status_code == 200
+    a, b, c = snapshot(client)["directions"]
+    for direction, share in [(a, 58), (b, 36)]:
+        row = allocated(direction)
+        assert row["previous_year_cost"] == -1
+        assert row["previous_year_percent"] == row["overhead_percent"][0] == 50
+        assert row["next_year_cost"] == -share / 10
+        assert row["next_year_percent"] == pytest.approx(100 * share / 94)
+        assert row["monthly_costs"] == [0] * 12
+    assert c["unallocated_years"] == []
+    assert c["team_annual_cost"] == -105.4
+    assert a["summary"]["financial_result"] == [-25.66, -10.66, -10.66]
+    assert b["summary"]["financial_result"] == [-36, -36, -29]
+    assert c["summary"]["financial_result"] == [-69.66, -54.66, -47.66]
+    assert edit_team(client, beta["id"], "Team 2", previous_year_cost="-90", next_year_cost="100").status_code == 200
+    updated = snapshot(client)["directions"]
+    assert [allocated(d) for d in updated[:2]] == [allocated(a), allocated(b)]
+    assert [d["summary"]["financial_result"] for d in updated] == [
+        d["summary"]["financial_result"] for d in (a, b, c)]
+
+
+def test_adjacent_overhead_without_payroll_stays_in_company_balance_only(environment):
+    client, _, _ = environment
+    alpha, beta, company = snapshot(client)["directions"]
+    assert edit_team(client, company["id"], "АХЧ", previous_year_cost="-2", next_year_cost="-6").status_code == 200
+    for d, amount in [(alpha, "5"), (beta, "1")]:
+        assert edit_cost(client, d["id"], "Отдали другим направлениям", amount, 1, False).status_code == 200
+    a, b, c = snapshot(client)["directions"]
+    assert c["unallocated_years"] == [2026] and not c["unallocated_months"]
+    assert [allocated(d)["previous_year_cost"] for d in (a, b)] == [0, 0]
+    assert [allocated(d)["next_year_cost"] for d in (a, b)] == [-5, -1]
+    assert c["summary"]["balance"][0] == -49.66
+    assert c["summary"]["financial_result"][0] == -41.66
+    for d, amount in [(alpha, "5"), (beta, "1")]:
+        assert edit_cost(client, d["id"], "Отдали другим направлениям", amount).status_code == 200
+    a, b, c = snapshot(client)["directions"]
+    assert c["unallocated_years"] == [2026, 2028]
+    assert [allocated(d)["annual_cost"] for d in (a, b)] == [0, 0]
+    assert c["summary"]["balance"][0] == 16.34
+    assert c["summary"]["financial_result"][0] == 24.34
 
 
 def test_existing_and_new_directions_have_exact_required_rows(environment):
@@ -262,7 +313,8 @@ def test_company_office_rename_preserves_costs_and_history(environment, has_role
     current = snapshot(client)
     assert len(current["items"]) == len(plan["items"])
     company = current["directions"][-1]
-    assert company["summary"]["costs"] == [-93, 0, 0]
+    assert company["summary"]["costs"] == [-92, 0, 0]
+    assert company["summary"]["financial_result"][0] == -60.66
     assert company["monthly_costs"] == [-7] * 11 + [-8]
     renamed, = [team for team in company["teams"] if team["name"] == "АХЧ"]
     assert renamed["id"] == office["id"] and renamed["revision"] == 2
@@ -441,16 +493,18 @@ def test_company_total_is_sum_of_direction_subtotals_and_exports_each_period(env
     assert a["monthly_costs"] == [-9] * 11 + [-4]
     assert b["monthly_costs"] == [-1.8] * 11 + [-0.8]
     assert c["monthly_costs"] == [-10.8] * 11 + [-4.8]
-    assert (c["previous_year_cost"], c["next_year_cost"]) == (-1.5, 0.25)
-    assert [d["team_annual_cost"] for d in (a, b, c)] == [-104.5, -20.35, -124.85]
-    assert c["summary"]["costs"] == [-132.85, 0, 0]
-    assert snapshot(client, confidence="")["directions"][-1]["team_annual_cost"] == -124.85
+    assert (c["previous_year_cost"], c["next_year_cost"]) == (-3.5, 3.25)
+    assert [d["team_annual_cost"] for d in (a, b, c)] == [-103.666667, -20.183333, -123.85]
+    assert c["summary"]["costs"] == [-131.85, 0, 0]
+    assert snapshot(client, confidence="")["directions"][-1]["team_annual_cost"] == -123.85
     sheet = load_workbook(BytesIO(client.get("/api/year-model/export?year=2027").content))["Команды"]
     rows = list(sheet.values)
     totals = [i for i, row in enumerate(rows) if row[1] in ("Итого", "Затраты всех команд")]
     assert [rows[i][1] for i in totals] == ["Итого", "Итого", "Затраты всех команд"]
     for d, i in zip((a, b, c), totals):
         assert rows[i-1][1] == ("Распределяем по другим направлениям" if d["company"] else "Накладные и АХЧ")
+        if not d.get("company"):
+            assert (rows[i-1][2], rows[i-1][15]) == (allocated(d)["previous_year_cost"], allocated(d)["next_year_cost"])
         assert rows[i][0] == d["name"]
         assert rows[i][2:17] == (d["previous_year_cost"], *d["monthly_costs"], d["next_year_cost"], d["team_annual_cost"])
         assert sheet.cell(i+1, 2).font.bold
