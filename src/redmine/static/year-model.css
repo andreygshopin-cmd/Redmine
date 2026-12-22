@@ -135,9 +135,8 @@ main{padding:22px 24px 36px}
 .metric{display:grid;grid-template-columns:minmax(min-content,max-content) fit-content(48%);place-content:center start;column-gap:12px;padding:7px 12px;line-height:1.25;background:#fff;border:1px solid var(--line);border-radius:8px;border-top:3px solid #cadbe5}
 .metric:last-child{background:var(--blue);border-color:var(--blue);color:#fff}
 .metric:last-child .metric-value{grid-row-end:4}
-.metric-label{font-size:14px;display:block}
-.metric:not(:last-child) .metric-label{color:var(--text);font-weight:700}
-.metric:last-child .metric-label{color:#d7e8f0}
+.metric-label{font-size:14px;display:block;color:var(--text);font-weight:700}
+.metric:last-child .metric-label{color:#fff}
 .metric-value{grid-area:1/2/3/3;align-self:center;font-size:clamp(22px,1.8vw,28px);line-height:1.15;font-weight:600;letter-spacing:-.8px;font-variant-numeric:tabular-nums}
 .metric small{font-size:13px;color:var(--muted);display:block}
 .metric:last-child small{color:#d7e8f0;font-variant-numeric:tabular-nums}
@@ -146,7 +145,7 @@ main{padding:22px 24px 36px}
   .metric-label{font-size:13px}
   .metric small{font-size:12px}
 }
-@media(max-width:1149px){
+@media(max-width:1179px){
   .overview{grid-template-columns:repeat(4,auto)}
   .metric:last-child{grid-column:1/-1;justify-self:start}
 }
