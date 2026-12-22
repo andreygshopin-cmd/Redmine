@@ -340,7 +340,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
   }
   function summaryTable(summary) {
     const rows = [["target","Цель по выручке"],["costs","Затраты"],["revenue","Выручка"],["revenue_total","Выручка (нар. итог)"]];
-    rows.push(["balance","Баланс"],["financial_result","Финансовый результат"]);
+    rows.push(["balance","Баланс"],["financial_result","Фин. результат"]);
     return `<table class="summary-table"><tbody>${rows.map(([key,label]) => `<tr class="${key}"><td>${label}</td>${summary[key].map((value,index) => `<td class="${value < 0 ? 'negative' : ''}">${index > 0 && (key === 'target' || key === 'costs' && value === 0) ? '' : fmt(value)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
   }
   function eventLayout(events, year) {
@@ -444,7 +444,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
         ["Затраты",fmt(s.costs.reduce((a,b)=>a+b,0)),"Команды и решения"],
         ["Выручка",fmt(s.revenue[0]),"Высокая + факт"],
         ["Потенциал",fmt(s.revenue[1]+s.revenue[2]),"Средняя + низкая"],
-        ["Баланс компании / Финансовый результат",pair(0),`Со средними: ${pair(1)}`,`С низкими: ${pair(2)}`],
+        ["Баланс компании / Фин. результат",pair(0),`Со средними: ${pair(1)}`,`С низкими: ${pair(2)}`],
       ];
       $("overview").innerHTML = metrics.map(([label,value,...notes])=>`<div class="metric"><span class="metric-label">${label}</span><span class="metric-value">${value}</span>${notes.map(note=>`<small>${note}</small>`).join("")}</div>`).join("");
     }

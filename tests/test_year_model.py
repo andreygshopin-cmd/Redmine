@@ -111,7 +111,7 @@ def test_company_financial_result_excludes_only_outside_decisions_by_confidence(
     rows = list(book["Резюме"].values)
     for direction in (a, b, consolidated):
         i = rows.index((direction["name"], "Баланс", *direction["summary"]["balance"]))
-        assert rows[i + 1] == (direction["name"], "Финансовый результат", *direction["summary"]["financial_result"])
+        assert rows[i + 1] == (direction["name"], "Фин. результат", *direction["summary"]["financial_result"])
 
 
 def test_reference_balance_and_decisions():

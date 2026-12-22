@@ -855,7 +855,7 @@ def register_year_model(app, require_user, has_roles, render_html):
                                "Да" if direction.get("attention") else "Нет"])
             for key, label in [("target", "Цель по выручке"), ("costs", "Затраты"), ("revenue", "Выручка"),
                                ("revenue_total", "Выручка (нар. итог)"), ("balance", "Баланс"),
-                               ("financial_result", "Финансовый результат")]:
+                               ("financial_result", "Фин. результат")]:
                 values = [None if index > 0 and (key == "target" or key == "costs" and value == 0) else value
                           for index, value in enumerate(direction["summary"][key])]
                 summary.append([direction["name"], label, *values])
