@@ -197,6 +197,7 @@ def test_adjacent_years_are_signed_independent_and_versioned(environment):
     assert company["team_annual_cost"] == -74
     assert company["summary"]["costs"] == [-82, 0, 0]
     assert company["summary"]["balance"] == [-49.66, -34.66, -27.66]
+    assert company["summary"]["financial_result"] == [-47.66, -32.66, -25.66]
     assert snapshot(client, as_of="2026-01-02")["directions"][0] == alpha
     assert edit_cost(client, alpha["id"], team["name"], "-4", month=11).status_code == 200
     assert edit_team(client, alpha["id"], team["name"], note="Updated").status_code == 200

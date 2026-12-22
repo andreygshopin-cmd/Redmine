@@ -6,6 +6,7 @@ from copy import copy
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
+from itertools import accumulate
 import json
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -251,6 +252,8 @@ def summarize(items, confidence, *, year, without_crm=False):
             grouped[item["direction_id"]].append(item)
     amounts, percent, unallocated = allocate_team_costs(directions, grouped)
     zero = Decimal(0)
+    # Signed amounts included in the company balance but outside the plan year.
+    outside_year = [zero, zero, zero]
     for direction in directions:
         children = [item for item in items if item.get("direction_id") == direction["id"]]
         teams = []
@@ -270,6 +273,7 @@ def summarize(items, confidence, *, year, without_crm=False):
         if without_crm:
             events = [event for event in events if not event["has_crm"]]
         costs = [sum(periods, zero), zero, zero]
+        outside_year[0] += periods[0] + periods[-1]
         revenue = [zero, zero, zero]
         decisions = [zero, zero, zero]
         for event in events:
@@ -277,12 +281,15 @@ def summarize(items, confidence, *, year, without_crm=False):
             if bucket is None:
                 continue
             amount = event_amount(event["kind"], event["amount"])
+            in_year = date.fromisoformat(event["expected_date"]).year == year
             if event["kind"] == "decision":
                 totals = revenue if event.get("adjust_revenue", False) else costs
                 totals[bucket] += amount
+                if not in_year:
+                    outside_year[bucket] += amount
                 # Compatibility subtotal; already included in either revenue or costs.
                 decisions[bucket] += amount
-            elif date.fromisoformat(event["expected_date"]).year == year:
+            elif in_year:
                 revenue[bucket] += amount
         direction.update(teams=teams, events=events, period_costs=periods,
                          summary={"target": [money(direction["target"]), zero, zero],
@@ -309,6 +316,10 @@ def summarize(items, confidence, *, year, without_crm=False):
             summary["balance"].append(balance)
             revenue_total += summary["revenue"][index]
             summary["revenue_total"].append(revenue_total)
+        if direction is company:
+            summary["financial_result"] = [
+                total - excluded for total, excluded in zip(summary["balance"], accumulate(outside_year))
+            ]
         direction["summary"] = {key: [float(value) for value in values] for key, values in summary.items()}
         periods = direction.pop("period_costs")
         direction.update(period_fields(periods), team_annual_cost=float(sum(periods, zero)))
@@ -845,6 +856,8 @@ def register_year_model(app, require_user, has_roles, render_html):
                 values = [None if index > 0 and (key == "target" or key == "costs" and value == 0) else value
                           for index, value in enumerate(direction["summary"][key])]
                 summary.append([direction["name"], label, *values])
+            if direction.get("company"):
+                summary.append([direction["name"], "Финансовый результат", *direction["summary"]["financial_result"]])
             for item in direction["teams"]:
                 teams.append([direction["name"], item["name"], item["previous_year_cost"], *item["monthly_costs"], item["next_year_cost"],
                               item["annual_cost"], item.get("note", ""), "Да" if item.get("attention") else "Нет"])

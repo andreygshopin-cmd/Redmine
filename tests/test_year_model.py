@@ -64,6 +64,8 @@ def test_seed_and_company_consolidation(environment):
     assert company["summary"]["revenue"] == [32.34, 15, 7]
     assert company["summary"]["revenue_total"] == [32.34, 47.34, 54.34]
     assert company["summary"]["balance"] == [-47.66, -32.66, -25.66]
+    assert company["summary"]["financial_result"] == company["summary"]["balance"]
+    assert all("financial_result" not in d["summary"] for d in data["directions"] if not d.get("company"))
     assert company["team_annual_cost"] == -72
     alpha = data["directions"][0]
     assert alpha["summary"]["costs"] == [-60, 0, 0]
@@ -75,6 +77,36 @@ def test_seed_and_company_consolidation(environment):
     assert len(snapshot(client)["items"]) == len(data["items"]) == 22
     assert client.post("/api/year-model/import", json=sample_import()).json()["already_imported"] is True
     assert len(snapshot(client)["items"]) == 22
+
+
+def test_company_financial_result_excludes_only_outside_decisions_by_confidence(environment):
+    from openpyxl import load_workbook
+
+    client, _, _ = environment
+    alpha, beta, company = snapshot(client)["directions"]
+    for direction, day, confidence, amount, revenue in [
+        (alpha, "2026-12-31", "fact", "4", True),
+        (company, "2028-01-01", "medium", "-6", False),
+        (beta, "2026-11-01", "low", "9", True),
+        (alpha, "2027-01-01", "medium", "1.25", True),
+        (company, "2027-12-31", "low", "-1", False),
+    ]:
+        response = client.post("/api/year-model/items", json={"year": 2027, "kind": "decision", "data": {
+            "direction_id": direction["id"], "name": day, "expected_date": day,
+            "confidence": confidence, "amount": amount, "adjust_revenue": revenue,
+        }})
+        assert response.status_code == 200, response.text
+    summary = snapshot(client)["directions"][-1]["summary"]
+    assert summary["balance"] == [-43.66, -33.41, -18.41]
+    assert summary["financial_result"] == [-47.66, -31.41, -25.41]
+    filtered = snapshot(client, confidence="medium")["directions"][-1]["summary"]
+    assert filtered["balance"] == [-72, -61.75, -61.75]
+    assert filtered["financial_result"] == [-72, -55.75, -55.75]
+    book = load_workbook(BytesIO(client.get("/api/year-model/export?year=2027").content))
+    assert list(book["Резюме"].values)[-2:] == [
+        ("Компания", "Баланс", *summary["balance"]),
+        ("Компания", "Финансовый результат", *summary["financial_result"]),
+    ]
 
 
 def test_reference_balance_and_decisions():
@@ -315,6 +347,7 @@ def test_events_can_use_dates_outside_plan_year(environment, kind, expected_date
     event = next(event for direction in plan["directions"] for event in direction["events"] if event["id"] == item_id)
     assert event["expected_date"] == expected_date
     assert event["year"] == 2027
+    assert plan["directions"][-1]["summary"]["financial_result"] == before[-1]["summary"]["balance"]
     if kind == "topic":
         assert [d["summary"] for d in plan["directions"]] == [d["summary"] for d in before]
     else:

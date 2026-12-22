@@ -341,9 +341,10 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
   function summaryTable(summary) {
     const rows = [["target","Цель по выручке"],["costs","Затраты"],["revenue","Выручка"],["revenue_total","Выручка (нар. итог)"]];
     rows.push(["balance","Баланс"]);
+    if (summary.financial_result) rows.push(["financial_result","Финансовый результат"]);
     return `<table class="summary-table"><tbody>${rows.map(([key,label]) => `<tr class="${key}"><td>${label}</td>${summary[key].map((value,index) => `<td class="${value < 0 ? 'negative' : ''}">${index > 0 && (key === 'target' || key === 'costs' && value === 0) ? '' : fmt(value)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
   }
-  function eventLayout(events, year) {
+  function eventLayout(events, year, company) {
     const rows = [], placements = [];
     const width = $("monthHeaders").getBoundingClientRect().width || 840;
     const span = Math.min(6/costPeriods.length, Math.max(2/costPeriods.length, 170/width));
@@ -359,7 +360,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       rows[row] = end;
       placements.push({event,start,anchor,row,span});
     }
-    return {placements,height:Math.max(228,rows.length*92+20)};
+    return {placements,height:Math.max(company ? 268 : 228,rows.length*92+20)};
   }
   function periodHeader(period) {
     if (!period.month) {
@@ -389,7 +390,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     return `<div class="team-costs ${totalLabel ? 'lane-total' : team.calculated ? 'calculated-costs' : ''}">${cells.join("")}</div>`;
   }
   function lane(direction) {
-    const layout = eventLayout(direction.events, model.year);
+    const layout = eventLayout(direction.events, model.year, direction.company);
     const title = direction.company ? "Сводка по всем направлениям" : `${direction.teams.length} команд · ${direction.events.length} событий`;
     const actions = isHistorical()
       ? '<button data-today title="Исторический срез доступен только для просмотра">Открыть на сегодня</button>'
@@ -438,8 +439,15 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     $("overview").hidden = !company;
     if (company) {
       const s = company.summary;
-      const metrics = [["Цель по выручке",s.target[0],"Все направления"],["Затраты",s.costs.reduce((a,b)=>a+b,0),"Команды и расходные решения"],["Выручка",s.revenue[0],"Высокая + факт"],["Потенциал",s.revenue[1]+s.revenue[2],"Средняя + низкая"],["Баланс компании",s.balance[0],`Со средними: ${fmt(s.balance[1])} · с низкими: ${fmt(s.balance[2])}`]];
-      $("overview").innerHTML = metrics.map(([label,value,note])=>`<div class="metric"><span class="metric-label">${label}</span><span class="metric-value">${fmt(value)}</span><small>${note}</small></div>`).join("");
+      const pair = index => `${fmt(s.balance[index])} / ${fmt(s.financial_result[index])}`;
+      const metrics = [
+        ["Цель по выручке",fmt(s.target[0]),"Все направления"],
+        ["Затраты",fmt(s.costs.reduce((a,b)=>a+b,0)),"Команды и расходные решения"],
+        ["Выручка",fmt(s.revenue[0]),"Высокая + факт"],
+        ["Потенциал",fmt(s.revenue[1]+s.revenue[2]),"Средняя + низкая"],
+        ["Баланс компании / Финансовый результат",pair(0),`Со средними: ${pair(1)}`,`С низкими: ${pair(2)}`],
+      ];
+      $("overview").innerHTML = metrics.map(([label,value,...notes])=>`<div class="metric"><span class="metric-label">${label}</span><span class="metric-value">${value}</span>${notes.map(note=>`<small>${note}</small>`).join("")}</div>`).join("");
     }
     const messages = [];
     if (company?.unallocated_months?.length) {
