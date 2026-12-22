@@ -441,7 +441,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       const pair = index => `${fmt(s.balance[index])} / ${fmt(s.financial_result[index])}`;
       const metrics = [
         ["Цель по выручке",fmt(s.target[0]),"Все направления"],
-        ["Затраты",fmt(s.costs.reduce((a,b)=>a+b,0)),"Команды и расходные решения"],
+        ["Затраты",fmt(s.costs.reduce((a,b)=>a+b,0)),"Команды и решения"],
         ["Выручка",fmt(s.revenue[0]),"Высокая + факт"],
         ["Потенциал",fmt(s.revenue[1]+s.revenue[2]),"Средняя + низкая"],
         ["Баланс компании / Финансовый результат",pair(0),`Со средними: ${pair(1)}`,`С низкими: ${pair(2)}`],
