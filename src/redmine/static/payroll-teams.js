@@ -64,12 +64,33 @@ export function teamCostPayload(owner, plan) {
   }))};
 }
 
+export function teamCostPreview({team,changed}) {
+  // Fourteen valid ruble amounts can add up to more than Number.MAX_SAFE_INTEGER.
+  let before = 0n, after = 0n;
+  const periods = [];
+  team.rubles.forEach((amount,index) => {
+    const old = BigInt(amount);
+    const next = BigInt(changed[index] ?? amount);
+    before += old;
+    after += next;
+    if (old !== next) periods.push({index,before:old,after:next,difference:next-old});
+  });
+  return {before,after,difference:after-before,periods};
+}
+
 const money = new Intl.NumberFormat("ru-RU");
+const signedMoney = new Intl.NumberFormat("ru-RU",{signDisplay:"exceptZero"});
 function append(parent,tag,text) {
   const node = document.createElement(tag);
   if (text != null) node.textContent = text;
   parent.append(node);
   return node;
+}
+
+function appendAmounts(tr,{before,after,difference}) {
+  append(tr,"td",money.format(before));
+  append(tr,"td",money.format(after));
+  append(tr,"td",signedMoney.format(difference)).className = "difference";
 }
 
 export function showTeamPlan(plan,year) {
@@ -82,20 +103,28 @@ export function showTeamPlan(plan,year) {
   $("teamSummary").textContent = `К обновлению — ${changes.length} · Без изменений — ${unchanged} · Пропущено — ${skipped.length}`;
   const body = $("teamPreview");
   body.replaceChildren();
-  for (const {team,changed} of changes) {
+  for (const change of changes) {
+    const {team} = change;
+    const preview = teamCostPreview(change);
     const tr = body.insertRow();
-    const details = append(append(tr,"th"),"details");
-    append(details,"summary",team.name);
-    const before = team.rubles.reduce((sum,value)=>sum+value,0);
-    let after = before;
-    changed.forEach((value,i) => {
-      if (value === null) return;
-      after += value - team.rubles[i];
-      append(details,"div",`${labels[i]} · ${money.format(team.rubles[i])} → ${money.format(value)}`);
-    });
+    const toggle = append(append(tr,"th"),"button",team.name);
+    toggle.type = "button";
+    toggle.setAttribute("aria-expanded","false");
     append(tr,"td",team.direction);
-    append(tr,"td",money.format(before));
-    append(tr,"td",money.format(after));
+    appendAmounts(tr,preview);
+    const rows = preview.periods.map(period => {
+      const row = body.insertRow();
+      row.className = "team-period";
+      row.hidden = true;
+      append(row,"th",labels[period.index]).colSpan = 2;
+      appendAmounts(row,period);
+      return row;
+    });
+    toggle.onclick = () => {
+      const expand = toggle.getAttribute("aria-expanded") !== "true";
+      toggle.setAttribute("aria-expanded",String(expand));
+      for (const row of rows) row.hidden = !expand;
+    };
   }
   $("teamTable").hidden = !changes.length;
   $("teamSkipped").replaceChildren();

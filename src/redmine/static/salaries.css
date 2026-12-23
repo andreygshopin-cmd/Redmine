@@ -98,19 +98,22 @@ table button:hover{text-decoration:underline}
 #centers tfoot .annual{background:#205776;color:white}
 #centers tfoot .allocated{background:#17625d;color:white}
 #centers tbody tr:hover>*{background:#ffefd9}
-#teamDialog{width:min(830px,96vw);font-size:14px}
+#teamDialog{width:min(960px,96vw);font-size:14px}
 #teamDialog .dialog-heading{padding-bottom:8px}
 #teamBody{overflow:auto;padding:0 22px 14px}
 #teamBody p{margin:0 0 12px;font-size:14px}
 #teamBody #teamSummary{font-weight:600;color:#17436a}
 #teamTable caption{text-align:left;color:#536d80;padding:2px 0 8px}
 #teamTable thead th{background:#375d77;color:white;position:sticky;top:0}
-#teamTable tr>*:nth-child(-n+2){text-align:left;overflow-wrap:anywhere}
-#teamTable tr>*:nth-child(n+3){text-align:right;white-space:nowrap}
-#teamTable tbody td:last-child{color:#17625d;font-weight:600}
-#teamTable details{margin:0}
-#teamTable summary{color:#17436a}
-#teamTable details div{font-weight:400;padding-top:3px}
+#teamTable tr>*:nth-last-child(n+4){text-align:left;overflow-wrap:anywhere;min-width:9ch}
+#teamTable tr>*:nth-last-child(-n+3){text-align:right;white-space:nowrap}
+#teamTable tbody td:nth-last-child(2){color:#17625d;font-weight:600}
+#teamTable .difference{font-weight:600;color:#17436a}
+#teamTable button{padding:0;text-align:left;color:#17436a}
+#teamTable button::before{content:"▸";display:inline-block;width:1em}
+#teamTable button[aria-expanded=true]::before{content:"▾"}
+#teamTable .team-period>*{background:#f7fafc;font-weight:400}
+#teamTable .team-period th{padding-left:26px}
 #teamSkipped{padding-left:20px;color:#77470b;line-height:1.55;overflow-wrap:anywhere}
 #teamDisclosure{background:#fff4e5;color:#754411;padding:10px 12px;border-radius:6px;margin:0 22px 12px;font-size:13px;overflow:auto;flex-shrink:0;max-height:24dvh}
 #teamDialog .dialog-heading{max-height:24dvh;overflow:auto}

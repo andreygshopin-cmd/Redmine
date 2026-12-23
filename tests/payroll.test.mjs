@@ -5,7 +5,7 @@ import {calendarDate} from "../src/redmine/static/payroll-calendar.js";
 import {displayRubles} from "../src/redmine/static/payroll-tables.js";
 import {newKeyFile, readKeyFile, protect, reveal} from "../src/redmine/static/payroll-crypto.js";
 import {centerReport, overviewReport, staffReport, overheadField} from "../src/redmine/static/payroll-report.js";
-import {planTeamCosts, teamCostPayload} from "../src/redmine/static/payroll-teams.js";
+import {planTeamCosts, teamCostPayload, teamCostPreview} from "../src/redmine/static/payroll-teams.js";
 import {payrollColumns} from "../src/redmine/static/payroll-xlsx.js";
 
 test("two-row payroll headers map all four groups by caption and preserve the original layout",()=>{
@@ -69,6 +69,21 @@ test("prior-year amounts do not affect monthly costs in any of the four groups",
   }
 });
 
+test("each payroll group uses cumulative costs less deferred and all preceding months, not the prior year",()=>{
+  const rows = (ytd,posted,deferred) => [{name:"A",
+    paid:ytd,actual:posted,salaryNext:deferred,
+    extra:ytd*2,extraYtd:posted*2,extraNext:deferred*2,
+    bonus:ytd*3,bonusYtd:posted*3,bonusNext:deferred*3,
+    premium:ytd*4,premiumYtd:posted*4,premiumNext:deferred*4,
+  }];
+  const slots = {1:{rows:rows(-100,-95,-10)},2:{rows:rows(-180,-170,-20)},3:{rows:rows(-300,-280,-30)}};
+  const report = overviewReport(calculate(2027,slots),2027);
+  for (const [key,factor] of [["cost",1],["extraCost",2],["bonusCost",3],["premiumCost",4]]) {
+    const values = report.rows.find(row=>row.key===key).values;
+    assert.deepEqual([values[0],...values.slice(1,4),values[13]],[-20,-90,-70,-110,-30].map(v=>v*factor));
+  }
+});
+
 test("new imports preserve old months, deduct forecasts, reset zero transfers and skip blank groups",()=>{
   const old = prepareImport(2027,{},1,[{name:"A",paid:-120,actual:-100,monthly:-40,bonus:-25,bonusYtd:-25}],()=>true);
   const row = {name:"A",paid:-210,actual:-210,salaryNext:null,bonus:null,bonusYtd:null,bonusNext:null};
@@ -96,6 +111,23 @@ test("department styling follows the displayed Redmine name, month, and search",
 });
 
 const overheadTeam = {id:"H",name:"Накладные",direction:"Компания",revision:4,rubles:Array(14).fill(0)};
+
+test("team preview shows signed differences for changed periods only and includes preserved amounts in totals",()=>{
+  const team = {rubles:[-100000,-101964488,...Array(12).fill(0)]};
+  const changed = [null,-102184488,...Array(12).fill(null)];
+  assert.deepEqual(teamCostPreview({team,changed}),{
+    before:-102064488n,after:-102284488n,difference:-220000n,
+    periods:[{index:1,before:-101964488n,after:-102184488n,difference:-220000n}],
+  });
+});
+
+test("offsetting month and adjacent-year changes remain visible even with a zero team difference",()=>{
+  const team = {rubles:[-15,-80,...Array(12).fill(0)]};
+  const changed = [0,0,-80,...Array(10).fill(null),-15];
+  const preview = teamCostPreview({team,changed});
+  assert.equal(preview.difference,0n);
+  assert.deepEqual(preview.periods.map(p=>[p.index,p.difference]),[[0,15n],[1,80n],[2,-80n],[13,-15n]]);
+});
 
 test("publish salary totals and separate overhead, including signed transfers and forecasts",()=>{
   const data = [
