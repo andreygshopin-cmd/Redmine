@@ -3,7 +3,7 @@ import {newKeyFile, readKeyFile, protect, reveal} from "./payroll-crypto.js";
 import {readWorkbook} from "./payroll-xlsx.js";
 import {overview, centers, employees, jumpTo, jumpToCenterColumn, installGrid} from "./payroll-tables.js";
 import {overheadField, overheadPeriods} from "./payroll-report.js";
-import {centersWorkbook, payrollWorkbook} from "./payroll-export.js";
+import {centersWorkbook, payrollTemplate, payrollWorkbook} from "./payroll-export.js";
 import {planTeamCosts, showTeamPlan, teamCostPayload} from "./payroll-teams.js";
 
 const $ = id => document.getElementById(id);
@@ -34,6 +34,7 @@ function controls() {
   for (const id of ["year","create","upload","month","hours","file","key"]) $(id).disabled = busy;
   for (const input of $("overview").querySelectorAll("input")) input.disabled = busy;
   $("export").disabled = busy || !master || !(saved || dirty);
+  $("downloadTemplate").disabled = busy || !master;
   $("exportCenters").disabled = $("export").disabled || $("centersPanel").hidden;
   $("fillTeams").disabled = $("exportCenters").disabled;
   $("fillOverhead").hidden = !$("centersPanel").hidden || !model || !overheadPeriods(model.periods).some(v => v != null);
@@ -221,6 +222,20 @@ function editOverhead(input) {
   message("Накладные пересчитаны. Нажмите «Сохранить», чтобы записать изменения.");
 }
 
+function downloadFile(name,blob) {
+  const link = document.createElement("a");
+  link.download = name;
+  link.href = URL.createObjectURL(blob);
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+}
+
+function downloadTemplate() {
+  if (busy || !master) return;
+  downloadFile(`Шаблон_YearModel_${month}_${year}.xlsx`,payrollTemplate());
+  offerSave();
+}
+
 async function downloadExcel(centersOnly) {
   if (busy || !master || !commitSettings()) return;
   const contents = centersOnly ? "только центры затрат и показатели по ролям" : "сводку, всех сотрудников и центры затрат";
@@ -232,11 +247,8 @@ async function downloadExcel(centersOnly) {
     const current = await request("/api/salaries/access");
     if (ticket !== generation || !master) return;
     if (current.owner !== snapshot.owner || Date.now() - lastAction >= TIMEOUT) return lock();
-    const link = document.createElement("a");
-    link.download = centersOnly ? `Центры затрат-${year}.xlsx` : `Зарплаты-${year}.xlsx`;
-    link.href = URL.createObjectURL(centersOnly ? centersWorkbook(model,year) : payrollWorkbook(model,year,month));
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+    if (centersOnly) downloadFile(`Центры затрат-${year}.xlsx`,centersWorkbook(model,year));
+    else downloadFile(`Зарплаты-${year}.xlsx`,payrollWorkbook(model,year,month));
     message("Выгрузка подготовлена в браузере. Файл Excel не зашифрован.");
   } catch {
     if (ticket === generation) message("Не удалось выгрузить Excel. Проверьте подключение и доступ.", true);
@@ -606,6 +618,7 @@ $("saveNow").onclick = async () => {
   if (await persist() && leave) leave();
 };
 $("export").onclick = () => downloadExcel(false);
+$("downloadTemplate").onclick = downloadTemplate;
 $("exportCenters").onclick = () => downloadExcel(true);
 $("fillTeams").onclick = $("fillOverhead").onclick = offerTeamUpdate;
 $("teamSkip").onclick = () => finishTeamPlan();

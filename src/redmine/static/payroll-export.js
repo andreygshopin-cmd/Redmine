@@ -1,4 +1,5 @@
 import {CENTER_COLUMNS, centerReport, overviewReport, ROLE_LABELS, staffReport} from "./payroll-report.js";
+import {BREAKDOWN_SOURCE, components} from "./payroll-model.js";
 import {crc32} from "./payroll-xlsx.js";
 
 const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
@@ -66,11 +67,14 @@ function cell(i,row,value,style=0,formula="") {
 }
 
 const line = (n,cells,height=21) => `<row r="${n}" ht="${height}" customHeight="1">${cells.join("")}</row>`;
-function sheet(widths,rows,merges,frozen,filter="") {
-  const cols = widths.map((w,i) => `<col min="${i+1}" max="${i+1}" width="${w}" customWidth="1"/>`);
+function sheet(widths,rows,merges,frozen,filter="",{pinned=1,gridLines=false,columnStyles=[]}={}) {
+  const cols = widths.map((w,i) => {
+    const style = columnStyles[i] ? ` style="${columnStyles[i]}"` : "";
+    return `<col min="${i+1}" max="${i+1}" width="${w}" customWidth="1"${style}/>`;
+  });
   return `<worksheet xmlns="${main}">
-    <sheetViews><sheetView workbookViewId="0" showGridLines="0">
-      <pane xSplit="1" ySplit="${frozen}" topLeftCell="B${frozen+1}" activePane="bottomRight" state="frozen"/>
+    <sheetViews><sheetView workbookViewId="0" showGridLines="${Number(gridLines)}">
+      <pane xSplit="${pinned}" ySplit="${frozen}" topLeftCell="${column(pinned)}${frozen+1}" activePane="bottomRight" state="frozen"/>
     </sheetView></sheetViews><cols>${cols.join("")}</cols>
     <sheetData>${rows.join("")}</sheetData>
     ${filter ? `<autoFilter ref="${filter}"/>` : ""}
@@ -88,9 +92,9 @@ function styles() {
   }
   const formats = [xf(0,0),xf(1,2,0,"center"),xf(2,3,0,"center",1),xf(0,0,164,"right"),
     xf(2,4,164,"right"),xf(1,5,164,"right"),xf(2,3),xf(0,6,164,"right"),xf(0,0,0,"right"),xf(1,5),
-    xf(0,0,166,"right"),xf(1,5,165,"right"),xf(1,5,166,"right")];
+    xf(0,0,166,"right"),xf(1,5,165,"right"),xf(1,5,166,"right"),xf(0,0,167,"center")];
   return `<styleSheet xmlns="${main}">
-    <numFmts count="3"><numFmt numFmtId="164" formatCode="#,##0.00;-#,##0.00;0.00"/><numFmt numFmtId="165" formatCode="0.000"/><numFmt numFmtId="166" formatCode="0.0"/></numFmts>
+    <numFmts count="4"><numFmt numFmtId="164" formatCode="#,##0.00;-#,##0.00;0.00"/><numFmt numFmtId="165" formatCode="0.000"/><numFmt numFmtId="166" formatCode="0.0"/><numFmt numFmtId="167" formatCode="dd.mm.yyyy"/></numFmts>
     <fonts count="3">${fonts.join("")}</fonts>
     <fills count="7"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${fills.join("")}</fills>
     <borders count="2"><border/><border><bottom style="thin"><color rgb="FFD5E4EB"/></bottom></border></borders>
@@ -196,6 +200,31 @@ function centersSheet({titles,annualTitle,transferTitle,roles,rows,totals,unallo
     lines.push(line(n,[cell(0,n,"Не распределено из-за нулевой суммы зарплат без АХЧ",6),cell(CENTER_COLUMNS.allocated,n,unallocated,7)]));
   }
   return sheet(widths,lines,merges,2);
+}
+
+export function payrollTemplate() {
+  const fields = [["number","#"],...BREAKDOWN_SOURCE];
+  const titles = {cost:"Затраты на зарплату",extraCost:"Затраты на дежурства",
+    bonusCost:"Затраты на бонусы",premiumCost:"Затраты на премии"};
+  const widths = {number:7,name:36,redmine:25,start:17,end:19,position:45,rate:12,office:16,center:22,role:24};
+  const groups = [], merges = [];
+  const amounts = new Set(["monthly"]);
+  for (const {key,paid,actual,deferred} of components) {
+    const first = fields.findIndex(([field])=>field === paid);
+    const last = fields.findIndex(([field])=>field === deferred);
+    groups.push(cell(first,1,titles[key],1));
+    merges.push(`${column(first)}1:${column(last)}1`);
+    for (const field of [paid,actual,deferred]) amounts.add(field);
+  }
+  const columnStyles = fields.map(([key])=>key==="start" || key==="end" ? 13 : amounts.has(key) ? 3 : 0);
+  const rows = [
+    line(1,groups,28),
+    line(2,fields.map(([,label],i)=>cell(i,2,label,2)),72),
+    line(3,columnStyles.map((style,i)=>cell(i,3,null,style))),
+  ];
+  const template = sheet(fields.map(([key])=>widths[key] ?? 22),rows,merges,2,
+    `A2:${column(fields.length-1)}3`,{pinned:2,gridLines:true,columnStyles});
+  return workbook([["Сотрудники",template]]);
 }
 
 export function centersWorkbook(model,year) {

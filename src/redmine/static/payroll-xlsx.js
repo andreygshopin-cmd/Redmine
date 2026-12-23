@@ -102,6 +102,7 @@ function cellValue(cell, strings, line) {
 }
 
 const header = value => normalize(value).replace(/^в\s*т\.\s*ч\.\s*/, "в т. ч. ")
+  .replace(/ проведено в текущем году$/, " начислено в текущем году")
   .replace(/^бонусы есн(?:\d{2,4})?_год$/, "бонусы есн_год");
 
 export function payrollColumns(cells, grouped = false) {
@@ -170,7 +171,7 @@ function table(sheet, strings, legacyMac) {
           throw new SheetError("Строка " + line + ". " + label + ": укажите затраты с начала года.");
         }
         if (result[paid] != null && result[actual] == null) {
-          throw new SheetError("Строка " + line + ". " + label + ": укажите сумму, проведённую в текущем году.");
+          throw new SheetError("Строка " + line + ". " + label + ": укажите сумму, начисленную в текущем году.");
         }
       }
     }

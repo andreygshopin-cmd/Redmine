@@ -5,7 +5,6 @@ import {readFileSync} from "node:fs";
 import {createRequire} from "node:module";
 import test from "node:test";
 import {newKeyFile, readKeyFile, reveal} from "../src/redmine/static/payroll-crypto.js";
-import {BREAKDOWN_SOURCE} from "../src/redmine/static/payroll-model.js";
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -15,22 +14,34 @@ try {
   if (error.code !== "MODULE_NOT_FOUND") throw error;
 }
 
-function workbook() {
+async function downloadTemplate(page) {
+  const ready = page.waitForEvent("download");
+  await page.click("#export + #downloadTemplate");
+  const file = await ready;
+  assert.equal(file.suggestedFilename(),"Шаблон_YearModel_1_2027.xlsx");
+  return readFileSync(await file.path());
+}
+
+function filledTemplate(template) {
   return execFileSync("python",["-c",`
 from io import BytesIO
-import json, sys
-from openpyxl import Workbook
-columns = json.load(sys.stdin.buffer)
-book = Workbook()
+import sys
+from openpyxl import load_workbook
+book = load_workbook(BytesIO(sys.stdin.buffer.read()))
+assert len(book.worksheets) == 1
 sheet = book.active
-sheet.append(["Затраты на зарплату"])
-sheet.append([label for key,label in columns])
-row = dict(name="Fiction", center="Demo", paid=-120, actual=-95, salaryNext=-5, monthly=-120, rate=1)
-sheet.append([row.get(key) for key,label in columns])
+assert sheet.freeze_panes == "C3"
+assert sheet.max_column == 23 and sheet["A2"].value == "#" and sheet["B2"].value == "ФИО"
+assert {str(r) for r in sheet.merged_cells.ranges} == {"I1:K1","O1:Q1","R1:T1","U1:W1"}
+assert all("начислено в текущем году" in sheet[col+"2"].value for col in "JPSV")
+assert all(cell.value is None for row in sheet.iter_rows(min_row=3) for cell in row)
+for col,value in dict(B="Fiction",G=1,H=-120,I=-120,J=-95,K=-5,M="Demo",
+                      O=-20,P=-15,R=-30,S=-25,U=-40,V=-35).items():
+    sheet[col+"3"] = value
 data = BytesIO()
 book.save(data)
 sys.stdout.buffer.write(data.getvalue())
-`],{input:JSON.stringify(BREAKDOWN_SOURCE)});
+`],{input:template});
 }
 
 test("offer to save salary edits separately from publishing team costs", {
@@ -75,7 +86,8 @@ test("offer to save salary edits separately from publishing team costs", {
   await page.waitForSelector("#openKey:enabled");
   await page.setInputFiles("#key",{name:"test.key",mimeType:"application/octet-stream",buffer:Buffer.from(key)});
   await page.waitForSelector("#workspace");
-  await page.setInputFiles("#file",{name:"test.xlsx",mimeType:"application/octet-stream",buffer:workbook()});
+  const template = await downloadTemplate(page);
+  await page.setInputFiles("#file",{name:"test.xlsx",mimeType:"application/octet-stream",buffer:filledTemplate(template)});
   await page.waitForSelector("#teamDialog[open]");
   assert.equal(await prompt.count(),0);
   await page.click("#teamSkip");
@@ -87,7 +99,10 @@ test("offer to save salary edits separately from publishing team costs", {
   await page.click("#saveNow");
   await page.waitForSelector("#state:not(.dirty)");
   assert.equal(writes,1);
-  assert.equal((await reveal(state,await readKeyFile(key)))[1].rows[0].name,"Fiction");
+  const employee = (await reveal(state,await readKeyFile(key)))[1].rows[0];
+  assert.deepEqual([employee.name,employee.actual,employee.extraYtd,employee.bonusYtd,employee.premiumYtd],
+    ["Fiction",-95,-15,-25,-35]);
+  assert.deepEqual(await downloadTemplate(page),template);
   await page.selectOption("#month","2");
   assert.equal(await prompt.count(),0);
 

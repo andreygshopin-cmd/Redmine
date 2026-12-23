@@ -16,6 +16,7 @@ small{display:block;font-size:13px;border-top:1px solid var(--line);padding-top:
 #state{font-size:13px;color:#27684c;background:#e4f5ee;padding:5px 10px;border-radius:6px}
 #state.dirty{color:#924908;background:#fff0d6}
 .controls{align-items:flex-end}
+.excel-actions{gap:inherit}
 .inline{gap:7px;flex-wrap:nowrap}
 select,.inline input[type=number],#search{padding:7px 10px;border:1px solid #c9d8e1;background:white;border-radius:5px}
 #year{width:90px;font-weight:600}
@@ -193,4 +194,7 @@ table button:hover{text-decoration:underline}
   #remove,.jumps{margin-left:0}.controls{gap:10px}
   #employees{--pin:145px}
   #gate{margin:2vh auto;padding:20px}
+}
+@media(max-width:400px){
+  .excel-actions .button{padding-inline:7px}
 }

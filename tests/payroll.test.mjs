@@ -11,13 +11,16 @@ import {payrollColumns} from "../src/redmine/static/payroll-xlsx.js";
 test("two-row payroll headers map all four groups by caption and preserve the original layout",()=>{
   const headers = [
     "#","ФИО","ФИО в Redmine","Старт работы","Завершение работы","Должности","Ставка","Затраты в месяц на зарплату",
-    "Затраты с начала года"," В т. ч. проведено в текущем году","В т.ч. для выплаты в следующем году",
+    "Затраты с начала года"," В т. ч. начислено в текущем году","В т.ч. для выплаты в следующем году",
     "Относим к АХЧ","Центр затрат","Роль на проекте",
-    "Дежур/Перер с начала года"," В т. ч. Дежур/Перер проведено в текущем году","В т.ч. Дежур/Перер для выплаты в следующем году",
-    "Бонусы с начала года"," В т. ч. бонусы проведено в текущем году","В т.ч. бонусы для выплаты в следующем году",
-    "Премии с начала года"," В т. ч. премии проведено в текущем году","В т.ч. премии для выплаты в следующем году",
+    "Дежур/Перер с начала года"," В т. ч. Дежур/Перер начислено в текущем году","В т.ч. Дежур/Перер для выплаты в следующем году",
+    "Бонусы с начала года"," В т. ч. бонусы начислено в текущем году","В т.ч. бонусы для выплаты в следующем году",
+    "Премии с начала года"," В т. ч. премии начислено в текущем году","В т.ч. премии для выплаты в следующем году",
   ];
   const columns = payrollColumns(new Map([...headers.entries()].reverse()),true);
+  const legacy = headers.map(label=>label.replace("начислено","проведено"));
+  assert.deepEqual(payrollColumns(legacy.entries(),true),columns);
+  assert.throws(()=>payrollColumns([...headers,legacy[9]].entries(),true),/начислено/);
   assert.equal(columns.size,22);
   assert.deepEqual([8,9,10,14,15,16,17,18,19,20,21,22].map(i=>columns.get(i)[0]),
     ["paid","actual","salaryNext","extra","extraYtd","extraNext","bonus","bonusYtd","bonusNext","premium","premiumYtd","premiumNext"]);

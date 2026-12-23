@@ -27,7 +27,7 @@ export const SUPPLEMENTS = [
 const salary = {key:"cost", label:"Зарплата", paid:"paid", actual:"actual", deferred:"salaryNext"};
 export const components = [salary,...SUPPLEMENTS];
 
-// Keep the stored keys for cumulative and posted amounts. The third field
+// Keep the stored keys for cumulative and accrued amounts. The third field
 // distinguishes the new layout even when every deferred cell is blank.
 export const hasBreakdown = row => row != null && Object.hasOwn(row, salary.deferred);
 export const BREAKDOWN_METRICS = METRICS.flatMap(field => {
@@ -37,7 +37,7 @@ export const BREAKDOWN_METRICS = METRICS.flatMap(field => {
   const prefix = {cost:"",extraCost:"Дежур/Перер ",bonusCost:"Бонусы ",premiumCost:"Премии "}[component.key];
   return [
     [component.paid, (prefix || "Затраты ") + "с начала года"],
-    [component.actual, "В т. ч. " + prefix + "проведено в текущем году"],
+    [component.actual, "В т. ч. " + prefix + "начислено в текущем году"],
     [component.deferred, "В т.ч. " + prefix + "для выплаты в следующем году"],
   ];
 });
