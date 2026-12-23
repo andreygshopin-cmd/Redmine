@@ -249,7 +249,7 @@ export function employees(people, year, selected) {
   $("count").textContent = query ? `${rows.length} из ${people.length}` : people.length;
   $("gridWrap").hidden = !rows.length;
   $("empty").hidden = !!rows.length;
-  $("empty").textContent = query ? "По вашему запросу никого не нашли." : "Выберите месяц и нажмите «Загрузить Excel».";
+  $("empty").textContent = query ? "По вашему запросу никого не нашли." : "Выберите месяц и нажмите «Импорт из Excel».";
   positionGrid();
 }
 

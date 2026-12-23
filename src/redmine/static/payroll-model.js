@@ -91,7 +91,7 @@ function breakdownCost(row, {paid, actual, deferred}, state, month) {
   if (state.next !== next) state.nextMonth = month;
   state.previous = previous;
   state.next = next;
-  return ytd - next - state.sum - previous;
+  return ytd - next - state.sum;
 }
 
 // Older imports store the user's choices instead of explicit deferred amounts.

@@ -43,11 +43,11 @@
         <div class="line controls">
           <label class="field">Месяц<select id="month" data-month="{{month}}" autocomplete="off"></select></label>
           <label class="field">Рабочие часы<input id="hours" inputmode="decimal" autocomplete="off"></label>
-          <button class="button" id="upload">Загрузить Excel</button>
+          <button class="button" id="upload">Импорт из Excel</button>
           <input type="file" id="file" accept=".xlsx" hidden autocomplete="off">
           <button class="button primary" id="save" disabled>Сохранить</button>
           <button class="button" id="cancel" disabled>Отменить изменения</button>
-          <button class="button" id="export" disabled>Выгрузить в Excel</button>
+          <button class="button" id="export" disabled>Экспорт в Excel</button>
           <button class="button danger" id="remove" disabled>Удалить данные</button>
         </div>
         <div class="scroll overview" tabindex="0" role="region" aria-label="Итоги по месяцам">
@@ -62,11 +62,11 @@
             <li>В таблице «Сотрудники» названия отделов выделены жирным. Это строки, где не заполнено «ФИО в Redmine».</li>
             <li>В «Модель года» переносим зарплаты по центрам затрат, включая прогноз и оба переноса. Для каждого центра нужна ровно одна команда с таким же названием. Это правило действует и для «АХЧ». Суммы округляем до рублей.</li>
             <li>Строку «Накладные, ₽» из верхней таблицы переносим отдельно в команду «Накладные» направления «Компания» за те же периоды. За месяцы указывайте затраты со знаком минус. Для соседних лет допустимы оба знака. Пустая ячейка сохраняет сумму в модели, ноль обнуляет её. После подтверждения модель автоматически пересчитывает распределение накладных.</li>
-            <li>Перенос в «Модель года» и сохранение зарплат выполняются отдельно. Чтобы повторить перенос после правок, нажмите «Заполнить команды» у таблицы центров затрат.</li>
+            <li>Перенос в «Модель года» и сохранение зарплат выполняются отдельно. Чтобы повторить перенос после правок, нажмите «Заполнить модель года» у таблицы центров затрат.</li>
             <li>В новом формате зарплата, дежурства и переработки, бонусы и премии рассчитываются отдельно по каждому сотруднику. Переносы определяются автоматически, без подтверждения. Полностью пустая группа остаётся пустой.</li>
             <li><b>Предыдущий год</b> = затраты с начала года минус сумма, проведённая в текущем году.</li>
             <li><b>Следующий год</b> = сумма из столбца «Для выплаты в следующем году». Пустое значение в заполненной группе означает ноль.</li>
-            <li><b>Выбранный месяц</b> = затраты с начала года минус сумма для выплаты в следующем году, затраты за все предыдущие месяцы и затраты за предыдущий год. Все суммы учитываются со знаком.</li>
+            <li><b>Текущий месяц</b> = затраты с начала года − сумма для выплаты в следующем году − затраты предыдущих месяцев. Сумму за предыдущий год не вычитаем. Все суммы учитываются со знаком.</li>
             <li>Файлы старого образца с одной строкой заголовков используют прежние правила с подтверждением переносов. Сохранённые решения по таким месяцам остаются в силе.</li>
             <li>Дежурства и переработки, бонусы и премии включаются во «Всего затрат» только по факту и не копируются на будущие месяцы. В режиме «Все показатели за год» видны расчёты и переносы по сотрудникам.</li>
             <li>В прогнозе месячная зарплата из файла уже учитывает ставку. Умножаем её на долю рабочих дней между стартом и завершением работы включительно. Рабочими считаем дни с понедельника по пятницу. Вне этого интервала прогноз равен нулю. Пустая дата оставляет соответствующую границу открытой.</li>
@@ -85,8 +85,8 @@
       <section class="panel" id="centersPanel" hidden>
         <div class="line title">
           <h2>Зарплаты по центрам затрат <span id="centerCount"></span></h2>
-          <button type="button" class="button" id="fillTeams" disabled>Заполнить команды</button>
-          <button type="button" class="button" id="exportCenters" aria-label="Выгрузить в Excel только центры затрат" disabled>Выгрузить в Excel</button>
+          <button type="button" class="button primary" id="fillTeams" disabled>Заполнить модель года</button>
+          <button type="button" class="button" id="exportCenters" aria-label="Экспорт в Excel только центров затрат" disabled>Экспорт в Excel</button>
           <div class="line jumps">
             <button type="button" class="button" id="centerMonths">К месяцам</button>
             <button type="button" class="button" id="centerTotals">К итогам</button>
@@ -110,7 +110,7 @@
           </div>
           <label class="inline"><input type="checkbox" id="expand" autocomplete="off">Все показатели за год</label>
         </div>
-        <div id="empty">Выберите месяц и нажмите «Загрузить Excel».</div>
+        <div id="empty">Выберите месяц и нажмите «Импорт из Excel».</div>
         <div id="gridWrap" hidden>
           <div class="scroll grid" id="grid" tabindex="0" role="region" aria-label="Зарплаты сотрудников по месяцам">
             <table id="employees"></table>
@@ -135,7 +135,7 @@
     <p id="teamDisclosure">Итоги сразу увидят пользователи с правами Admin, Finance и CFO. В команде из одного человека итог может раскрыть его зарплату. ФИО и файл не передаются. Отмена правок зарплат не отменяет запись в модели.</p>
     <div class="dialog-actions">
       <button type="button" class="button" id="teamSkip" autofocus>Не заполнять</button>
-      <button type="button" class="button primary" id="teamPublish">Заполнить команды</button>
+      <button type="button" class="button primary" id="teamPublish">Заполнить модель года</button>
     </div>
   </dialog>
   <dialog id="rateDialog" aria-labelledby="rateTitle">
