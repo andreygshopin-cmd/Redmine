@@ -10,7 +10,7 @@ const $ = id => document.getElementById(id);
 const year = Number($("year").defaultValue);
 const endpoint = "/api/salaries/years/" + year;
 const teamEndpoint = "/api/year-model/team-costs?year=" + year;
-let teamPlan = null;
+let teamPlan = null, pendingExit = null;
 let month = Number($("month").dataset.month);
 let snapshot, master, slots = {}, model;
 let dirty = false, editing = false, busy = false, generation = 0;
@@ -52,6 +52,7 @@ function clearPrivate() {
   for (const id of ["key","file","hours","search"]) $(id).value = "";
   closeRate();
   closeTeamPlan();
+  closeSavePrompt();
   for (const id of ["employees","overview","count","centers","centerJump","centerCount","allocationWarning"]) $(id).replaceChildren();
   message("");
   controls();
@@ -60,6 +61,39 @@ function clearPrivate() {
 function lock() {
   clearPrivate();
   location.reload();
+}
+
+function closeSavePrompt() {
+  const leave = pendingExit;
+  pendingExit = null;
+  if ($("saveDialog").open) $("saveDialog").close();
+  $("saveContext").textContent = "";
+  return leave;
+}
+
+function offerSave({context = "", leave = null} = {}) {
+  if (!master || busy || !dirty || $("saveDialog").open || $("teamDialog").open || $("rateDialog").open) return;
+  if (!leave && (editing || $("overview").querySelector("[aria-invalid=true]"))) return;
+  pendingExit = leave;
+  $("saveLater").textContent = leave ? "Остаться" : "Позже";
+  $("leaveWithoutSave").hidden = !leave;
+  $("saveContext").hidden = !context;
+  $("saveContext").textContent = context;
+  $("saveContext").className = $("message").className;
+  $("saveHint").textContent = leave
+    ? "При выходе без сохранения изменения за год будут потеряны."
+    : "Изменения за год будут зашифрованы и сохранены. Если выбрать «Позже», они останутся только в этой вкладке до блокировки.";
+  $("saveDialog").showModal();
+}
+
+function leavePage(leave) {
+  if (dirty) offerSave({leave});
+  else leave();
+}
+
+function goTo(url) {
+  clearPrivate();
+  location.assign(url);
 }
 
 async function request(url, options = {}) {
@@ -164,6 +198,7 @@ function changeRate(value) {
   dirty = true;
   render();
   message("Ставка изменена. Проверьте среднюю численность и нажмите «Сохранить».");
+  offerSave();
 }
 
 function editOverhead(input) {
@@ -209,6 +244,7 @@ async function downloadExcel(centersOnly) {
     busy = false;
     controls();
   }
+  if (ticket === generation) offerSave({context:$("message").textContent});
 }
 
 function chooseMonth(value) {
@@ -219,6 +255,7 @@ function chooseMonth(value) {
   }
   month = value;
   render(true);
+  offerSave();
 }
 
 function askTransfer(kind, count, component) {
@@ -237,6 +274,7 @@ function reviewTransfers() {
   dirty = true;
   render();
   message("Переносы дежурств, бонусов и премий пересчитаны. Проверьте суммы и нажмите «Сохранить».");
+  offerSave();
 }
 
 function generateKey() {
@@ -288,6 +326,11 @@ function closeTeamPlan() {
   for (const id of ["teamPreview","teamSkipped","teamTitle","teamSummary"]) $(id).replaceChildren();
 }
 
+function finishTeamPlan(context = "") {
+  closeTeamPlan();
+  offerSave({context});
+}
+
 async function offerTeamUpdate() {
   if (busy || !master || !commitSettings()) return;
   const ticket = generation;
@@ -300,12 +343,13 @@ async function offerTeamUpdate() {
     teamPlan = planTeamCosts(model,year,data.teams,data.overhead_team);
   } catch {
     if (ticket !== generation) return;
-    closeTeamPlan();
     message("Не удалось получить команды. Данные остались в форме. Повторите перенос.",true);
   } finally {
     if (ticket === generation) { busy = false; controls(); }
   }
-  if (ticket === generation && teamPlan) showTeamPlan(teamPlan,year);
+  if (ticket !== generation) return;
+  if (teamPlan) showTeamPlan(teamPlan,year);
+  else finishTeamPlan($("message").textContent);
 }
 
 async function publishTeams() {
@@ -319,8 +363,7 @@ async function publishTeams() {
       method:"PUT", headers:{"Content-Type":"application/json"}, body, signal:AbortSignal.timeout(30000),
     });
     if (ticket !== generation) return;
-    message(`Модель ${year} года обновлена. Команд — ${result.updated}.` +
-      (dirty ? " Для сохранения зарплат нажмите «Сохранить»." : ""));
+    message(`Модель ${year} года обновлена. Команд — ${result.updated}.`);
   } catch (error) {
     if (ticket !== generation) return;
     const reason = error.status === 409 ? "Команды изменились после проверки. Затраты не записаны."
@@ -328,7 +371,11 @@ async function publishTeams() {
       : "Не удалось подтвердить запись в модель.";
     message(reason + " Повторите перенос и проверьте суммы перед подтверждением.",true);
   } finally {
-    if (ticket === generation) { closeTeamPlan(); busy = false; controls(); }
+    if (ticket === generation) {
+      busy = false;
+      controls();
+      finishTeamPlan($("message").textContent);
+    }
   }
 }
 
@@ -354,7 +401,7 @@ async function loadExcel() {
     $("search").value = "";
     render(true);
     if ($("grid").getBoundingClientRect().top < 0) $("grid").scrollIntoView();
-    message(`${MONTHS[month-1]} ${year} · строк из Excel — ${rows.length}. Проверьте расчёт и нажмите «Сохранить».`);
+    message(`${MONTHS[month-1]} ${year} · строк из Excel — ${rows.length}.`);
   } catch (error) {
     if (ticket === generation) message(error.message || "Не удалось прочитать файл.", true);
     return;
@@ -390,6 +437,7 @@ async function persist(remove = false) {
     dirty = editing = false;
     render();
     message(remove ? `Данные за ${year} год удалены.` : `Данные за ${year} год зашифрованы и сохранены.`);
+    return true;
   } catch (error) {
     if (ticket === generation) message(error.message?.startsWith("Данные изменились") || error.message?.startsWith("Не удалось сохранить")
       ? error.message : "Не удалось подтвердить запись. Проверьте подключение и сохранённые данные.", true);
@@ -457,29 +505,35 @@ export async function init() {
 
 $("year").onchange = () => {
   const value = Number($("year").value);
-  if (busy || value === year || !Number.isInteger(value) || value < 2000 || value > 2100 ||
-      (dirty && !confirm("Перейти к другому году и потерять несохранённые изменения?"))) {
-    $("year").value = year;
-    return;
-  }
-  clearPrivate();
-  location.assign("/salaries?year=" + value);
+  $("year").value = year;
+  if (busy || value === year || !Number.isInteger(value) || value < 2000 || value > 2100) return;
+  leavePage(() => goTo("/salaries?year=" + value));
+};
+$("backToModel").onclick = event => {
+  if (!dirty || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  leavePage(() => goTo($("backToModel").href));
 };
 $("create").onclick = generateKey;
 $("openKey").onclick = () => $("key").click();
 $("key").onchange = unlock;
-$("lock").onclick = lock;
+$("lock").onclick = () => busy ? lock() : leavePage(lock);
 $("upload").onclick = () => { if (commitSettings()) $("file").click(); };
 $("file").onchange = loadExcel;
 $("month").onchange = () => chooseMonth(Number($("month").value));
-$("centerJump").onchange = event => jumpToCenterColumn(event.target.value);
+$("centerJump").onchange = event => {
+  jumpToCenterColumn(event.target.value);
+  offerSave();
+};
 $("centerMonths").onclick = () => {
   $("centerJump").value = "";
   jumpToCenterColumn("");
+  offerSave();
 };
 $("centerTotals").onclick = () => {
   $("centerJump").value = "";
   jumpToCenterColumn("center-annual");
+  offerSave();
 };
 $("rateDialog").oncancel = closeRate;
 $("rateCancel").onclick = closeRate;
@@ -514,33 +568,61 @@ $("overview").addEventListener("focusin", event => {
   input.select();
 });
 $("overview").addEventListener("focusout", () => { if (model) overview(model,year,month); });
-$("overview").onkeydown = event => { if (event.key === "Enter" && event.target.matches("input")) event.target.blur(); };
+for (const id of ["hours","overview","search"]) {
+  $(id).onkeydown = event => {
+    if (event.key !== "Enter" || !event.target.matches("input")) return;
+    event.preventDefault(); // Do not activate the newly focused dialog button with the same Enter.
+    event.target.blur();
+  };
+  $(id).addEventListener("change", event => {
+    if (!event.target.matches("input")) return;
+    // Let a clicked command handle its own save prompt rather than interrupting the click on blur.
+    if (!pointerCommand) offerSave();
+  });
+}
 $("search").oninput = () => { if (model) employees(model.people, year, month); };
 $("expand").onchange = () => {
   if (model) {
     employees(model.people, year, month);
     jumpTo(month);
+    offerSave();
   }
 };
-$("first").onclick = () => jumpTo(0);
-$("jump").onclick = () => jumpTo(month);
-$("last").onclick = () => jumpTo(13);
+for (const id of ["first","jump","last"]) {
+  $(id).onclick = () => {
+    jumpTo(id === "first" ? 0 : id === "last" ? 13 : month);
+    offerSave();
+  };
+}
 $("save").onclick = () => persist();
+$("saveLater").onclick = closeSavePrompt;
+$("saveDialog").oncancel = event => { event.preventDefault(); closeSavePrompt(); };
+$("leaveWithoutSave").onclick = () => {
+  const leave = closeSavePrompt();
+  if (leave) leave();
+};
+$("saveNow").onclick = async () => {
+  const leave = closeSavePrompt();
+  if (await persist() && leave) leave();
+};
 $("export").onclick = () => downloadExcel(false);
 $("exportCenters").onclick = () => downloadExcel(true);
 $("fillTeams").onclick = $("fillOverhead").onclick = offerTeamUpdate;
-$("teamSkip").onclick = closeTeamPlan;
+$("teamSkip").onclick = () => finishTeamPlan();
 $("teamPublish").onclick = publishTeams;
 $("teamDialog").oncancel = event => {
   event.preventDefault();
-  if (!busy) closeTeamPlan();
+  if (!busy) finishTeamPlan();
 };
 $("transfers").onclick = reviewTransfers;
 $("remove").onclick = () => persist(true);
 $("cancel").onclick = cancel;
 
+let pointerCommand = false;
 for (const event of ["pointerdown","keydown","input","wheel","touchstart"]) {
-  window.addEventListener(event, () => {
+  window.addEventListener(event, e => {
+    pointerCommand = (event === "pointerdown" || event === "touchstart") &&
+      !!e.target.closest?.("button,a,select,input[type=checkbox],label:has(#expand)");
     if (master && Date.now() - lastAction >= TIMEOUT) return lock();
     lastAction = Date.now();
   }, {capture:true, passive:true});

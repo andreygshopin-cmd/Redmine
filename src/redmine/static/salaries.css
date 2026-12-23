@@ -98,6 +98,9 @@ table button:hover{text-decoration:underline}
 #centers tfoot .annual{background:#205776;color:white}
 #centers tfoot .allocated{background:#17625d;color:white}
 #centers tbody tr:hover>*{background:#ffefd9}
+#saveDialog p{margin:12px 22px 0}
+#saveDialog #saveContext.error{color:#aa2e25}
+#saveDialog .dialog-actions{justify-content:flex-end}
 #teamDialog{width:min(960px,96vw);font-size:14px}
 #teamDialog .dialog-heading{padding-bottom:8px}
 #teamBody{overflow:auto;padding:0 22px 14px}
