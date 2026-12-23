@@ -37,11 +37,11 @@ test("explicit transfers use cumulative signed amounts separately for each emplo
   const slots = prepareImport(2027,first,2,[feb],noPrompt);
   const model = calculate(2027,JSON.parse(JSON.stringify(slots)));
   const [a,other] = model.people;
-  assert.deepEqual([other.previous,other.months[1].cost,other.next],[-10,-10,0]);
+  assert.deepEqual([other.previous,other.months[1].cost,other.next],[10,-10,0]);
   const report = staffReport(model.people,2027,2,true);
   for (const [key,expected] of [
-    ["cost",[-30,-115,-103,-12,-260]],["extraCost",[-25,-56,-54,0,-135]],
-    ["bonusCost",[20,99,43,8,170]],["premiumCost",[-10,-30,-55,-5,-100]],
+    ["cost",[30,-115,-103,-12,-200]],["extraCost",[25,-56,-54,0,-85]],
+    ["bonusCost",[-20,99,43,8,130]],["premiumCost",[10,-30,-55,-5,-80]],
   ]) {
     const state = key==="cost" ? a : a.supplements[key];
     assert.deepEqual([state.previous,a.months[1][key],a.months[2][key],state.next,
@@ -49,11 +49,11 @@ test("explicit transfers use cumulative signed amounts separately for each emplo
     assert.deepEqual(model.periods[2].eligible[key],{previous:0,next:0});
   }
   const summary=overviewReport(model,2027);
-  assert.equal(summary.rows.find(row=>row.key==="combined").values[14],-345);
-  assert.deepEqual(centerReport(model,2027).totals.slice(16,21),[-110,150,-90,-12,-280]);
+  assert.equal(summary.rows.find(row=>row.key==="combined").values[14],-235);
+  assert.deepEqual(centerReport(model,2027).totals.slice(16,21),[-110,150,-90,-12,-200]);
   assert.deepEqual(calculate(2027,prepareImport(2027,slots,2,[feb],noPrompt)),calculate(2027,slots));
   const revised = calculate(2027,prepareImport(2027,slots,1,[{...jan,actual:-85},b],noPrompt)).people[0];
-  assert.deepEqual([revised.previous,revised.months[1].cost,revised.months[2].cost,revised.next],[-30,-115,-103,-12]);
+  assert.deepEqual([revised.previous,revised.months[1].cost,revised.months[2].cost,revised.next],[30,-115,-103,-12]);
 });
 
 test("prior-year amounts do not affect monthly costs in any of the four groups",()=>{
@@ -80,8 +80,19 @@ test("each payroll group uses cumulative costs less deferred and all preceding m
   const report = overviewReport(calculate(2027,slots),2027);
   for (const [key,factor] of [["cost",1],["extraCost",2],["bonusCost",3],["premiumCost",4]]) {
     const values = report.rows.find(row=>row.key===key).values;
-    assert.deepEqual([values[0],...values.slice(1,4),values[13]],[-20,-90,-70,-110,-30].map(v=>v*factor));
+    assert.deepEqual([values[0],...values.slice(1,4),values[13]],[20,-90,-70,-110,-30].map(v=>v*factor));
+    assert.equal(values[14],-280*factor);
   }
+});
+
+test("recalculating a saved import changes only the reversed prior-year transfer in the team preview",()=>{
+  const row = {name:"A",center:"X",paid:-120,actual:-95,salaryNext:-5};
+  const model = calculate(2027,{1:{rows:[row]}});
+  const team = {name:"X",rubles:[-25,-115,...Array(11).fill(0),-5]};
+  const plan = planTeamCosts(model,2027,[team]);
+  assert.deepEqual(teamCostPreview(plan.changes[0]).periods,[
+    {index:0,before:-25n,after:25n,difference:50n},
+  ]);
 });
 
 test("new imports preserve old months, deduct forecasts, reset zero transfers and skip blank groups",()=>{

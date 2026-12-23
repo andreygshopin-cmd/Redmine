@@ -85,7 +85,7 @@ function balance() {
 function breakdownCost(row, {paid, actual, deferred}, state, month) {
   const ytd = row[paid];
   if (ytd == null) return null;
-  const previous = ytd - row[actual];
+  const previous = row[actual] - ytd;
   const next = row[deferred] ?? 0;
   if (state.previous !== previous) state.previousMonth = month;
   if (state.next !== next) state.nextMonth = month;
