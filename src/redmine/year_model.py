@@ -428,6 +428,7 @@ class SavePlanPayload(BaseModel):
     kinds: set[str] = Field(min_length=1)
     shift_dates: bool = True
     skip_deals: bool = True
+    transfer_costs: bool = False
 
 
 class PlanDeletion(BaseModel):
@@ -465,11 +466,15 @@ def plan_for_transfer(items, options):
             key = keys[direction["id"]] = f"direction-{index}"
             records.append({"key": key, "kind": "direction", "data": data})
     delta = options.target_year - options.year if options.shift_dates else 0
+    # A same-year JSON export can be used to restore a historical plan.
+    include_costs = options.target_year == options.year or options.transfer_costs
     for index, item in enumerate(children):
         kind = item["kind"]
         fields = ("name", "note", "attention")
         if kind == "team":
-            fields += ("team_role", "monthly_costs", "monthly_cost", *YEAR_COST_KEYS)
+            fields += ("team_role",)
+            if include_costs:
+                fields += ("monthly_costs", "monthly_cost", *YEAR_COST_KEYS)
         else:
             fields += ("amount", "confidence", "expected_date", "date_precision", "adjust_revenue")
         data = {field: item[field] for field in fields if field in item}

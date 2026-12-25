@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import update
 
 from src.redmine import year_model_crm as crm, year_model_store as store
+from src.redmine.year_model import team_period_costs
 from tests.test_year_model import environment, sample_import, snapshot
 
 
@@ -153,7 +154,7 @@ def test_plan_download_round_trip_keeps_company_teams_dates_and_notes(environmen
     change(client, alpha["events"][1], expected_date="2028-02-29", date_precision="day", confidence="none")
     change(client, company["events"][0], adjust_revenue=True, expected_date="2026-03-01")
     before = snapshot(client)
-    response = save(client, skip_deals=False)
+    response = save(client, skip_deals=False, transfer_costs=True)
     assert response.status_code == 200, response.text
     assert 'filename="plan-2026-from-2027.json"' in response.headers["content-disposition"]
     assert "no-store" in response.headers["cache-control"]
@@ -185,6 +186,47 @@ def test_plan_download_round_trip_keeps_company_teams_dates_and_notes(environmen
     assert client.post(IMPORT, json=payload).json()["already_imported"]
     assert snapshot(client, year=2026)["items"] == after["items"]
     assert snapshot(client)["items"] == before["items"]
+
+
+@pytest.mark.parametrize("options", [{}, {"transfer_costs": True}])
+def test_cross_year_team_costs_are_opt_in_for_json_and_direct_copy(environment, options):
+    client, _, _ = environment
+    rows = snapshot(client)["items"]
+    team = next(i for i in rows if i["kind"] == "team" and not i.get("team_role"))
+    change(client, team, monthly_costs=[str(-i) for i in range(1, 13)], previous_year_cost="4",
+           next_year_cost="-7", note="Team note", attention=True)
+    overhead = next(i for i in rows if i.get("team_role") == "company_overhead")
+    change(client, overhead, monthly_costs=["-2"] * 12, previous_year_cost="-1", next_year_cost="2")
+    source = snapshot(client)["items"]
+    exported = save(client, **options).json()
+    if not options:
+        keys = {"monthly_cost", "monthly_costs", "previous_year_cost", "next_year_cost"}
+        assert all(keys.isdisjoint(i["data"]) for i in exported["items"] if i["kind"] == "team")
+    assert client.post(IMPORT, json=exported).status_code == 200
+    assert save(client, COPY, target_year=2028, **options).status_code == 200
+    for year in (2026, 2028):
+        copied = snapshot(client, year=year)["items"]
+        teams = [i for i in copied if i["kind"] == "team"]
+        regular = next(i for i in teams if i["name"] == team["name"])
+        assert regular["note"] == "Team note" and regular["attention"]
+        if options:
+            assert team_period_costs(regular) == [4, *range(-1, -13, -1), -7]
+            common = next(i for i in teams if i.get("team_role") == "company_overhead")
+            assert team_period_costs(common) == [-1, *([-2] * 12), 2]
+        else:
+            assert all(not any(team_period_costs(i)) for i in teams)
+        assert {i["name"]: i["amount"] for i in copied if i["kind"] in ("topic", "decision")} == {
+            i["name"]: i["amount"] for i in source if i["kind"] in ("topic", "decision")}
+    assert snapshot(client)["items"] == source
+
+
+def test_same_year_export_keeps_team_costs_without_opt_in(environment):
+    client, _, _ = environment
+    team = next(i for i in snapshot(client)["items"] if i["kind"] == "team" and not i.get("team_role"))
+    change(client, team, monthly_costs=["-8"] * 12, previous_year_cost="3", next_year_cost="-4")
+    exported = save(client, target_year=2027, kinds=["team"]).json()
+    saved = next(i["data"] for i in exported["items"] if i["data"]["name"] == team["name"])
+    assert team_period_costs(saved) == [3, *([-8] * 12), -4]
 
 
 @pytest.mark.parametrize("kinds", [list(c) for size in range(1, 5) for c in combinations(KINDS, size)])
