@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from src.redmine.dates import getSnapshotBusinessDate
 from src.redmine import year_model_store as store
-from src.redmine import year_model_crm
+from src.redmine import redmine_hours, year_model_crm
 from src.redmine.year_model_references import NOTE_COMMENTS, NOTE_LIMITS, check_decisions, reference_key
 from src.redmine.config import loadConfig
 from src.redmine.user_access import CFO_ROLE
@@ -420,6 +420,17 @@ class ImportPayload(BaseModel):
     company: dict | None = None
 
 
+class ProjectCenter(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    project: str = Field(min_length=1, max_length=255, pattern=r"^[^\x00-\x1f]+$")
+    center: str = Field(min_length=1, max_length=255, pattern=r"^[^\x00-\x1f]+$")
+
+
+class CenterBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[ProjectCenter] = Field(min_length=1, max_length=5000)
+
+
 class SavePlanPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     year: int = Field(ge=2000, le=2100)
@@ -690,6 +701,36 @@ def register_year_model(app, require_user, has_roles, render_html):
     @app.get("/api/year-model", dependencies=[Depends(access)])
     def model(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None, without_crm: bool = False):
         return query_model(year, as_of, confidence, without_crm)
+
+    @app.get("/year-model/redmine", dependencies=[Depends(access)])
+    @app.get("/year-model/redmine/centers", dependencies=[Depends(access)])
+    def redmine_page(request: Request):
+        centers = request.url.path.endswith("/centers")
+        html = TEMPLATE.with_name("redmine_hours.html").read_text(encoding="utf-8")
+        response = render_html(html.replace("{{title}}", "Центры затрат" if centers else "Данные Redmine")
+                               .replace("{{mode}}", "centers" if centers else "hours"))
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    @app.get("/api/year-model/redmine", dependencies=[Depends(access)])
+    def redmine_report(day: date | None = None):
+        try:
+            return redmine_hours.get_report(day)
+        except LookupError as error:
+            raise HTTPException(404, str(error)) from error
+
+    @app.get("/api/year-model/redmine/centers", dependencies=[Depends(access)])
+    def project_centers():
+        return redmine_hours.list_centers()
+
+    @app.put("/api/year-model/redmine/centers")
+    def update_project_centers(payload: CenterBatch, request: Request, user=Depends(access)):
+        if user.get("must_change_password") or request.headers.get("sec-fetch-site") == "cross-site":
+            raise HTTPException(403, "Недопустимый запрос")
+        try:
+            return redmine_hours.save_centers([row.model_dump() for row in payload.items])
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
 
     def cfo_access(request: Request, user=Depends(access)):
         if user.get("must_change_password") or not has_roles(user, (CFO_ROLE,)):

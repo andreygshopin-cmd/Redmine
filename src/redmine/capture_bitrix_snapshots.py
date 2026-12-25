@@ -1,5 +1,8 @@
 import argparse
 import os
+from concurrent.futures import ThreadPoolExecutor
+
+from src.redmine.redmine_hours import capture_hours
 
 from src.redmine.app import (
     BitrixCapturePagePayload,
@@ -63,7 +66,14 @@ def runBitrixSnapshotCaptureJob(entities: str | None = None) -> dict[str, object
 
 def main() -> None:
     arguments = _buildArgumentParser().parse_args()
-    result = runBitrixSnapshotCaptureJob(arguments.entities)
+    if arguments.entities:
+        result = runBitrixSnapshotCaptureJob(arguments.entities)
+    else:
+        # Both jobs start on the same Render schedule and report independently.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            report = pool.submit(capture_hours)
+            result = runBitrixSnapshotCaptureJob()
+            print(f"Captured Redmine hours: {report.result()}", flush=True)
     snapshots = result.get("snapshots") if isinstance(result.get("snapshots"), dict) else {}
     print(
         "Captured Bitrix snapshots for "

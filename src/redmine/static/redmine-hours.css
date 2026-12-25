@@ -1,0 +1,25 @@
+body[data-mode="hours"] .centers,body[data-mode="centers"] .hours{display:none}
+main{max-width:1740px;margin:auto}
+.field select{border:1px solid #c9d8e1;background:white;border-radius:5px;padding:9px 10px;min-height:40px;min-width:150px}
+.search{flex:1 1 280px}
+.unmapped{font-size:14px;padding:10px 0}
+.hint,#status,#empty,#pager{font-size:14px;color:var(--muted);margin:14px 0}
+#notice,#editError{color:#ac3028;font-size:14px}
+#notice.success{color:#146c5b}
+.results{border:1px solid var(--line);border-radius:8px;overflow:auto;max-height:70dvh;background:white}
+.results table{border-collapse:separate;border-spacing:0;width:100%;font-size:14px;min-width:600px}
+.results th,.results td{padding:9px 14px;text-align:left;border:0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.results th{color:white;background:var(--blue)}
+.results thead th{position:sticky;top:0;z-index:1}
+.results tfoot>* >*{position:sticky;bottom:0;background:#e6f4f2;color:#165751;font-weight:600}
+.results .number{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.results tbody tr:hover{background:#f1f7fa}
+.results .missing{color:#945207}
+.results .button{padding:4px 12px}
+#pager,#editor footer{display:flex;justify-content:flex-end;align-items:center;gap:12px}
+#editor{max-width:min(490px,94vw);width:100%;padding:22px;border:none;border-radius:10px;color:var(--text)}
+#editor form{display:grid;gap:14px}
+#editor h2{font-size:20px;margin:0}
+#editor input:read-only{background:#f5f8fa}
+#editor::backdrop{background:#16324a66}
+@media(max-width:760px){.topbar{flex-wrap:wrap;padding:12px;gap:10px}.brand img{width:120px}.topbar .home{margin:0}main{padding:12px}.toolbar{padding:12px}}

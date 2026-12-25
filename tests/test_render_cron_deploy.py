@@ -62,3 +62,17 @@ def test_missing_mail_settings_stops_before_mutation(monkeypatch):
     with pytest.raises(RuntimeError, match="unavailable"):
         deploy.sync_mail_settings("srv-web", ["crn-bitrix", "crn-redmine"], "token")
     assert "PUT" not in calls
+
+
+def test_hours_job_gets_only_redmine_settings_without_logging_values(monkeypatch, capsys):
+    writes = []
+
+    def request(path, token, body=None, method=None):
+        if method == "PUT":
+            writes.append(path)
+        return {"value": "private-setting"}
+
+    monkeypatch.setattr(deploy, "render_request", request)
+    deploy.sync_hours_settings("srv-web", "crn-bitrix", "token")
+    assert writes == ["services/crn-bitrix/env-vars/REDMINE_URL", "services/crn-bitrix/env-vars/REDMINE_API_KEY"]
+    assert "private-setting" not in capsys.readouterr().out

@@ -86,9 +86,20 @@ def sync_mail_settings(web_service_id, cron_service_ids, token):
         print(f"Mail settings synchronized for {service_id} ({len(settings)} keys; values hidden)", flush=True)
 
 
+def sync_hours_settings(web_service_id, bitrix_service_id, token):
+    if not re.fullmatch(r"srv-[a-z0-9]+", web_service_id) or not re.fullmatch(r"crn-[a-z0-9]+", bitrix_service_id):
+        raise ValueError("Expected web and cron service IDs")
+    for name in ("REDMINE_URL", "REDMINE_API_KEY"):
+        value = render_request(f"services/{web_service_id}/env-vars/{name}", token).get("value")
+        if not isinstance(value, str) or not value.strip():
+            raise RuntimeError(f"Missing Redmine setting: {name}")
+        render_request(f"services/{bitrix_service_id}/env-vars/{name}", token, {"value": value}, method="PUT")
+
+
 if __name__ == "__main__":
     token = os.environ["RENDER_CRON_DEPLOY_API_KEY"]
     service_ids = [os.environ["RENDER_BITRIX_CRON_SERVICE_ID"], os.environ["RENDER_REDMINE_CRON_SERVICE_ID"]]
     sync_mail_settings(os.environ["RENDER_WEB_SERVICE_ID"], service_ids, token)
+    sync_hours_settings(os.environ["RENDER_WEB_SERVICE_ID"], service_ids[0], token)
     for service_id in service_ids:
         deploy_cron(service_id, os.environ["EXPECTED_COMMIT_SHA"], token)

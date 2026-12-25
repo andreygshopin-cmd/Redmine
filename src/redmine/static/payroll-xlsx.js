@@ -189,7 +189,44 @@ function table(sheet, strings, legacyMac) {
   return output;
 }
 
-export async function readWorkbook(file) {
+function projectCenters(sheet, strings) {
+  const lines = parts(parts(sheet,"sheetData")[0], "row");
+  if (lines.length > 5001) throw new SheetError("На листе больше 5 000 строк данных.");
+  const items = new Map();
+  let columns;
+  for (const [index,row] of lines.entries()) {
+    const line = Number(row.getAttribute("r")) || index + 1;
+    const values = new Map();
+    for (const cell of parts(row,"c")) {
+      const col = /^([A-Z]+)\d+$/.exec(cell.getAttribute("r"))?.[1];
+      if (!col || (columns && !columns.includes(col))) continue;
+      const value = String(cellValue(cell,strings,line)).trim();
+      if (value) values.set(col,value);
+    }
+    if (!values.size) continue;
+    if (!columns) {
+      const headers = new Map([...values].map(([col,label])=>[normalize(label),col]));
+      columns = [headers.get("проект"),headers.get("центр затрат для проекта") ?? headers.get("центр затрат")];
+      if (columns.includes(undefined)) throw new SheetError("Нужны заголовки «Проект» и «Центр затрат для проекта».");
+      continue;
+    }
+    const [project,center] = columns.map(col=>values.get(col));
+    if (!project || !center || project.length > 255 || center.length > 255) {
+      throw new SheetError(`Строка ${line}: заполните проект и центр затрат (до 255 символов).`);
+    }
+    const key = normalize(project);
+    if (items.has(key) && items.get(key).center !== center) {
+      throw new SheetError(`Строка ${line}: для проекта «${project}» указаны разные центры затрат.`);
+    }
+    items.set(key,{project,center});
+  }
+  if (!items.size) throw new SheetError("В таблице нет привязок для импорта.");
+  return [...items.values()];
+}
+
+export const readProjectCenters = file => readWorkbook(file, projectCenters);
+
+export async function readWorkbook(file, parse = table) {
   if (!/\.xlsx$/i.test(file.name) || file.size > 5 * 1024 * 1024) throw Error("Выберите файл .xlsx до 5 МБ.");
   try {
     const xml = unpack(new Uint8Array(await file.arrayBuffer()));
@@ -206,7 +243,7 @@ export async function readWorkbook(file) {
     const shared = await xml("xl/sharedStrings.xml", true);
     const strings = shared ? parts(shared, "si").map(stringValue) : [];
     const legacyMac = ["1","true"].includes(parts(book,"workbookPr")[0]?.getAttribute("date1904"));
-    return table(await xml(path), strings, legacyMac);
+    return parse(await xml(path), strings, legacyMac);
   } catch (error) {
     if (error instanceof SheetError) throw error;
     throw Error("Не удалось прочитать книгу. Сохраните её в формате .xlsx без пароля и макросов и повторите загрузку в современном браузере.");

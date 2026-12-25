@@ -37,6 +37,16 @@ services:
     buildCommand: pip install -r requirements.txt
     startCommand: python -m src.redmine.capture_bitrix_snapshots
     envVars:
+      - key: REDMINE_URL
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: REDMINE_URL
+      - key: REDMINE_API_KEY
+        fromService:
+          type: web
+          name: redmine-tdfp
+          envVarKey: REDMINE_API_KEY
       - key: PYTHON_VERSION
         value: 3.11.9
       - key: APP_ENV

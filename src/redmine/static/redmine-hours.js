@@ -1,0 +1,181 @@
+import {readProjectCenters} from "./payroll-xlsx.js?v=2";
+import {normalize} from "./payroll-model.js";
+
+const $ = id => document.getElementById(id);
+const editing = document.body.dataset.mode === "centers";
+const api = "/api/year-model/redmine" + (editing ? "/centers" : "");
+const fmt = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:4});
+const collator = new Intl.Collator("ru", {numeric:true, sensitivity:"base"});
+const size = 500;
+let data, page = 0;
+
+async function request(path, options = {}) {
+  const response = await fetch(path, {cache:"no-store", ...options});
+  if (response.status === 401) throw Error("Войдите на сайт заново.");
+  if (response.status === 403) throw Error("Нет доступа к данным модели.");
+  const result = await response.json().catch(()=>null);
+  if (!response.ok || !result) throw Error(typeof result?.detail === "string" ? result.detail : "Ошибка запроса. Обновите страницу и повторите попытку.");
+  return result;
+}
+
+function notify(text, success = false) {
+  $("notice").hidden = !text;
+  $("notice").classList.toggle("success",success);
+  $("notice").textContent = text;
+}
+
+function busy(working) {
+  for (const id of ["dates","add","import","search","missing","back","next"]) $(id).disabled = working;
+  $("rows").inert = working;
+  for (const el of $("edit").elements) el.disabled = working;
+  if (!working && data) {
+    $("back").disabled = page === 0;
+    $("next").disabled = (page+1)*size >= filteredItems().length;
+  }
+}
+
+function cell(row,text,style="") {
+  const td = row.insertCell();
+  td.textContent = text;
+  td.className = style;
+  return td;
+}
+
+function displayDate(value) {
+  return value.split("-").reverse().join(".");
+}
+
+function filteredItems() {
+  const search = normalize($("search").value);
+  return data.items.filter(item => (!search || item.search.includes(search))
+    && (editing || !$("missing").checked || !item.center));
+}
+
+function render() {
+  const filtered = filteredItems();
+  const start = page*size, end = Math.min(start+size,filtered.length);
+  $("rows").replaceChildren();
+  for (const item of filtered.slice(start,end)) {
+    const row = $("rows").insertRow();
+    cell(row,item.project);
+    if (!editing) cell(row,item.user);
+    cell(row,item.center || "Не назначен",item.center ? "" : "missing");
+    if (editing) {
+      const button = document.createElement("button");
+      button.className = "button";
+      button.textContent = "Изменить";
+      button.onclick = () => edit(item);
+      cell(row,"").append(button);
+    } else cell(row,fmt.format(item.hours),"number");
+  }
+  $("status").textContent = editing
+    ? `Проектов: ${filtered.length} из ${data.items.length}. Центров затрат: ${new Set(filtered.map(i=>i.center)).size}.`
+    : data.day ? `01.01.${data.day.slice(0,4)} – ${displayDate(data.day)} · Проектов: ${new Set(filtered.map(i=>i.project_id)).size} · Пользователей: ${new Set(filtered.map(i=>i.user_id)).size} · Строк: ${filtered.length} из ${data.items.length}` : "";
+  $("total").textContent = editing ? "" : fmt.format(filtered.reduce((sum,i)=>sum+Number(i.hours),0));
+  $("empty").hidden = filtered.length > 0;
+  $("empty").textContent = data.items.length ? "Нет строк по выбранным условиям."
+    : editing ? "Добавьте привязку вручную или импортируйте таблицу из Excel."
+    : data.day ? "В этом срезе нет записей времени." : "Срезов пока нет. Они загружаются по расписанию вместе с Bitrix.";
+  document.querySelector(".results").hidden = !filtered.length;
+  document.querySelector(".results").scrollTop = 0;
+  $("pager").hidden = filtered.length <= size;
+  $("range").textContent = `${start+1}–${end} из ${filtered.length}`;
+  $("back").disabled = page === 0;
+  $("next").disabled = end === filtered.length;
+}
+
+function resetPage() {
+  page = 0;
+  render();
+}
+
+function options(id, names) {
+  $(id).replaceChildren(...[...new Set(names)].sort(collator.compare).map(s=>new Option(s,s)));
+}
+
+async function load(day = "") {
+  busy(true);
+  notify("");
+  try {
+    data = await request(api + (day ? "?day="+encodeURIComponent(day) : ""));
+    data.items.sort((a,b)=>collator.compare(a.project,b.project) || collator.compare(a.user,b.user));
+    for (const item of data.items) item.search = normalize([item.project,item.user,item.center].join(" "));
+    if (editing) {
+      options("projectOptions",data.projects);
+      options("centerOptions",data.items.map(i=>i.center));
+    } else {
+      $("dates").replaceChildren(...data.dates.map(d=>new Option(displayDate(d),d)));
+      $("dates").value = data.day || "";
+    }
+  } catch (error) {
+    if (data) $("dates").value = data.day || "";
+    else $("status").textContent = "";
+    notify(error.message);
+  } finally {
+    busy(!data);
+    if (data) {
+      $("dates").disabled = !data.day;
+      resetPage();
+    }
+  }
+}
+
+function edit(item) {
+  $("editError").textContent = "";
+  $("project").readOnly = !!item;
+  $("project").value = item?.project || "";
+  $("center").value = item?.center || "";
+  $("editor").showModal();
+  $(item ? "center" : "project").focus();
+}
+
+async function save(items, manual) {
+  const existing = new Map(data.items.map(row=>[normalize(row.project),row.center]));
+  const changed = items.filter(i=>existing.get(normalize(i.project)) !== i.center);
+  const added = changed.filter(i=>!existing.has(normalize(i.project))).length;
+  if (!changed.length) {
+    $("editor").close();
+    notify("Все привязки уже сохранены.",true);
+    return;
+  }
+  if ((!manual || (!$("project").readOnly && !added)) &&
+      !confirm(`Добавить привязок: ${added}. Изменить: ${changed.length-added}. Остальные проекты сохранятся. Продолжить?`)) return;
+  busy(true);
+  let result;
+  try {
+    result = await request(api, {method:"PUT", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({items:changed})});
+  } finally {
+    busy(false);
+  }
+  $("editor").close();
+  $("search").value = "";
+  await load();
+  if ($("notice").hidden) notify(`Сохранено привязок: ${result.saved}.`,true);
+}
+
+$("dates").onchange = () => load($("dates").value);
+$("search").oninput = $("missing").onchange = resetPage;
+$("back").onclick = () => { page--; render(); };
+$("next").onclick = () => { page++; render(); };
+$("add").onclick = () => edit(null);
+$("cancel").onclick = () => $("editor").close();
+$("edit").onsubmit = async event => {
+  event.preventDefault();
+  const project = $("project").value.trim(), center = $("center").value.trim();
+  if (!project || !center) {
+    $("editError").textContent = "Укажите проект и центр затрат.";
+    return;
+  }
+  try { await save([{project,center}],true); }
+  catch (error) { $("editError").textContent = error.message; }
+};
+$("import").onclick = () => $("file").click();
+$("file").onchange = async () => {
+  const file = $("file").files[0];
+  if (!file) return;
+  $("file").value = "";
+  try { await save(await readProjectCenters(file),false); }
+  catch (error) { notify(error.message); }
+};
+load();
