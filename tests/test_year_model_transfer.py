@@ -154,7 +154,7 @@ def test_plan_download_round_trip_keeps_company_teams_dates_and_notes(environmen
     change(client, alpha["events"][1], expected_date="2028-02-29", date_precision="day", confidence="none")
     change(client, company["events"][0], adjust_revenue=True, expected_date="2026-03-01")
     before = snapshot(client)
-    response = save(client, skip_deals=False, transfer_costs=True)
+    response = save(client, skip_deals=False, transfer_costs=True, transfer_targets=True)
     assert response.status_code == 200, response.text
     assert 'filename="plan-2026-from-2027.json"' in response.headers["content-disposition"]
     assert "no-store" in response.headers["cache-control"]
@@ -188,6 +188,31 @@ def test_plan_download_round_trip_keeps_company_teams_dates_and_notes(environmen
     assert snapshot(client)["items"] == before["items"]
 
 
+@pytest.mark.parametrize("options", [{}, {"transfer_targets": True}])
+def test_revenue_targets_are_opt_in_only_across_years(environment, options):
+    client, _, _ = environment
+    company = next(d for d in snapshot(client)["directions"] if d.get("company"))
+    change(client, company, target="41", note="Company note", attention=True)
+    original = {d["name"]: d["target"] for d in snapshot(client)["directions"]}
+    backup = save(client, target_year=2027).json()
+    assert backup["company"]["target"] == "41"
+    assert all(i["data"]["target"] == original[i["data"]["name"]]
+               for i in backup["items"] if i["kind"] == "direction")
+    exported = save(client, **options).json()
+    if not options:
+        assert "target" not in exported["company"]
+        assert all("target" not in i["data"] for i in exported["items"] if i["kind"] == "direction")
+    assert client.post(IMPORT, json=exported).status_code == 200
+    assert save(client, COPY, target_year=2028, **options).status_code == 200
+    for year in (2026, 2028):
+        directions = snapshot(client, year=year)["directions"]
+        for d in directions:
+            assert d["target"] == (original[d["name"]] if options else "0")
+            if d.get("company"):
+                assert d["note"] == "Company note" and d["attention"]
+        assert all(not any(team_period_costs(i)) for i in snapshot(client, year=year)["items"] if i["kind"] == "team")
+
+
 @pytest.mark.parametrize("options", [{}, {"transfer_costs": True}])
 def test_cross_year_team_costs_are_opt_in_for_json_and_direct_copy(environment, options):
     client, _, _ = environment
@@ -206,6 +231,7 @@ def test_cross_year_team_costs_are_opt_in_for_json_and_direct_copy(environment, 
     assert save(client, COPY, target_year=2028, **options).status_code == 200
     for year in (2026, 2028):
         copied = snapshot(client, year=year)["items"]
+        assert all(i["target"] == "0" for i in copied if i["kind"] == "direction")
         teams = [i for i in copied if i["kind"] == "team"]
         regular = next(i for i in teams if i["name"] == team["name"])
         assert regular["note"] == "Team note" and regular["attention"]
@@ -232,7 +258,7 @@ def test_same_year_export_keeps_team_costs_without_opt_in(environment):
 @pytest.mark.parametrize("kinds", [list(c) for size in range(1, 5) for c in combinations(KINDS, size)])
 def test_selected_sections_import_with_required_parent_directions(environment, kinds):
     client, _, _ = environment
-    response = save(client, kinds=kinds, shift_dates=False)
+    response = save(client, kinds=kinds, shift_dates=False, transfer_targets=True)
     assert response.status_code == 200
     loaded = client.post(IMPORT, json=response.json())
     assert loaded.status_code == 200, loaded.text

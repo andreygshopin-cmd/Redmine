@@ -1306,7 +1306,9 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     $("shiftPlanDates").hidden = !events || year === model.year;
     $("skipDealsOption").hidden = !kinds.includes("topic");
     const validYear = $("targetYear").validity.valid;
-    $("transferCostsOption").hidden = !validYear || year === model.year || !kinds.includes("team");
+    const anotherYear = validYear && year !== model.year;
+    $("transferTargetsOption").hidden = !anotherYear || !kinds.includes("direction");
+    $("transferCostsOption").hidden = !anotherYear || !kinds.includes("team");
     $("downloadPlan").disabled = busy || !kinds.length || !validYear;
     $("copyPlan").disabled = $("downloadPlan").disabled || year === model.year;
     $("copyPlan").textContent = validYear ? `Сохранить в ${year}` : "Сохранить в другой год";
@@ -1354,7 +1356,8 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     if (busy || action.disabled) return;
     const payload = {year:model.year, as_of:model.as_of, target_year:$("targetYear").valueAsNumber,
       kinds:planParts.filter(part => part.checked).map(part => part.value), shift_dates:$("shiftDates").checked,
-      skip_deals:$("skipDeals").checked, transfer_costs:$("transferCosts").checked};
+      skip_deals:$("skipDeals").checked, transfer_costs:$("transferCosts").checked,
+      transfer_targets:$("transferTargets").checked};
     busy = true;
     const controls = [...event.currentTarget.elements].filter(el => !el.disabled);
     controls.forEach(el => el.disabled = true);

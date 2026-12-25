@@ -234,6 +234,27 @@ def test_server_accepts_only_envelopes(accounts):
     assert owner.get(url).json()["revision"] == 0
 
 
+def test_month_removal_requires_exact_explicit_selection_and_current_revision(accounts):
+    owner = browser(1)
+    url = "/api/salaries/years/2027"
+    initial = payload()
+    envelope = initial["months"]["2"]
+    initial["months"].update({"1": envelope, "12": envelope})
+    assert owner.put(url, json=initial).json() == {"revision": 1}
+    request = dict(payload(revision=1), action="delete_months", deleted=["1", "12"])
+    for invalid in ([], ["1", "1"], ["1", "2"], ["13"], [1], "1"):
+        assert owner.put(url, json=dict(request, deleted=invalid)).status_code == 422
+    assert owner.put(url, json=dict(request, deleted=["1"])).status_code == 409
+    assert owner.put(url, json=dict(request, deleted=["1", "3", "12"])).status_code == 409
+    assert owner.get(url).json()["months"] == initial["months"]
+    assert owner.put(url, json=request).json() == {"revision": 2}
+    assert owner.get(url).json()["months"] == {"2": envelope}
+    assert owner.put(url, json=request).status_code == 409
+    last = dict(request, revision=2, deleted=["2"], months={})
+    assert owner.put(url, json=last).json() == {"revision": 3}
+    assert owner.get(url).json()["months"] == {}
+
+
 def test_private_storage_conflicts_and_year_deletion(accounts):
     owner = browser(1)
     url = "/api/salaries/years/2027"

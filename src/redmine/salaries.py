@@ -111,22 +111,34 @@ def binary_field(value, minimum, maximum):
 def validate_payload(body):
     try:
         payload = json.loads(body)
-        if not isinstance(payload, dict) or set(payload) != {"owner", "revision", "keyId", "months", "action"}:
+        fields = {"owner", "revision", "keyId", "months", "action"}
+        if not isinstance(payload, dict):
+            raise ValueError
+        if payload.get("action") == "delete_months":
+            fields.add("deleted")
+        if set(payload) != fields:
             raise ValueError
         if type(payload["owner"]) is not int:
             raise ValueError
         if type(payload["revision"]) is not int or not 0 <= payload["revision"] < 2**31 - 1:
             raise ValueError
-        if payload["action"] not in ("save", "delete_year"):
+        if payload["action"] not in ("save", "delete_year", "delete_months"):
             raise ValueError
         binary_field(payload["keyId"], 32, 32)
         months = payload["months"]
         if not isinstance(months, dict) or len(months) > 12:
             raise ValueError
-        if bool(months) != (payload["action"] == "save"):
+        periods = {str(n) for n in range(1, 13)}
+        if payload["action"] == "delete_months":
+            deleted = payload["deleted"]
+            if (not isinstance(deleted, list) or not 1 <= len(deleted) <= 12
+                    or any(not isinstance(m, str) or m not in periods for m in deleted)
+                    or len(set(deleted)) != len(deleted) or not set(deleted).isdisjoint(months)):
+                raise ValueError
+        elif bool(months) != (payload["action"] == "save"):
             raise ValueError
         for period, envelope in months.items():
-            if period not in {str(n) for n in range(1, 13)} or not isinstance(envelope, dict):
+            if period not in periods or not isinstance(envelope, dict):
                 raise ValueError
             if set(envelope) != {"iv", "wrappedKey", "ciphertext"}:
                 raise ValueError
@@ -161,7 +173,8 @@ def year_data(owner, year, payload=None):
                 raise HTTPException(409, "Данные или ключ изменились. Откройте год заново.", headers=PRIVATE)
             action = payload["action"]
             months = payload["months"]
-            if action == "save" and row and not row["months"].keys() <= months.keys():
+            existing = row["months"] if row else {}
+            if action != "delete_year" and existing.keys() - months.keys() != set(payload.get("deleted", [])):
                 raise HTTPException(409, "В записи отсутствуют ранее сохранённые месяцы.", headers=PRIVATE)
             revision += 1
             values = dict(revision=revision, saved_at=now, months=months, key_id=payload["keyId"] if months else None)

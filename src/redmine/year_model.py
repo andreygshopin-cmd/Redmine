@@ -429,6 +429,7 @@ class SavePlanPayload(BaseModel):
     shift_dates: bool = True
     skip_deals: bool = True
     transfer_costs: bool = False
+    transfer_targets: bool = False
 
 
 class PlanDeletion(BaseModel):
@@ -454,11 +455,14 @@ def plan_for_transfer(items, options):
         raise ValueError("В выбранных разделах нет записей для переноса.")
     records, keys = [], {}
     company = None
+    # A same-year JSON export can be used to restore a historical plan.
+    same_year = options.target_year == options.year
     for index, direction in enumerate(directions):
         data = {"name": direction["name"]}
         if include_directions:
-            data.update(target=direction["target"], note=direction.get("note", ""),
-                        attention=direction.get("attention", False))
+            data.update(note=direction.get("note", ""), attention=direction.get("attention", False))
+            if same_year or options.transfer_targets:
+                data["target"] = direction["target"]
         if direction.get("company"):
             keys[direction["id"]] = "company"
             company = data
@@ -466,8 +470,7 @@ def plan_for_transfer(items, options):
             key = keys[direction["id"]] = f"direction-{index}"
             records.append({"key": key, "kind": "direction", "data": data})
     delta = options.target_year - options.year if options.shift_dates else 0
-    # A same-year JSON export can be used to restore a historical plan.
-    include_costs = options.target_year == options.year or options.transfer_costs
+    include_costs = same_year or options.transfer_costs
     for index, item in enumerate(children):
         kind = item["kind"]
         fields = ("name", "note", "attention")

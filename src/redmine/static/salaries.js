@@ -13,6 +13,7 @@ const teamEndpoint = "/api/year-model/team-costs?year=" + year;
 let teamPlan = null, pendingExit = null;
 let month = Number($("month").dataset.month);
 let snapshot, master, slots = {}, model;
+const deletedMonths = new Set();
 let dirty = false, editing = false, busy = false, generation = 0;
 const TIMEOUT = 15 * 60 * 1000;
 let lastAction = Date.now();
@@ -29,6 +30,7 @@ function controls() {
   $("state").textContent = dirty ? "Есть несохранённые изменения" : saved ? "Сохранено" : "Нет сохранённых данных";
   $("save").disabled = $("cancel").disabled = busy || !dirty;
   $("remove").disabled = busy || !(saved || dirty);
+  $("removeMonth").disabled = busy || !master || !hasMonthData(slots[month]);
   $("create").hidden = $("keyHint").hidden = !snapshot || !!snapshot.keyId;
   $("openKey").disabled = busy || !snapshot;
   for (const id of ["year","create","upload","month","hours","file","key"]) $(id).disabled = busy;
@@ -47,6 +49,7 @@ function clearPrivate() {
   generation++;
   master = model = snapshot = null;
   slots = {};
+  deletedMonths.clear();
   dirty = editing = busy = false;
   $("workspace").hidden = true;
   $("gate").hidden = false;
@@ -424,6 +427,27 @@ async function loadExcel() {
   if (ticket === generation) await offerTeamUpdate();
 }
 
+function hasMonthData(slot) {
+  return !!slot && (slot.rows != null || slot.hours != null || slot.overhead != null || slot.rates != null);
+}
+
+function removeMonth() {
+  if (!master || busy || !commitSettings() || !hasMonthData(slots[month])) return;
+  const period = `${MONTHS[month-1]} ${year}`;
+  if (!confirm(`Удалить данные за месяц «${period}»?\n\nУдалятся загрузка Excel, ручные ставки, часы и накладные этого месяца. Остальные загрузки сохранятся. Затраты и прогноз пересчитаются. «Модель года» не изменится.\n\nДо сохранения удаление можно отменить.`)) return;
+  // January and December also store independent adjustments for adjacent years.
+  const slot = slots[month];
+  if (month === 1 && slot.previousOverhead != null) slots[month] = {previousOverhead:slot.previousOverhead};
+  else if (month === 12 && slot.nextOverhead != null) slots[month] = {nextOverhead:slot.nextOverhead};
+  else delete slots[month];
+  deletedMonths.add(String(month));
+  dirty = true;
+  $("overview").replaceChildren();
+  render();
+  message(`${period}: данные удалены из формы. Затраты и прогноз пересчитаны.`);
+  offerSave({context:$("message").textContent});
+}
+
 async function persist(remove = false) {
   if (busy || !master || (!remove && (!dirty || !commitSettings()))) return;
   if (remove && !confirm(`Удалить все данные за ${year} год?\n\nБудут удалены все загрузки сотрудников, накладные, правки часов и несохранённые изменения за этот год. Отменить удаление нельзя.`)) return;
@@ -435,8 +459,13 @@ async function persist(remove = false) {
   try {
     const months = remove ? {} : await protect(slots, master, owner, year, revision + 1);
     if (ticket !== generation) return;
-    if (!remove || Object.keys(snapshot.months).length) {
-      const body = JSON.stringify({owner, revision, keyId:master.id, months, action:remove ? "delete_year" : "save"});
+    if (Object.keys(months).length || Object.keys(snapshot.months).length) {
+      const payload = {owner, revision, keyId:master.id, months, action:remove ? "delete_year" : "save"};
+      if (!remove) {
+        const deleted = [...deletedMonths].filter(m => snapshot.months[m] && !months[m]);
+        if (deleted.length) Object.assign(payload, {action:"delete_months", deleted});
+      }
+      const body = JSON.stringify(payload);
       const result = await request(endpoint, {method:"PUT", headers:{"Content-Type":"application/json"}, body});
       if (ticket !== generation) return;
       snapshot = {owner, year, revision:result.revision, keyId:master.id, months};
@@ -446,6 +475,7 @@ async function persist(remove = false) {
       $("search").value = "";
       $("overview").replaceChildren();
     }
+    deletedMonths.clear();
     dirty = editing = false;
     render();
     message(remove ? `Данные за ${year} год удалены.` : `Данные за ${year} год зашифрованы и сохранены.`);
@@ -468,6 +498,7 @@ async function cancel() {
     const original = await reveal(snapshot, master);
     if (ticket !== generation) return;
     slots = original;
+    deletedMonths.clear();
     $("overview").replaceChildren();
     dirty = editing = false;
     render();
@@ -628,6 +659,7 @@ $("teamDialog").oncancel = event => {
   if (!busy) finishTeamPlan();
 };
 $("transfers").onclick = reviewTransfers;
+$("removeMonth").onclick = removeMonth;
 $("remove").onclick = () => persist(true);
 $("cancel").onclick = cancel;
 

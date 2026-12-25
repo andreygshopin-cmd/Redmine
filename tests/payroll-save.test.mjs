@@ -44,9 +44,7 @@ sys.stdout.buffer.write(data.getvalue())
 `],{input:template});
 }
 
-test("offer to save salary edits separately from publishing team costs", {
-  skip: !chromium && "Requires Playwright and Chrome",
-}, async t => {
+async function payrollPage(t) {
   const browser = await chromium.launch({channel:"chrome"});
   t.after(() => browser.close());
   const page = await browser.newPage({offline:true});
@@ -54,7 +52,7 @@ test("offer to save salary edits separately from publishing team costs", {
   const key = newKeyFile();
   const state = {year:2027,owner:1,months:{},revision:0,keyId:null};
   const team = {id:"1",name:"Demo",direction:"Other",revision:1,rubles:Array(14).fill(0)};
-  let conflict = false, writes = 0, teamStatus = 200;
+  const server = {conflict:false, writes:0, teamStatus:200};
   const html = readFileSync("src/redmine/templates/salaries.html","utf8")
     .replaceAll("{{salary_assets}}","/static").replaceAll("{{year}}","2027").replaceAll("{{month}}","1");
   await page.route("**/*",route => {
@@ -68,37 +66,44 @@ test("offer to save salary edits separately from publishing team costs", {
     if (pathname === "/api/salaries/access") return route.fulfill({json:{owner:1}});
     if (pathname === "/api/salaries/years/2027") {
       if (request.method() === "PUT") {
-        writes++;
-        if (conflict) return route.fulfill({status:409,json:{}});
+        server.writes++;
+        if (server.conflict) return route.fulfill({status:409,json:{}});
+        server.lastWrite = request.postDataJSON();
         const {months,keyId} = request.postDataJSON();
         Object.assign(state,{months,keyId,revision:state.revision+1});
       }
       return route.fulfill({json:state});
     }
     if (pathname === "/api/year-model/team-costs") {
-      return route.fulfill({status:teamStatus,json:{owner:1,year:2027,teams:[team],updated:1}});
+      return route.fulfill({status:server.teamStatus,json:{owner:1,year:2027,teams:[team],updated:1}});
     }
     return route.abort();
   });
 
-  const prompt = page.locator("#saveDialog[open]");
   await page.goto("https://payroll.test/salaries");
   await page.waitForSelector("#openKey:enabled");
   await page.setInputFiles("#key",{name:"test.key",mimeType:"application/octet-stream",buffer:Buffer.from(key)});
   await page.waitForSelector("#workspace");
+  return {page, server, key, state};
+}
+
+const browserTest = {skip: !chromium && "Requires Playwright and Chrome"};
+test("offer to save salary edits separately from publishing team costs", browserTest, async t => {
+  const {page, server, key, state} = await payrollPage(t);
+  const prompt = page.locator("#saveDialog[open]");
   const template = await downloadTemplate(page);
   await page.setInputFiles("#file",{name:"test.xlsx",mimeType:"application/octet-stream",buffer:filledTemplate(template)});
   await page.waitForSelector("#teamDialog[open]");
   assert.equal(await prompt.count(),0);
   await page.click("#teamSkip");
   await page.click("#saveLater");
-  assert.equal(writes,0);
+  assert.equal(server.writes,0);
 
   await page.click("#fillTeams");
   await page.click("#teamPublish");
   await page.click("#saveNow");
   await page.waitForSelector("#state:not(.dirty)");
-  assert.equal(writes,1);
+  assert.equal(server.writes,1);
   const employee = (await reveal(state,await readKeyFile(key)))[1].rows[0];
   assert.deepEqual([employee.name,employee.actual,employee.extraYtd,employee.bonusYtd,employee.premiumYtd],
     ["Fiction",-95,-15,-25,-35]);
@@ -115,22 +120,95 @@ test("offer to save salary edits separately from publishing team costs", {
   assert.equal(await prompt.count(),0);
   await page.press("#search","Enter");
   await page.click("#saveLater");
-  teamStatus = 500;
+  server.teamStatus = 500;
   await page.click("#fillTeams");
   await page.click("#saveLater");
-  conflict = true;
+  server.conflict = true;
   await page.click("#backToModel");
   await page.click("#saveNow");
   await page.waitForSelector("#message.error");
-  assert.equal(writes,2);
+  assert.equal(server.writes,2);
   assert.equal(await page.isVisible("#state.dirty"),true);
-  conflict = false;
+  server.conflict = false;
   await page.fill("input[data-period='2']","-222");
   await page.click("#save");
   await page.waitForSelector("#state:not(.dirty)");
   assert.equal(await prompt.count(),0);
-  assert.equal(writes,3);
+  assert.equal(server.writes,3);
   const saved = await reveal(state,await readKeyFile(key));
   assert.equal(saved[2].hours,150);
   assert.equal(saved[2].overhead,-222);
+});
+
+test("duplicate upload warns in the overview and Excel; deleting a month restores forecasts", browserTest, async t => {
+  const {page, server, key, state} = await payrollPage(t);
+  const workbook = filledTemplate(await downloadTemplate(page));
+  const accept = () => page.once("dialog",d=>d.accept());
+  const save = async () => {
+    await page.click("#saveNow");
+    await page.waitForSelector("#state:not(.dirty)");
+  };
+  const upload = async () => {
+    await page.setInputFiles("#file",{name:"test.xlsx",mimeType:"application/octet-stream",buffer:workbook});
+    await page.click("#teamSkip");
+    await save();
+  };
+  const cell = (row,period)=>page.locator("#overview tr."+row+" td").nth(period);
+  const warning = page.locator("#overview .zero-salary");
+  assert(await page.isDisabled("#removeMonth"));
+  await upload();
+  assert.equal(await cell("extraCost",2).textContent(),"-20");
+  await page.selectOption("#month","2");
+  assert(await page.isDisabled("#removeMonth"));
+  await upload();
+  assert.equal(await warning.count(),2);
+  for (const row of ["source","cost"]) {
+    assert.equal(await cell(row,2).evaluate(el=>getComputedStyle(el).color),"rgb(179, 30, 33)");
+  }
+  assert.equal(await cell("extraCost",3).textContent(),"-10");
+  accept();
+  const download = page.waitForEvent("download");
+  await page.click("#export");
+  const bytes = readFileSync(await (await download).path());
+  execFileSync("python",["-c",`
+from io import BytesIO
+import sys
+from openpyxl import load_workbook
+book = load_workbook(BytesIO(sys.stdin.buffer.read()), data_only=True)
+summary = book.worksheets[0]
+assert summary["D4"].value == "Excel" and summary["D5"].value == 0
+assert all(summary[c].font.color.rgb == "FFB31E21" for c in ("D4","D5"))
+assert summary["E7"].value == -10
+assert book.worksheets[2]["Q3"].value == -120
+`],{input:bytes});
+  page.once("dialog",d=>d.dismiss());
+  await page.click("#removeMonth");
+  assert.equal(await warning.count(),2);
+  accept();
+  await page.click("#removeMonth");
+  await page.click("#saveLater");
+  assert.equal(await warning.count(),0);
+  assert.equal(await cell("source",2).textContent(),"Прогноз");
+  assert.equal(await cell("extraCost",2).textContent(),"-20");
+  assert.equal(server.writes,2);
+  accept();
+  await page.click("#cancel");
+  await page.waitForSelector("#overview .zero-salary");
+  accept();
+  await page.click("#removeMonth");
+  await save();
+  assert.equal(server.lastWrite.action,"delete_months");
+  assert.deepEqual(server.lastWrite.deleted,["2"]);
+  const remaining = await reveal(state,await readKeyFile(key));
+  assert.deepEqual(Object.keys(remaining),["1"]);
+  assert.equal(remaining[1].rows[0].extra,-20);
+  await page.selectOption("#month","1");
+  await page.fill("input[data-period='0']","-30");
+  await page.press("input[data-period='0']","Enter");
+  await save();
+  accept();
+  await page.click("#removeMonth");
+  await save();
+  assert.deepEqual((await reveal(state,await readKeyFile(key)))[1],{previousOverhead:-30});
+  assert(await page.isDisabled("#removeMonth"));
 });

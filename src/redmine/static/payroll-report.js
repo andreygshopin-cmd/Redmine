@@ -35,6 +35,7 @@ export function overviewReport({people, periods}, year) {
   ];
   const combined = costs.map((_,i) => total(expenses.map(row => row.values[i])));
   return {
+    zeroSalary:source.map((value,i) => value === "Excel" && costs[i] != null && Math.abs(costs[i]) < 0.005),
     titles:[year - 1, ...MONTHS, year + 1, "Итого по году"],
     rows:[
       line("hours", "Рабочие часы", hours),
@@ -160,8 +161,12 @@ export function centerReport({people,periods},year,{exactNames=false} = {}) {
       const assignment = person.calendar[m];
       const entry = person.months[m];
       const amount = entry?.cost;
-      if (!assignment.center && !assignment.role && !assignment.fte && !amount) continue;
+      const extraForecast = !person.history[m] ? entry?.extraCost : null;
+      if (!assignment.center && !assignment.role && !assignment.fte && !amount && extraForecast == null) continue;
       const group = centerOf(assignment);
+      if (extraForecast != null) {
+        for (const row of [group,overall]) row.paid.extra = (row.paid.extra ?? 0) + extraForecast;
+      }
       // The flag belongs to the employee-month, even within a mixed center.
       // The import preserves it as text. Empty and non-unit values are direct.
       if (amount != null) {

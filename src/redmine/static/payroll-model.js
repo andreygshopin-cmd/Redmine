@@ -117,11 +117,26 @@ function legacyCost(actual, paid, state, choices, counts, month) {
   return actual - (state.previous ?? 0) - state.sum - (state.next ?? 0);
 }
 
+// Only forecast after the last roster: later cumulative imports already cover gaps.
+function averageOvertime(person, lastImport) {
+  if (!person.history[lastImport]) return null;
+  let sum = null, count = 0;
+  for (let m = 1; m <= lastImport; m++) {
+    if (!person.history[m]) continue;
+    count++;
+    const amount = person.months[m].extraCost;
+    if (amount != null) sum = (sum ?? 0) + amount;
+  }
+  return sum == null ? null : sum / count;
+}
+
 // Replay only source months. Forecasts are derived, never treated as another import.
 export function calculate(year, slots, through = 12) {
   const people = new Map(), periods = [], calendar = [];
+  let lastImport = 0;
   for (let m=1; m<=through; m++) {
     calendar[m] = workdays(year,m);
+    if (slots[m]?.rows) lastImport = m;
     for (const row of slots[m]?.rows ?? []) {
       const id = normalize(row.name);
       if (!people.has(id)) {
@@ -161,11 +176,14 @@ export function calculate(year, slots, through = 12) {
             : legacyCost(row[actual],row[paid],state,choices,period.eligible[key],m);
         }
         person.months[m] = entry;
-      } else if (!slot.rows && person.forecast != null) {
+      } else if (!slot.rows) {
+        if (m === lastImport + 1) person.overtimeForecast = averageOvertime(person,lastImport);
         const {rate,center,role,fraction} = assignment;
+        const extraCost = fraction > 0 ? person.overtimeForecast : null;
+        if (person.forecast == null && extraCost == null) continue;
         // The imported monthly amount already reflects the employment rate.
-        person.months[m] = {monthly:person.forecast,rate,center,role,office:assignment.source.office,
-          cost:fraction === 0 ? 0 : person.forecast * fraction};
+        const cost = person.forecast == null ? null : fraction === 0 ? 0 : person.forecast * fraction;
+        person.months[m] = {monthly:person.forecast,rate,center,role,office:assignment.source.office,cost,extraCost};
       }
       const entry = person.months[m];
       if (!entry) continue;

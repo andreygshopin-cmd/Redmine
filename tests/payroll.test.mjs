@@ -43,7 +43,7 @@ test("explicit transfers use cumulative signed amounts separately for each emplo
   assert.deepEqual([other.previous,other.months[1].cost,other.next],[10,-10,0]);
   const report = staffReport(model.people,2027,2,true);
   for (const [key,expected] of [
-    ["cost",[30,-115,-103,-12,-200]],["extraCost",[25,-56,-54,0,-85]],
+    ["cost",[30,-115,-103,-12,-200]],["extraCost",[25,-56,-54,0,-85-55*10]],
     ["bonusCost",[-20,99,43,8,130]],["premiumCost",[10,-30,-55,-5,-80]],
   ]) {
     const state = key==="cost" ? a : a.supplements[key];
@@ -52,8 +52,8 @@ test("explicit transfers use cumulative signed amounts separately for each emplo
     assert.deepEqual(model.periods[2].eligible[key],{previous:0,next:0});
   }
   const summary=overviewReport(model,2027);
-  assert.equal(summary.rows.find(row=>row.key==="combined").values[14],-235);
-  assert.deepEqual(centerReport(model,2027).totals.slice(16,21),[-110,150,-90,-12,-200]);
+  assert.equal(summary.rows.find(row=>row.key==="combined").values[14],-235-55*10);
+  assert.deepEqual(centerReport(model,2027).totals.slice(16,21),[-110-55*10,150,-90,-12,-200]);
   assert.deepEqual(calculate(2027,prepareImport(2027,slots,2,[feb],noPrompt)),calculate(2027,slots));
   const revised = calculate(2027,prepareImport(2027,slots,1,[{...jan,actual:-85},b],noPrompt)).people[0];
   assert.deepEqual([revised.previous,revised.months[1].cost,revised.months[2].cost,revised.next],[30,-115,-103,-12]);
@@ -84,7 +84,7 @@ test("each payroll group uses cumulative costs less deferred and all preceding m
   for (const [key,factor] of [["cost",1],["extraCost",2],["bonusCost",3],["premiumCost",4]]) {
     const values = report.rows.find(row=>row.key===key).values;
     assert.deepEqual([values[0],...values.slice(1,4),values[13]],[20,-90,-70,-110,-30].map(v=>v*factor));
-    assert.equal(values[14],-280*factor);
+    assert.equal(values[14],-280*factor + (key==="extraCost" ? -180*9 : 0));
   }
 });
 
@@ -261,8 +261,43 @@ test("display rounds rubles only after addition and suppresses negative zero", (
   assert.equal(displayRubles(sum),"3");
 });
 
+test("overtime averages only employee roster months, including zero, after the last upload",()=>{
+  const overtime = (name,extra,center="X")=>({name,extra,extraYtd:extra,extraNext:0,salaryNext:null,center});
+  const slots = {
+    1:{rows:[overtime("A",-100),overtime("B",-90),overtime("E",null)]},
+    3:{rows:[overtime("A",-100,"Y"),overtime("C",-18),{...overtime("D",-7),end:"2027-04-30"},overtime("E",-6)]},
+  };
+  const model = calculate(2027,slots);
+  const [a,b,e,c,d] = model.people;
+  assert.equal(model.periods[2].extraCost,null);
+  assert.equal(a.months[3].extraCost,0);
+  assert.equal(a.months[4].extraCost,-50);
+  assert.equal(a.months[12].extraCost,-50);
+  assert.equal(b.months[4],undefined);
+  assert.equal(c.months[4].extraCost,-18);
+  assert.equal(e.months[4].extraCost,-3);
+  assert.equal(d.months[4].extraCost,-7);
+  assert.equal(d.months[5],undefined);
+  assert.equal(model.periods[4].cost,null);
+  assert.equal(model.periods[4].extraCost,-78);
+  const summary = overviewReport(model,2027);
+  assert.equal(summary.rows.find(r=>r.key==="source").values[4],"Прогноз");
+  assert.equal(summary.rows.find(r=>r.key==="combined").values[5],-71);
+  assert.equal(centerReport(model,2027).rows.find(r=>r[0]==="Y")[16],-100-50*9);
+  const replaced = calculate(2027,{...slots,4:{rows:[overtime("A",-160)]}});
+  assert.equal(replaced.periods[4].extraCost,-60);
+  assert.equal(replaced.periods[5].extraCost,-160/3);
+  assert.equal(calculate(2027,{1:slots[1]}).periods[2].extraCost,-190);
+});
+
+test("zero salary alerts apply to Excel totals only, not empty cells or forecasts",()=>{
+  const rows = [{name:"A",paid:-5,actual:-5,monthly:0,salaryNext:null}];
+  const report = overviewReport(calculate(2027,{1:{rows},2:{rows},4:{rows:[{name:"B"}]}}),2027);
+  assert.deepEqual(report.zeroSalary.flatMap((zero,i)=>zero?[i]:[]),[2]);
+});
+
 for (const {key,paid,actual} of SUPPLEMENTS) {
-  test(key + ": transfers count once per category, separate people and months, no forecast", () => {
+  test(key + ": transfers count once per category, separate people and months", () => {
     const questions = [];
     const months = prepareImport(2027,{},1,[
       {name:"A",[paid]:-80,[actual]:-60},
@@ -277,9 +312,10 @@ for (const {key,paid,actual} of SUPPLEMENTS) {
     assert.equal(values[0],15);
     assert.equal(values[1],-130);
     assert.equal(values[13],-5);
-    assert.equal(values[14],-120);
+    const forecast = key === "extraCost" ? -130 : null;
+    assert.equal(values[14],-120 + (forecast ?? 0)*11);
     assert.equal(result.people[3].months[1][key],null);
-    assert.ok(values.slice(2,13).every(v=>v===null));
+    assert.ok(values.slice(2,13).every(v=>v===forecast));
     const march = prepareImport(2027,months,3,[{name:"A",[paid]:-170,[actual]:-160}],kind => kind === "next");
     const a = calculate(2027,march).people[0];
     assert.equal(a.supplements[key].previous,20);
@@ -290,7 +326,7 @@ for (const {key,paid,actual} of SUPPLEMENTS) {
   });
 }
 
-test("legacy data can be reviewed without changing earlier salary choices or copying supplements", () => {
+test("legacy data preserves salary choices and forecasts overtime only", () => {
   const original = {1:{rows:[{name:"A",actual:-100,paid:-120,monthly:-50,extra:-10,extraYtd:-9.75,
     bonus:-12,bonusYtd:-14,premium:4,premiumYtd:7}],takePrevious:true,takeNext:false,overhead:-5}};
   const reviewed = chooseTransfers(2027,original,1,(_,n,c)=>c.key!=="premiumCost");
@@ -304,8 +340,8 @@ test("legacy data can be reviewed without changing earlier salary choices or cop
   assert.equal(amount("premiumCost")[13],null);
   assert.equal(amount("premiumCost")[1],7);
   assert.equal(amount("combined")[1],-120-10-12+7-5);
-  assert.equal(amount("combined")[2],-50);
-  assert.equal(amount("combined")[14],-100-550-9.75-14+7-5);
+  assert.equal(amount("combined")[2],-60);
+  assert.equal(amount("combined")[14],-100-550-9.75-14+7-5-110);
   const staff = staffReport(model.people,2027,1,true);
   for (const {key} of SUPPLEMENTS) {
     const col = staff.columns.findIndex(c=>c.key==="annual" && c.component===key);
@@ -473,7 +509,7 @@ test("centers take each employee's latest nonblank paid amount and its own cente
       {name:"A",center:"Y",extra:-10.5,bonus:null,premium:0,extraYtd:-800,premiumYtd:-700,monthly:-15},
       {name:"C",center:"Y",extra:-3,bonus:-7.5,premium:null},
     ]},
-    7:{rows:[{name:"A",center:"Z",extra:null,bonusYtd:-500,premium:null,monthly:-15}]},
+    7:{rows:[{name:"A",center:"Z",extra:null,bonusYtd:-500,premium:null,monthly:-15,end:"2027-07-31"}]},
   };
   const report = centerReport(calculate(2027,slots),2027);
   assert.deepEqual(report.rows.map(r=>[r[0],...r.slice(16,19)]),[

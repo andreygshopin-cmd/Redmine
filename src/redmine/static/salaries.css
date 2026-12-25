@@ -23,7 +23,7 @@ select,.inline input[type=number],#search{padding:7px 10px;border:1px solid #c9d
 #month{min-width:140px;height:40px}
 .field #hours{width:117px}
 #search{width:255px;max-width:100%}
-#remove{margin-left:auto}
+.delete-actions{margin-left:auto;gap:inherit}
 .button:disabled{cursor:default}
 .transfer-action{float:right;cursor:pointer;background:none;border:0;padding:0;margin:6px 0 0 10px;color:#175d86;font-size:13px;text-decoration:underline;text-underline-offset:3px}
 .panel:has(.transfer-action){display:flow-root}
@@ -60,6 +60,7 @@ table button:hover{text-decoration:underline}
 #overview .source{text-align:center;color:#5e788c}
 #overview .source td{text-align:center}
 #overview .actual{color:#1c7251;font-weight:600}
+#overview td.zero-salary{color:#b31e21;background:#ffe7e5;font-weight:600}
 #overview .overhead td:not(:last-child){padding:2px 1px}
 #overview input{width:100%;min-width:0;display:block;padding:4px 1px;text-align:right;font:inherit;border:1px solid #bdd2df;border-radius:4px;background:white}
 #overview input:focus{border-color:#1681b4;background:#f8fcff}
@@ -191,7 +192,7 @@ table button:hover{text-decoration:underline}
 @media(max-width:900px){
   .transfer-action{float:none;margin-left:0;padding:4px 0}
   main{padding:12px}.panel{padding:12px}.topbar{padding:12px}.page-heading{order:3;flex-basis:100%}
-  #remove,.jumps{margin-left:0}.controls{gap:10px}
+  .delete-actions,.jumps{margin-left:0}.controls{gap:10px}
   #employees{--pin:145px}
   #gate{margin:2vh auto;padding:20px}
 }

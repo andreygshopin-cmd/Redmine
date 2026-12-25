@@ -25,7 +25,7 @@ function monthButton(node, m, selected, title) {
 }
 
 export function overview(model, year, selected) {
-  const {titles,rows} = overviewReport(model, year);
+  const {titles,rows,zeroSalary} = overviewReport(model, year);
   const table = $("overview");
   // Keep the editable cells and the tab order intact as totals change.
   if (!table.tHead) {
@@ -71,6 +71,8 @@ export function overview(model, year, selected) {
     values.forEach((value,i) => {
       const td = table.tBodies[0].rows[r].cells[i+1];
       td.classList.toggle("current", i === selected);
+      const warning = !!zeroSalary[i] && (key === "source" || key === "cost");
+      td.classList.toggle("zero-salary", warning);
       const field = td.firstElementChild;
       if (field) {
         if (document.activeElement !== field && !field.hasAttribute("aria-invalid")) {
@@ -82,10 +84,11 @@ export function overview(model, year, selected) {
         td.classList.toggle("actual",value === "Excel");
       } else {
         const label = key === "hours" && value != null ? rate.format(value) : compactRubles(value);
-        const pending = i > 0 && i < 13 && !model.periods[i].imported && SUPPLEMENTS.some(s=>s.key===key);
+        const pending = i > 0 && i < 13 && !model.periods[i].imported && value == null && SUPPLEMENTS.some(s=>s.key===key);
         td.textContent = pending ? "" : label || "—";
         td.title = label;
       }
+      if (key === "source" || warning) td.title = warning ? "Сумма зарплат за загруженный месяц равна нулю" : "";
     });
   });
 }
@@ -232,6 +235,9 @@ export function employees(people, year, selected) {
       if (person && key === "cost" && value != null && !person.history[month]) {
         const {worked,days} = person.calendar[month];
         td.title = `Прогноз · рабочих дней в периоде работы ${worked} из ${days}`;
+      }
+      if (person && key === "extraCost" && value != null && !person.history[month]) {
+        td.title = "Прогноз: среднее за загруженные месяцы сотрудника";
       }
     });
   }

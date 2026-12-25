@@ -49,11 +49,12 @@ def test_browser_salary_workbook():
     assert summary["C7"].value == -10
     assert summary["O8"].value == -2.5
     assert summary["C9"].value == -2.25
-    assert summary["D7"].value is None and summary["D8"].value is None and summary["D9"].value is None
-    assert summary["P7"].value == staff.cell(5,231).value == -9.75
+    assert all(summary.cell(7, col).value == -10 for col in range(4, 15))
+    assert summary["D8"].value is None and summary["D9"].value is None
+    assert summary["P7"].value == staff.cell(5,231).value == -9.75 - 11 * 10
     assert summary["P8"].value == staff.cell(5,232).value == -17.5
     assert summary["P9"].value == staff.cell(5,233).value == -2.25
-    assert summary["P10"].value == -2377
+    assert summary["P10"].value == -2377 - 11 * 10
     assert "0.00" in summary["P7"].number_format and "0.00" in staff["O3"].number_format
     assert [cell.value for cell in staff[2]].count("Бонусы ЕСН_год") == 12
     assert (centers.max_column, centers.max_row, centers.freeze_panes) == (24, 4, "B3")
@@ -68,7 +69,7 @@ def test_browser_salary_workbook():
     assert centers["T1"].value == "С учётом переносов"
     assert centers["V1"].value == "Роль на проекте · R"
     for row in (3, 4):
-        assert [cell.value for cell in centers[row][16:19]] == [-10, -15, -2.25]
+        assert [cell.value for cell in centers[row][16:19]] == [-120, -15, -2.25]
         assert all("0.00" in cell.number_format for cell in centers[row][16:19])
     assert centers["B3"].value == 20 and centers["T3"].value == -10
     assert centers["O3"].value == centers["V3"].value == -2310

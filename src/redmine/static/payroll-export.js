@@ -83,20 +83,21 @@ function sheet(widths,rows,merges,frozen,filter="",{pinned=1,gridLines=false,col
 }
 
 function styles() {
-  const fonts = ["16324A","FFFFFF","17436A"].map((rgb,i) =>
+  const fonts = ["16324A","FFFFFF","17436A","B31E21"].map((rgb,i) =>
     `<font>${i ? "<b/>" : ""}<sz val="11"/><color rgb="FF${rgb}"/><name val="Calibri"/></font>`);
-  const fills = ["17436A","E5EFF7","E4F4F1","17625D","FFF3D9"].map(rgb =>
+  const fills = ["17436A","E5EFF7","E4F4F1","17625D","FFF3D9","FFE7E5"].map(rgb =>
     `<fill><patternFill patternType="solid"><fgColor rgb="FF${rgb}"/><bgColor indexed="64"/></patternFill></fill>`);
   function xf(fontId,fillId,number=0,align="left",wrap=0) {
     return `<xf numFmtId="${number}" fontId="${fontId}" fillId="${fillId}" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="${align}" vertical="center" wrapText="${wrap}"/></xf>`;
   }
   const formats = [xf(0,0),xf(1,2,0,"center"),xf(2,3,0,"center",1),xf(0,0,164,"right"),
     xf(2,4,164,"right"),xf(1,5,164,"right"),xf(2,3),xf(0,6,164,"right"),xf(0,0,0,"right"),xf(1,5),
-    xf(0,0,166,"right"),xf(1,5,165,"right"),xf(1,5,166,"right"),xf(0,0,167,"center")];
+    xf(0,0,166,"right"),xf(1,5,165,"right"),xf(1,5,166,"right"),xf(0,0,167,"center"),
+    xf(3,7,0,"center"),xf(3,7,164,"right")];
   return `<styleSheet xmlns="${main}">
     <numFmts count="4"><numFmt numFmtId="164" formatCode="#,##0.00;-#,##0.00;0.00"/><numFmt numFmtId="165" formatCode="0.000"/><numFmt numFmtId="166" formatCode="0.0"/><numFmt numFmtId="167" formatCode="dd.mm.yyyy"/></numFmts>
-    <fonts count="3">${fonts.join("")}</fonts>
-    <fills count="7"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${fills.join("")}</fills>
+    <fonts count="${fonts.length}">${fonts.join("")}</fonts>
+    <fills count="${fills.length+2}"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${fills.join("")}</fills>
     <borders count="2"><border/><border><bottom style="thin"><color rgb="FFD5E4EB"/></bottom></border></borders>
     <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
     <cellXfs count="${formats.length}">${formats.join("")}</cellXfs>
@@ -144,13 +145,13 @@ function summarySheet(report, year, costCols, totalRow) {
     const n = index+3;
     const cells = values.map((value,j) => {
       const i = j+1, last = i === values.length, col = column(i);
-      if (key === "source") return cell(i,n,value,0);
+      if (key === "source") return cell(i,n,value,report.zeroSalary[j] ? 14 : 0);
       let formula = "";
       if (last) formula = `SUM(B${n}:O${n})`;
       else if (key === "combined") formula = `SUM(${col}5:${col}${n-1})`;
       else if (costCols[key]) formula = `'Сотрудники'!${costCols[key][j]}${totalRow}`;
       const style = key === "combined" ? 5 : last ? 4 : key === "overhead" ? 7 : key === "hours" ? 8 : 3;
-      return cell(i,n,value,style,formula);
+      return cell(i,n,value,key === "cost" && report.zeroSalary[j] ? 15 : style,formula);
     });
     lines.push(line(n,[cell(0,n,label,key === "combined" ? 9 : 6),...cells],23));
   }
