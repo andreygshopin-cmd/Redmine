@@ -238,7 +238,9 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       let detail;
       try { detail = (await response.json()).detail; } catch { detail = `Ошибка ${response.status}`; }
       if (response.status === 401) detail = "Сессия завершена. Войдите в приложение и обновите страницу.";
-      throw new Error(typeof detail === "string" ? detail : "Проверьте заполнение полей");
+      const error = new Error(typeof detail === "string" ? detail : "Проверьте заполнение полей");
+      if (response.status === 409) error.planRevision = response.headers.get("X-Plan-Revision");
+      throw error;
     }
     return response;
   }
@@ -300,6 +302,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     const query = afterWrite ? currentQuery : queryFromControls();
     $("status").className = ""; $("status").textContent = "Загружаем модель…";
     $("board").classList.add("loading"); $("apply").disabled = $("savePlan").disabled = true;
+    if ($("deletePlan")) $("deletePlan").disabled = true;
     try {
       const response = await api(`/api/year-model?${query}`, {signal:active.signal});
       const result = await response.json();
@@ -456,12 +459,12 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       messages.push(`Нет зарплатной базы для распределения за периоды: ${labels.join(", ")}. Суммы «Компании» учтены в балансе, но не распределены и не вошли в строку «Затраты всех команд».`);
     }
     if (isHistorical()) messages.push('Исторический срез доступен только для просмотра. <button id="openToday" class="button">Открыть на сегодня</button>');
-    if (!model.directions.length) messages.push(`На выбранную дату данных за ${model.year} год нет. Предварительное заполнение находится в 2027 году.${model.year !== 2027 ? ' <button id="openSeedYear" class="button">Открыть 2027</button>' : ''}`);
+    if (!model.directions.length) messages.push(`На выбранную дату данных за ${model.year} год нет.`);
     $("notice").hidden = !messages.length; $("notice").innerHTML = messages.join("<br>");
     $("openToday")?.addEventListener("click",openToday);
-    $("openSeedYear")?.addEventListener("click",()=>{$("year").value=2027;openToday();});
     $("addDirection").disabled = isHistorical();
     $("savePlan").disabled = !model.directions.length;
+    if ($("deletePlan")) $("deletePlan").disabled = !model.plan_revision || isHistorical();
     $("importLabel").hidden = !!model.directions.length || isHistorical();
     renderLanes();
   }
@@ -1241,6 +1244,55 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
   });
   $("closeInvoiceChanges").addEventListener("click",()=>$("invoiceChangesDialog").close());
   $("invoiceChangesDialog").addEventListener("close",refreshOnNewDay);
+  async function confirmPlanDeletion(year, revision, sourceYear = null) {
+    const dialog = $("deletePlanDialog"), input = $("confirmPlanYear");
+    const action = $("confirmDeletePlan");
+    $("deletePlanTitle").textContent = sourceYear
+      ? `Заменить план на ${year} год?` : `Удалить план на ${year} год?`;
+    $("deletePlanWarning").textContent = sourceYear
+      ? `План на ${year} год уже существует. Он будет удалён целиком. Вместо него будут записаны только выбранные разделы плана на ${sourceYear} год. Исходный план не изменится.`
+      : `Будут удалены все направления, команды, дела и решения плана на ${year} год, включая скрытые фильтрами.`;
+    $("confirmYearLabel").textContent = `Для подтверждения введите ${year}`;
+    input.value = "";
+    input.pattern = String(year);
+    action.textContent = sourceYear ? "Удалить и заменить" : "Удалить план";
+    action.disabled = true;
+    input.oninput = () => { action.disabled = input.value !== String(year); };
+    dialog.returnValue = "";
+    const closed = new Promise(resolve => dialog.addEventListener("close",resolve,{once:true}));
+    dialog.showModal();
+    await closed;
+    if (dialog.returnValue !== "confirm" || input.value !== String(year)) return null;
+    return {confirm_year:Number(input.value),revision};
+  }
+  $("cancelDeletePlan").onclick = () => $("deletePlanDialog").close();
+  $("deletePlan")?.addEventListener("click", async () => {
+    if (busy || !model?.plan_revision || isHistorical() || $("apply").disabled) return;
+    const {year, plan_revision} = model;
+    if ($("year").valueAsNumber !== year || $("asOf").value !== model.as_of) {
+      $("status").className = "error";
+      $("status").textContent = "Сначала нажмите «Показать», чтобы открыть выбранный год и дату.";
+      return;
+    }
+    busy = true;
+    try {
+      const confirmation = await confirmPlanDeletion(year,plan_revision);
+      if (!confirmation) return;
+      $("status").className = "";
+      $("status").textContent = `Удаляем план на ${year} год…`;
+      await api(`/api/year-model/plans/${year}`, {
+        method:"DELETE", headers:{"Content-Type":"application/json"}, body:JSON.stringify(confirmation),
+      });
+      await load({afterWrite:true,sync:true});
+      if (model.year === year && !model.items.length) $("status").textContent = `План на ${year} год удалён.`;
+    } catch (error) {
+      $("status").className = "error";
+      $("status").textContent = `Не удалось удалить план на ${year} год. ${error.message}`;
+    } finally {
+      busy = false;
+    }
+  });
+
   const planParts = [...$("planParts").querySelectorAll('input[name="kinds"]')];
   function updatePlanOptions() {
     const kinds = planParts.filter(part => part.checked).map(part => part.value);
@@ -1260,9 +1312,12 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     $("savePlanError").textContent = kinds.length ? "" : "Выберите хотя бы один раздел.";
     const shift = events && $("shiftDates").checked && year !== model.year;
     const dates = shift ? `Например, 15.03.${model.year} станет 15.03.${year}. ` : "";
+    const targetHint = $("deletePlan")
+      ? `Если план на ${year} год уже есть, перед его заменой потребуется подтверждение.`
+      : `Сохранить напрямую можно только в пустой ${year} год. Заменить план может администратор.`;
     $("savePlanHelp").textContent = validYear ? dates + (year === model.year
       ? "Для прямого сохранения выберите другой год. Сейчас можно только скачать файл."
-      : `Сохранить напрямую можно только в пустой ${year} год. Скачивание JSON не меняет данные в базе.`) : "";
+      : targetHint + " Скачивание JSON не меняет данные в базе.") : "";
   }
   $("savePlan").addEventListener("click", () => {
     if (!model || busy || $("apply").disabled) return;
@@ -1306,9 +1361,18 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     const label = action.textContent;
     action.textContent = "Сохраняем…";
     try {
-      const response = await api(direct ? "/api/year-model/copy-plan" : "/api/year-model/save-plan", {
-        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload),
+      const send = data => api(direct ? "/api/year-model/copy-plan" : "/api/year-model/save-plan", {
+        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data),
       });
+      let response;
+      try {
+        response = await send(payload);
+      } catch (error) {
+        if (!direct || !$("deletePlan") || !error.planRevision) throw error;
+        const replace = await confirmPlanDeletion(payload.target_year,error.planRevision,payload.year);
+        if (!replace) return;
+        response = await send({...payload,replace});
+      }
       if (direct) {
         const {year} = await response.json();
         location.assign(`/year-model?year=${year}`);

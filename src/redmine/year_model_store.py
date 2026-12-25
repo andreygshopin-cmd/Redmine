@@ -308,16 +308,55 @@ def _ensure_default_teams(conn, year, actor, now):
     return added
 
 
-def import_initial(year, records, actor, validate, *, company=None):
-    """Import private initialization data atomically, once per year, without source-code seeds."""
+def plan_revision(items):
+    """Bind confirmation to all active records, independent of filters and row order."""
+    revisions = sorted((item["id"], item["revision"]) for item in items)
+    return hashlib.sha256(json.dumps(revisions).encode()).hexdigest()
+
+
+class PlanExists(FileExistsError):
+    def __init__(self, year, items, imported):
+        super().__init__(f"План на {year} год уже существует. Данные не изменены.")
+        self.revision = plan_revision(items)
+        self.imported = imported
+
+
+def _delete_plan(conn, year, current, revision, actor, now):
+    if not current or plan_revision(current) != revision:
+        raise FileExistsError(f"План на {year} год изменился. Обновите данные и повторите операцию.")
+    # Preserve dated snapshots and release the active plan's initialization markers.
+    meta = {"id", "kind", "year", "revision", "recorded_at", "actor"}
+    conn.execute(insert(versions), [
+        {"entity_id": item["id"], "revision": item["revision"] + 1, "actor": actor, "recorded_at": now,
+         "data": {**{k: v for k, v in item.items() if k not in meta}, "deleted": True}}
+        for item in current
+    ])
+    conn.execute(update(entities).where(entities.c.year == year, entities.c.seed_key == f"company-{year}")
+                 .values(seed_key=None))
+    conn.execute(imports.delete().where(imports.c.year == year))
+
+
+def delete_plan(year, revision, actor):
     ensure_storage()
     with get_engine().begin() as conn:
         lock_year(conn, year)
-        if conn.execute(select(imports.c.year).where(imports.c.year == year)).first():
-            return {"already_imported": True}
-        if snapshot(conn, year, include_deleted=True):
-            raise FileExistsError("Первоначальный импорт доступен только для пустого года")
+        current = snapshot(conn, year)
+        _delete_plan(conn, year, current, revision, actor, datetime.now(UTC))
+        return len(current)
+
+
+def import_initial(year, records, actor, validate, *, company=None, replace_revision=None):
+    """Keep confirmed replacement and creation under one year lock and transaction."""
+    ensure_storage()
+    with get_engine().begin() as conn:
+        lock_year(conn, year)
+        current = snapshot(conn, year)
         now = datetime.now(UTC)
+        if replace_revision is not None:
+            _delete_plan(conn, year, current, replace_revision, actor, now)
+        elif current:
+            imported = conn.execute(select(imports.c.year).where(imports.c.year == year)).first()
+            raise PlanExists(year, current, imported is not None)
         company_data = {"name": "Компания", "target": "0", "company": True, "order": 9999, "note": "", "attention": False}
         if company is not None:
             company_data = validate("direction", company, [], company_data)

@@ -347,7 +347,8 @@ def query_model(year, as_of, confidence, without_crm=False):
             "next_day_at": store.cutoff_for(today).isoformat(),
             "years": sorted(set(years + [year, today.year, today.year + 1])),
             "directions": summarize(items, selected, year=year, without_crm=without_crm),
-            "items": items, "without_crm": without_crm, "decision_check": check_decisions(items),
+            "items": items, "plan_revision": store.plan_revision(items) if items else None,
+            "without_crm": without_crm, "decision_check": check_decisions(items),
             "unit": "млн ₽"}
 
 
@@ -429,6 +430,16 @@ class SavePlanPayload(BaseModel):
     skip_deals: bool = True
 
 
+class PlanDeletion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm_year: StrictInt = Field(ge=2000, le=2100)
+    revision: str = Field(pattern="^[0-9a-f]{64}$")
+
+
+class CopyPlanPayload(SavePlanPayload):
+    replace: PlanDeletion | None = None
+
+
 def plan_for_transfer(items, options):
     if not options.kinds <= KINDS:
         raise ValueError("Неизвестный тип записи плана")
@@ -477,7 +488,7 @@ def plan_for_transfer(items, options):
     return {"year": options.target_year, "items": records, "company": company}
 
 
-def import_plan(payload, actor):
+def import_plan(payload, actor, *, replace_revision=None):
     if not payload.items and not payload.company:
         raise ValueError("Нет записей для загрузки.")
 
@@ -495,7 +506,7 @@ def import_plan(payload, actor):
         return validate_item(kind, payload.year, data, current, old, False)
 
     return store.import_initial(payload.year, [item.model_dump() for item in payload.items], actor, validate,
-                                company=payload.company)
+                                company=payload.company, replace_revision=replace_revision)
 
 
 class ViewSettingsPayload(BaseModel):
@@ -647,10 +658,24 @@ def register_year_model(app, require_user, has_roles, render_html):
                 raise HTTPException(403, "Недопустимый источник запроса")
         return user
 
+    def can_delete_plan(user):
+        return not user.get("must_change_password") and has_roles(user, ("Admin",))
+
+    def check_deletion(request, user, year, confirmation):
+        if not can_delete_plan(user):
+            raise HTTPException(403, "Удалять и заменять планы может только администратор.")
+        if request.headers.get("sec-fetch-site") == "cross-site":
+            raise HTTPException(403, "Недопустимый источник запроса")
+        if confirmation.confirm_year != year:
+            raise HTTPException(422, "Год подтверждения не совпадает с годом удаляемого плана.")
+
     @app.get("/year-model")
     def page(user=Depends(access)):
         upload = '<a id="salaryUpload" class="button" href="/salaries">Загрузка</a>' if has_roles(user, (CFO_ROLE,)) else ""
-        response = render_html(TEMPLATE.read_text(encoding="utf-8").replace("<!-- salary-upload -->", upload))
+        delete_button = ('<button id="deletePlan" class="button danger" disabled>Удалить план</button>'
+                         if can_delete_plan(user) else "")
+        html = TEMPLATE.read_text(encoding="utf-8").replace("<!-- salary-upload -->", upload)
+        response = render_html(html.replace("<!-- delete-plan -->", delete_button))
         response.headers["Cache-Control"] = "private, no-store"
         return response
 
@@ -789,9 +814,22 @@ def register_year_model(app, require_user, has_roles, render_html):
             "Content-Disposition": f'attachment; filename="plan-{payload.target_year}-from-{payload.year}.json"',
             "Cache-Control": "private, no-store"})
 
-    def write_initial_plan(payload, user):
+    @app.delete("/api/year-model/plans/{year}")
+    def delete_plan(year: int, payload: PlanDeletion, request: Request, user=Depends(access)):
+        check_deletion(request, user, year, payload)
         try:
-            return import_plan(payload, str(user["login"]))
+            return {"year": year, "deleted": store.delete_plan(year, payload.revision, str(user["login"]))}
+        except FileExistsError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    def write_initial_plan(payload, user, *, direct=False, replace=None):
+        try:
+            return import_plan(payload, str(user["login"]), replace_revision=replace.revision if replace else None)
+        except store.PlanExists as exc:
+            if not direct and exc.imported:
+                return {"already_imported": True}
+            headers = {"X-Plan-Revision": exc.revision} if direct and can_delete_plan(user) else {}
+            raise HTTPException(409, str(exc), headers=headers) from exc
         except FileExistsError as exc:
             raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:
@@ -802,13 +840,13 @@ def register_year_model(app, require_user, has_roles, render_html):
         return write_initial_plan(payload, user)
 
     @app.post("/api/year-model/copy-plan")
-    def copy_plan(payload: SavePlanPayload, user=Depends(access)):
+    def copy_plan(payload: CopyPlanPayload, request: Request, user=Depends(access)):
         if payload.year == payload.target_year:
             raise HTTPException(422, "Выберите год, отличный от исходного.")
+        if payload.replace:
+            check_deletion(request, user, payload.target_year, payload.replace)
         plan = ImportPayload.model_validate(prepare_transfer(payload))
-        result = write_initial_plan(plan, user)
-        if result["already_imported"]:
-            raise HTTPException(409, f"План на {plan.year} год уже загружен. Существующие данные не изменены.")
+        result = write_initial_plan(plan, user, direct=True, replace=payload.replace)
         return {"year": plan.year, "created": result["created"]}
 
     @app.put("/api/year-model/items/{entity_id}")

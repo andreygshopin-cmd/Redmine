@@ -5,12 +5,13 @@ import pytest
 from sqlalchemy import update
 
 from src.redmine import year_model_crm as crm, year_model_store as store
-from tests.test_year_model import environment, snapshot
+from tests.test_year_model import environment, sample_import, snapshot
 
 
 SAVE = "/api/year-model/save-plan"
 COPY = "/api/year-model/copy-plan"
 IMPORT = "/api/year-model/import"
+DELETE = "/api/year-model/plans/2027"
 KINDS = ["direction", "team", "topic", "decision"]
 
 
@@ -23,6 +24,120 @@ def change(client, row, **fields):
     payload = {"kind": row["kind"], "year": row["year"], "revision": row["revision"], "data": {**row, **fields}}
     response = client.put("/api/year-model/items/" + row["id"], json=payload)
     assert response.status_code == 200, response.text
+
+
+def confirmation(client, year=2027):
+    return {"confirm_year": year, "revision": snapshot(client, year=year)["plan_revision"]}
+
+
+def test_admin_can_delete_only_confirmed_current_plan_and_reuse_year(environment):
+    client, _, engine = environment
+    page = client.get("/year-model").text
+    assert page.index('id="savePlan"') < page.index('id="deletePlan"') < page.index('id="export"')
+    assert "Экспорт плана" in page and "Сохранить план" not in page
+    with engine.begin() as conn:
+        conn.execute(update(store.versions).values(recorded_at=datetime(2024, 1, 1, tzinfo=UTC)))
+    before = snapshot(client)
+    assert save(client, COPY).status_code == 200
+    other = snapshot(client, year=2026)
+    request = confirmation(client)
+    assert client.request("DELETE", DELETE, json={}).status_code == 422
+    assert client.request("DELETE", DELETE, json={**request, "confirm_year": 2026}).status_code == 422
+    assert client.request("DELETE", DELETE, json=request, headers={"Sec-Fetch-Site":"cross-site"}).status_code == 403
+    assert snapshot(client)["items"] == before["items"]
+    response = client.request("DELETE", DELETE, json=request)
+    assert response.json() == {"year": 2027, "deleted": len(before["items"])}
+    assert snapshot(client)["items"] == [] and snapshot(client)["plan_revision"] is None
+    assert snapshot(client, year=2026)["items"] == other["items"]
+    assert snapshot(client, as_of="2024-01-02")["items"] == before["items"]
+    assert client.request("DELETE", DELETE, json=request).status_code == 409
+    store._ready_engine = None
+    assert snapshot(client)["items"] == []
+    assert not client.post(IMPORT, json=sample_import()).json()["already_imported"]
+    assert len(snapshot(client)["items"]) == len(before["items"])
+    assert client.request("DELETE", DELETE, json=request).status_code == 409
+    assert client.request("DELETE", DELETE, json=confirmation(client)).status_code == 200
+    created = client.post("/api/year-model/items", json={"year":2027,"kind":"direction","data":{"name":"New"}})
+    assert created.status_code == 200
+    assert [d["name"] for d in snapshot(client)["directions"]] == ["New","Компания"]
+
+
+@pytest.mark.parametrize("roles", [["Finance"], ["CFO"], ["Finance", "CFO"]])
+def test_non_admin_cannot_delete_or_overwrite_even_with_revision(environment, roles):
+    client, user, _ = environment
+    user["roles"] = roles
+    page = client.get("/year-model").text
+    assert 'id="deletePlan"' not in page and "Экспорт плана" in page
+    assert client.request("DELETE", DELETE, json=confirmation(client)).status_code == 403
+    assert save(client, COPY).status_code == 200
+    old = snapshot(client, year=2026)["items"]
+    blocked = save(client, COPY)
+    assert blocked.status_code == 409 and "X-Plan-Revision" not in blocked.headers
+    assert save(client, COPY, replace=confirmation(client, 2026)).status_code == 403
+    assert snapshot(client, year=2026)["items"] == old
+
+
+@pytest.mark.parametrize("imported", [True, False])
+def test_replace_only_the_confirmed_destination_with_selected_sections(environment, imported):
+    client, _, _ = environment
+    source = snapshot(client)["items"]
+    if imported:
+        assert save(client, COPY).status_code == 200
+    else:
+        assert client.post("/api/year-model/items", json={
+            "year":2026,"kind":"direction","data":{"name":"Existing"}}).status_code == 200
+    old = snapshot(client, year=2026)["items"]
+    conflict = save(client, COPY, kinds=["decision"])
+    assert conflict.status_code == 409
+    replace = {"confirm_year":2026, "revision":conflict.headers["X-Plan-Revision"]}
+    assert save(client, COPY, replace={**replace,"confirm_year":2027}).status_code == 422
+    assert save(client, COPY, target_year=2027, replace=confirmation(client)).status_code == 422
+    assert save(client, SAVE, replace=replace).status_code == 422
+    assert client.post(IMPORT, json={**sample_import(), "replace":replace}).status_code == 422
+    assert snapshot(client, year=2026)["items"] == old
+    assert save(client, COPY, replace=replace, kinds=["decision"]).status_code == 200
+    result = snapshot(client, year=2026)["items"]
+    assert not {i["id"] for i in old} & {i["id"] for i in result}
+    assert not any(i["kind"] == "topic" for i in result)
+    assert [i["expected_date"] for i in result if i["kind"] == "decision"] == ["2026-03-01"]
+    assert snapshot(client)["items"] == source
+    assert save(client, COPY, replace=replace).status_code == 409
+    assert snapshot(client, year=2026)["items"] == result
+
+
+def test_plan_revision_detects_edits_while_confirming(environment):
+    client, _, _ = environment
+    assert save(client, COPY).status_code == 200
+    revision = confirmation(client)
+    change(client, snapshot(client)["directions"][0], note="Concurrent edit")
+    assert client.request("DELETE", DELETE, json=revision).status_code == 409
+    conflict = save(client, COPY, year=2026, target_year=2027)
+    assert conflict.status_code == 409
+    change(client, snapshot(client)["directions"][0]["events"][0], amount="78")
+    before = snapshot(client)["items"]
+    response = save(client, COPY, year=2026, target_year=2027,
+                    replace={"confirm_year":2027,"revision":conflict.headers["X-Plan-Revision"]})
+    assert response.status_code == 409 and "X-Plan-Revision" not in response.headers
+    assert snapshot(client)["items"] == before
+
+
+def test_replacement_rolls_back_deletion_and_partial_import_on_validation_error(environment, monkeypatch):
+    client, _, _ = environment
+    assert save(client, COPY).status_code == 200
+    before = snapshot(client, year=2026)["items"]
+    from src.redmine import year_model
+    validate = year_model.validate_item
+
+    def reject_topic(kind, *args):
+        if kind == "topic":
+            raise ValueError("Invalid topic")
+        return validate(kind, *args)
+
+    monkeypatch.setattr(year_model, "validate_item", reject_topic)
+    response = save(client, COPY, replace=confirmation(client, 2026))
+    assert response.status_code == 422 and "Invalid topic" in response.text
+    assert snapshot(client, year=2026)["items"] == before
+    assert client.post(IMPORT, json=save(client).json()).json()["already_imported"]
 
 
 def test_plan_download_round_trip_keeps_company_teams_dates_and_notes(environment):

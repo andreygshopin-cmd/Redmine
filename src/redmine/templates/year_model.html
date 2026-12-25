@@ -6,8 +6,8 @@
   <title>Модель года · СМС</title>
   <link rel="icon" href="https://sms-it.ru/favicon.ico" sizes="any">
   <style></style>
-  <link rel="stylesheet" href="/static/year-model.css?v=48">
-  <script type="module" src="/static/year-model.js?v=59"></script>
+  <link rel="stylesheet" href="/static/year-model.css?v=49">
+  <script type="module" src="/static/year-model.js?v=60"></script>
 </head>
 <body>
   <header class="topbar">
@@ -33,7 +33,7 @@
     </section>
     <details class="legend"><summary>Как читать модель и расчеты</summary>
       <div class="legend-grid">
-        <p><b>Сохранить план.</b> Выберите разделы и год назначения. Сохраните копию сразу в пустой год или скачайте JSON для «Загрузить начальный план». В обоих случаях берутся все записи выбранных разделов на дату состояния независимо от фильтров. Исходный год не изменяется.</p>
+        <p><b>Экспорт плана.</b> Выберите разделы и год назначения. Сохраните копию в другой год или скачайте JSON для «Загрузить начальный план». Переносятся все записи выбранных разделов на дату состояния независимо от фильтров. Исходный год не изменяется. Удалить или заменить существующий план может только администратор после подтверждения года.</p>
         <p><b>TODO.</b> В примечании дела или решения начните отдельную строку с <span class="crm-comment">TODO: уточнить сумму</span>. Эта строка не участвует в сверке. При отметке «Обратить внимание» в Excel красным выделяется сумма плана, а в выгрузке направления также текст в столбце <b>TODO</b>. В столбце «Примечание» подсветки нет.</p>
         <p><b>Изменения сделок плана.</b> «Было» — последний срез сделок на дату сравнения или раньше, «Стало» — на дату состояния. По умолчанию сравниваем два последних среза на дату состояния. Для возврата к этому режиму очистите дату сравнения и нажмите «Показать». Правила дел выбранного плана применяются к обоим срезам: видны и сделки, которые перестали подходить. Сравниваются и отображаются только отмеченные столбцы. Сумма берётся из сделки, а не из счетов. Нажмите на название дела, чтобы открыть его.</p>
         <p><b>Изменения счетов.</b> Срезы счетов выбираются отдельно на те же даты. Сравниваем все счета сделки, у которых дата выставления хотя бы в одном срезе попадает в год плана, независимо от отбора счетов внутри дела. По ссылке в столбце «Счета» новые счета выделены бирюзовым, пропавшие зачёркнуты, в изменённых ячейках рядом с новым значением зачёркнуто старое. По ID открывается счёт в Bitrix.</p>
@@ -108,7 +108,13 @@
     </div>
     <div class="model-caption">
       <span><strong id="modelTitle">Годовой план</strong><span id="snapshotLabel"></span></span>
-      <div class="toolbar-actions"><button id="addDirection" class="button">+ Направление</button><!-- salary-upload --><button id="savePlan" class="button" disabled>Сохранить план</button><button id="export" class="button">В Excel</button></div>
+      <div class="toolbar-actions">
+        <button id="addDirection" class="button">+ Направление</button>
+        <!-- salary-upload -->
+        <button id="savePlan" class="button" disabled>Экспорт плана</button>
+        <!-- delete-plan -->
+        <button id="export" class="button">В Excel</button>
+      </div>
       <span>Все суммы в млн ₽</span>
     </div>
     <div id="viewStatus" role="status" aria-live="polite"></div>
@@ -130,7 +136,7 @@
   <dialog id="savePlanDialog" aria-labelledby="savePlanTitle">
     <form id="savePlanForm">
       <div class="dialog-heading">
-        <h2 id="savePlanTitle">Сохранить план</h2>
+        <h2 id="savePlanTitle">Экспорт плана</h2>
         <button type="button" class="close" id="closeSavePlan" aria-label="Закрыть">×</button>
       </div>
       <div class="link-deal-body edit-fields">
@@ -156,6 +162,23 @@
         <span class="spacer"></span><button type="button" class="button" id="cancelSavePlan">Отмена</button>
         <button type="submit" class="button" id="downloadPlan">Скачать JSON</button>
         <button type="submit" class="button primary" id="copyPlan">Сохранить в другой год</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="deletePlanDialog" aria-labelledby="deletePlanTitle" aria-describedby="deletePlanWarning">
+    <form method="dialog" id="deletePlanForm">
+      <div class="dialog-heading"><h2 id="deletePlanTitle"></h2></div>
+      <div class="link-deal-body edit-fields">
+        <p class="full" id="deletePlanWarning"></p>
+        <p class="full field-note">История изменений, исходные данные зарплат и срезы Bitrix сохранятся.</p>
+        <label class="full"><span id="confirmYearLabel"></span>
+          <input id="confirmPlanYear" inputmode="numeric" maxlength="4" autocomplete="off" required autofocus>
+        </label>
+      </div>
+      <div class="dialog-actions">
+        <span class="spacer"></span>
+        <button type="button" class="button" id="cancelDeletePlan">Отмена</button>
+        <button type="submit" class="button" id="confirmDeletePlan" value="confirm" disabled>Подтвердить</button>
       </div>
     </form>
   </dialog>
