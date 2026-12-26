@@ -260,6 +260,76 @@ def test_plan_deal_changes_default_dates_and_current_crm_check(saved_model):
     assert not compare(client, without_crm=True)["rows"]
 
 
+def topic_comparison(client, **overrides):
+    item = next(i for i in snapshot(client, as_of="2026-10-12")["items"] if i["name"] == "План")
+    params = {"year": 2027, "as_of": "2026-10-12", "comparison_date": "2026-10-08",
+              "topic_id": item["id"], "note": item["note"], **overrides}
+    return client.post("/api/year-model/crm-deals/compare", json=params)
+
+
+def test_topic_comparison_invoice_only_change_and_same_day(saved_model):
+    client, _, _, _ = saved_model
+    result = topic_comparison(client, as_of="2026-10-09").json()
+    assert result["before_snapshots"] == {"deals": "2026-10-01", "invoices": "2026-10-03"}
+    assert result["after_snapshots"] == {"deals": "2026-10-01", "invoices": "2026-10-09"}
+    assert result["before_count"] == result["after_count"] == 1
+    row, = result["rows"]
+    assert row["type"] == "changed" and row["id"] == 42
+    assert row["difference_rub"] == result["difference_rub"] == "1765432.11"
+    assert row["before"]["invoices"][0]["title"] == "Старый"
+    assert row["after"]["invoices"][0]["title"] == "Новый"
+    same = topic_comparison(client, comparison_date="2026-10-12").json()
+    assert not same["rows"] and same["before_rub"] == same["after_rub"]
+
+
+def test_topic_comparison_uses_old_note_and_unsaved_new_rules(saved_model):
+    client, _, _, _ = saved_model
+    params = {"note": "CRM: Название компании = Другой", "name": "Переименовано"}
+    result = topic_comparison(client, **params).json()
+    row, = result["rows"]
+    assert row["type"] == "removed" and row["difference_rub"] == "-1234567.89"
+    assert not topic_comparison(client, **params, current_rules=True).json()["rows"]
+    assert not topic_comparison(client, **params, topic_id=None).json()["rows"]
+    assert topic_comparison(client, note="").json()["rows"][0]["type"] == "removed"
+    assert topic_comparison(client).json()["rows"][0]["type"] == "changed"
+
+
+def test_topic_comparison_keeps_equal_total_replacements_and_unchanged_deals(saved_model):
+    client, engine, _, _ = saved_model
+    with engine.begin() as conn:
+        conn.exec_driver_sql("""INSERT INTO bitrix_deal_snapshot_items
+            (snapshot_run_id, deal_id, title, category_id, stage_id, opportunity, currency_id) VALUES
+            (20, 43, 'Было', 2, 'A', 100.5, 'RUB'), (10, 44, 'А стало', 2, 'B', 100.5, 'RUB'),
+            (20, 45, 'Та же', 2, 'A', 5, 'RUB'), (10, 45, 'Та же', 2, 'B', 5, 'RUB')""")
+        conn.exec_driver_sql("UPDATE bitrix_deal_snapshot_runs SET total_deals=3")
+    links = "\n".join(f"https://sms-it.bitrix24.ru/crm/deal/details/{key}/" for key in (43, 44, 45))
+    result = topic_comparison(client, current_rules=True, note=links).json()
+    assert [(r["id"], r["type"]) for r in result["rows"]] == [(44, "added"), (43, "removed")]
+    assert result["before_count"] == result["after_count"] == 2
+    assert result["before_rub"] == result["after_rub"] == "105.5"
+    assert float(result["difference_rub"]) == 0
+    assert topic_comparison(client, note=links.replace("43/", "47/")).status_code == 409
+
+
+def test_topic_comparison_missing_baseline_and_invalid_dates(saved_model, environment):
+    client, engine, _, _ = saved_model
+    assert topic_comparison(client, comparison_date="1999-10-01").status_code == 422
+    assert topic_comparison(client, topic_id="no-such-id").status_code == 409
+    assert topic_comparison(client, comparison_date="2026-09-01").status_code == 409
+    assert "среза счетов" in topic_comparison(client, comparison_date=None).json()["detail"]
+    with engine.begin() as conn:
+        conn.exec_driver_sql("UPDATE bitrix_crm_snapshot_runs SET captured_for_date='2026-10-01' WHERE id=5")
+        conn.execute(update(store.versions).values(recorded_at=datetime(2026, 10, 5, tzinfo=UTC)))
+    result = topic_comparison(client, comparison_date=None).json()
+    assert result["before_date"] == "2026-10-01" and not result["existed"]
+    assert result["rows"][0]["type"] == "added"
+    with engine.begin() as conn:
+        conn.exec_driver_sql("UPDATE bitrix_deal_snapshot_runs SET stage_catalog=NULL WHERE id=20")
+    assert topic_comparison(client, comparison_date=None, current_rules=True).status_code == 409
+    environment[1]["roles"] = []
+    assert client.post("/api/year-model/crm-deals/compare", json={"year": 2027}).status_code == 403
+
+
 def test_plan_deal_changes_baseline_is_as_of_and_nonblocking(saved_model):
     client, engine, _, _ = saved_model
     result = compare(client, comparison_date="2026-10-08")

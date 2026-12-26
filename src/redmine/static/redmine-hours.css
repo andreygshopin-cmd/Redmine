@@ -16,6 +16,7 @@ main{max-width:1740px;margin:auto}
 .results tbody tr:hover{background:#f1f7fa}
 .results .missing{color:#945207}
 .results .button{padding:4px 12px}
+.results .missing .button{margin-left:10px;color:var(--blue);font-weight:500}
 #pager,#editor footer{display:flex;justify-content:flex-end;align-items:center;gap:12px}
 #editor{max-width:min(490px,94vw);width:100%;padding:22px;border:none;border-radius:10px;color:var(--text)}
 #editor form{display:grid;gap:14px}

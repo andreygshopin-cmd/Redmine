@@ -1,7 +1,7 @@
 """Reconcile annual-plan topics against the Bitrix snapshots available on a business date."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR
 from fnmatch import fnmatchcase
 from itertools import combinations
@@ -523,7 +523,7 @@ def deal_breakdown(ids, invoices, titles, portal, amounts, fallback, fallback_er
             "unlinked_invoice_amount": None if unlinked_amount is None else float(unlinked_amount / 1_000_000)}
 
 
-def select_topic_deals(snapshots, sources, references, order, needed, invoices, with_invoices):
+def select_topic_deals(snapshots, sources, references, order, needed, invoices, with_invoices, *, other_deals=()):
     deals = snapshots.deals
     by_deal = {}
     for invoice_id, item in invoices.items():
@@ -562,6 +562,9 @@ def select_topic_deals(snapshots, sources, references, order, needed, invoices, 
                 problems.append(f"Строка №{lines[0]}: отбор сделок указанного дела неполный.")
             excluded.update(topic_deals.get(target, ()))
         requested.difference_update(excluded)
+        # A direct link present only on the opposite side is an entry/exit, not an invalid ID.
+        if other_deals:
+            requested.difference_update((requested - deals.keys()).intersection(other_deals))
         problems.extend(f"Сделка №{key} не найдена в срезе" for key in sorted(requested - deals.keys()))
         selected.update(set().union(*(by_deal.get(key, set()) for key in requested & deals.keys())))
         selected.difference_update(excluded_invoices)
@@ -669,7 +672,8 @@ def compare_plan_deals(current, baseline, warning, topic_deals, sources, referen
 
 
 def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_coverage=False,
-              include_companies=False, selected_topics=None, compare_deals=False, comparison_date=None):
+              include_companies=False, selected_topics=None, compare_deals=False, comparison_date=None,
+              snapshots=None, other_deals=()):
     sources = {topic["id"]: topic_sources(topic, portal) for topic in topics}
     references, order = resolve_references(topics, sources)
     # Preview and direction export need the referenced topics, not the rest of the report.
@@ -686,14 +690,14 @@ def reconcile(topics, year, portal, as_of, *, include_deal_details=False, check_
     if compare_deals:
         snapshots, baseline, warning = store.read_crm_comparison(as_of, comparison_date)
         old_sources = {key: {**source, "problems": source["problems"].copy()} for key, source in sources.items()}
-    else:
+    elif snapshots is None:
         snapshots = store.read_crm_snapshots(as_of)
     report["snapshot_dates"] = snapshots.dates
     deals = snapshots.deals
     include_deal_details = include_deal_details or check_coverage
     invoices, with_invoices = invoice_scope(snapshots, year)
     topic_deals, topic_invoices, requested_deals = select_topic_deals(
-        snapshots, sources, references, order, needed, invoices, with_invoices)
+        snapshots, sources, references, order, needed, invoices, with_invoices, other_deals=other_deals)
     if compare_deals:
         comparison = compare_plan_deals(snapshots, baseline, warning, topic_deals, old_sources, references, order, year, portal)
         if baseline and any(sources[key]["problems"] for key in topic_deals):
@@ -942,6 +946,63 @@ def validate_note(note, url, year, as_of, portal, *, items=(), topic_id=None, na
                 errors[number] = " ".join(problems)
     lines = [{"line": n, "error": error} for n, error in errors.items()]
     return {"lines": sorted(lines + references, key=lambda row: row["line"]), "warning": warning}
+
+
+def compare_topic_deals(note, url, year, as_of, portal, *, items, topic_id, name, direction_id,
+                        comparison_date, current_rules):
+    current, baseline, warning = store.read_crm_comparison(as_of, comparison_date)
+    if not baseline:
+        raise store.SnapshotUnavailable(warning or "Нет предыдущего среза сделок.")
+    before_day = comparison_date or baseline.deal_date
+    if not baseline.invoice_date:
+        raise store.SnapshotUnavailable(f"Нет среза счетов на {before_day} или ранее.")
+    key, topics = draft_topics(note, url, items, topic_id, name, direction_id)
+    old_topics = topics
+    if topic_id and not current_rules:
+        old_items, _ = store.read_snapshot(year, date.fromisoformat(before_day))
+        old_topics = plan_topics(old_items)
+    existed = any(topic["id"] == key for topic in old_topics)
+
+    def contributions(plan, day, snapshots, other):
+        if not plan:
+            return {}
+        report = reconcile(plan, year, portal, day, include_deal_details=True, selected_topics={key},
+                           snapshots=snapshots, other_deals=other.deals)
+        if not report["rows"]:
+            return {}
+        row = report["rows"][0]
+        if row["problems"]:
+            raise store.SnapshotUnavailable(f"Отбор на {day} неполный: " + "; ".join(row["problems"]))
+        deals = {deal["id"]: deal for deal in row["deals"]}
+        if row["unlinked_invoices"]:
+            total = sum(Decimal(i["amount_without_vat_rub"]) for i in row["unlinked_invoices"])
+            deals[None] = {"title": "Счета без сделки", "invoices": row["unlinked_invoices"], "amount_rub": str(total)}
+        return deals
+
+    before = contributions(old_topics if existed else [], before_day, baseline, current)
+    after = contributions(topics, as_of, current, baseline)
+
+    def amounts(old, new):
+        return {"before_rub": str(old), "after_rub": str(new), "difference_rub": str(new - old)}
+
+    rows = []
+    old_total = new_total = Decimal(0)
+    for deal_id in before.keys() | after.keys():
+        old, new = before.get(deal_id), after.get(deal_id)
+        old_value = Decimal(old["amount_rub"]) if old else Decimal(0)
+        new_value = Decimal(new["amount_rub"]) if new else Decimal(0)
+        old_total += old_value
+        new_total += new_value
+        if old and new and old_value == new_value:
+            continue
+        rows.append({"id": deal_id, "title": (new or old)["title"], "url": (new or old).get("url"),
+                     "type": "added" if not old else "removed" if not new else "changed",
+                     "before": old, "after": new, **amounts(old_value, new_value)})
+    rows.sort(key=lambda row: (row["id"] is None, deal_order(row["title"], row["id"])))
+    return {"before_date": before_day, "after_date": as_of, "existed": existed,
+            "before_snapshots": baseline.dates, "after_snapshots": current.dates,
+            "before_count": len(before.keys() - {None}), "after_count": len(after.keys() - {None}),
+            "rows": rows, **amounts(old_total, new_total)}
 
 
 def preview_deals(note, url, year, as_of, portal, *, items=(), topic_id=None, name=None, direction_id=None):

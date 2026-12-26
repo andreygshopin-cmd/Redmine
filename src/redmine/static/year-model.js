@@ -884,7 +884,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     const status = $("copyStatus");
     status.className = "field-note";
     status.textContent = "Получаем сумму по текущему примечанию…";
-    $("copyCrmAmount").disabled = $("showCrmDeals").disabled = true;
+    $("copyCrmAmount").disabled = $("showCrmDeals").disabled = $("compareCrmDeals").disabled = true;
     try {
       const result = await getCrmDeals(payload, active);
       if (crmDealsController !== active) return;
@@ -909,20 +909,65 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     } finally {
       if (crmDealsController === active) {
         crmDealsController = null;
-        $("copyCrmAmount").disabled = $("showCrmDeals").disabled = false;
+        $("copyCrmAmount").disabled = $("showCrmDeals").disabled = $("compareCrmDeals").disabled = false;
       }
     }
   }
-  async function showCrmDeals() {
+  function renderTopicComparison(result, year) {
+    const {before_date, after_date, before_snapshots, after_snapshots, rows} = result;
+    const source = (label,date,dates,count)=>`${label} на ${shortDate(date)}: сделок ${count}. ${snapshotSource(dates)}`;
+    $("crmDealsStatus").textContent = [
+      source("Было",before_date,before_snapshots,result.before_count),
+      source("Стало",after_date,after_snapshots,result.after_count),
+      ...(!result.existed ? ["На дату сравнения этого дела ещё не было."] : []),
+      `Год плана: ${year}. Показаны только изменения. Итого CRM включает все сделки и счета без сделки.`,
+    ].join("\n");
+    const amounts = item => {
+      const cell = (value,absent=false,sign=false)=>`<td class="number">${absent ? "—" : (sign && Number(value)>0 ? "+" : "")+invoiceRub.format(value)}</td>`;
+      return cell(item.before_rub,item.type==="added") + cell(item.after_rub,item.type==="removed") + cell(item.difference_rub,false,true);
+    };
+    function detail(label, item) {
+      if (!item) return "";
+      const explanation = item.uses_deal_amount ? "сумма сделки, нет счетов" :
+        item.invoices.length ? `счетов: ${item.invoices.length}` : "нет счетов за год плана";
+      return `<p><b>${label}:</b> ${esc(item.title)} · ${explanation}</p>` + (item.invoices.length ? crmInvoiceTable(item.invoices) : "");
+    }
+    const lines = rows.map(row=>{
+      const id = `topic-change-${row.id ?? "unlinked"}`;
+      const type = {added:"Добавлена",removed:"Выбыла",changed:"Сумма"}[row.type];
+      return `<tr class="${row.type}"><td>${row.id == null ? "—" : crmLink(row)}</td>
+        <td><button type="button" class="crm-invoice-toggle" aria-expanded="false" aria-controls="${id}"><span>${esc(row.title)}</span></button></td>
+        <td>${type}</td>${amounts(row)}</tr>
+        <tr id="${id}" hidden><td colspan="6" class="crm-invoice-detail">${detail("Было",row.before)}${detail("Стало",row.after)}</td></tr>`;
+    }).join("");
+    $("crmDealsBody").innerHTML = `<table class="topic-comparison"><thead><tr><th>ID</th><th>Название сделки</th><th>Изменение</th>
+      <th class="number">Было, ₽</th><th class="number">Стало, ₽</th><th class="number">Разница, ₽</th></tr></thead>
+      <tbody>${lines || '<tr><td colspan="6">Состав и суммы сделок не изменились.</td></tr>'}</tbody>
+      <tfoot><tr><td colspan="3">Итого CRM</td>${amounts(result)}</tr></tfoot></table>`;
+  }
+  async function showCrmDeals(compare=false) {
     if (!model || editing?.kind !== "topic" || crmDealsController) return;
     const fields = $("editForm").elements;
     const payload = previewPayload(fields);
     const active = new AbortController(); crmDealsController = active;
-    $("crmDealsTitle").textContent = `Сделки CRM · ${fields.name.value || "Новая тема"}`;
-    $("crmDealsStatus").textContent = "Ищем сделки в сохранённых срезах…";
+    const dialog = $("crmDealsDialog");
+    dialog.classList.toggle("comparing",compare);
+    $("topicComparisonMode").hidden = !compare || !editing.item;
+    if (!dialog.open) $("currentTopicRules").checked = !editing.item;
+    $("currentTopicRules").disabled = true;
+    $("crmDealsTitle").textContent = `${compare ? "Сравнение сделок" : "Сделки CRM"} · ${fields.name.value || "Новая тема"}`;
+    $("crmDealsStatus").textContent = compare ? "Сравниваем состав и суммы сделок…" : "Ищем сделки в сохранённых срезах…";
     $("crmDealsBody").innerHTML = "";
-    $("crmDealsDialog").showModal();
+    if (!dialog.open) dialog.showModal();
     try {
+      if (compare) {
+        const result = await (await api("/api/year-model/crm-deals/compare", {
+          method:"POST", headers:{"Content-Type":"application/json"}, signal:active.signal,
+          body:JSON.stringify({...payload,comparison_date:comparisonDate || null,current_rules:$("currentTopicRules").checked}),
+        })).json();
+        if (crmDealsController === active) renderTopicComparison(result, payload.year);
+        return;
+      }
       const result = await getCrmDeals(payload, active);
       if (crmDealsController !== active) return;
       const deals = result.deals || [], problems = result.problems || [];
@@ -936,7 +981,10 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     } catch (error) {
       if (error.name !== "AbortError" && crmDealsController === active) $("crmDealsStatus").textContent = `Не удалось получить сделки. ${error.message}`;
     } finally {
-      if (crmDealsController === active) crmDealsController=null;
+      if (crmDealsController === active) {
+        $("currentTopicRules").disabled = false;
+        crmDealsController=null;
+      }
     }
   }
   function unassignedDeals(dealId) {
@@ -1060,7 +1108,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     if (kind === "topic" || kind === "decision") {
       const topic = kind === "topic";
       fields += `<div class="full"><div class="note-heading"><label for="topicNote">Примечание</label>
-        ${topic ? '<button type="button" class="crm-deals-link" id="showCrmDeals">Показать сделки</button>' : ""}</div>
+        ${topic ? '<span class="note-actions"><button type="button" class="crm-deals-link" id="showCrmDeals">Показать сделки</button><button type="button" class="crm-deals-link" id="compareCrmDeals">Сравнить сделки</button></span>' : ""}</div>
         <div class="topic-note-editor"><div class="topic-note-preview" aria-hidden="true"></div><textarea id="topicNote" name="note" maxlength="${topic ? 12001 : 10000}" spellcheck="false" ${topic ? 'aria-describedby="noteValidation"' : ""}>${esc(d.note)}</textarea></div>
         ${topic ? '<div id="noteValidation" role="status"></div><div id="noteMatches" class="deal-matches" aria-live="polite"></div>' : ""}</div>`;
       fields += topic ? crmNoteLegend() : decisionNoteLegend();
@@ -1215,6 +1263,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     }
     if (event.target.closest("#copyCrmAmount")) { copyCrmAmount(); return; }
     if (event.target.closest("#showCrmDeals")) { showCrmDeals(); return; }
+    if (event.target.closest("#compareCrmDeals")) { showCrmDeals(true); return; }
     const button=event.target.closest("[data-crm-template]");
     if (!button || editing?.kind !== "topic" || isHistorical()) return;
     const [,,kind] = crmNoteTemplates[Number(button.dataset.crmTemplate)];
@@ -1414,6 +1463,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
   $("linkDealDialog").addEventListener("close",()=>{dealsToLink = []; refreshOnNewDay();});
   ["closeLinkDeal","cancelLinkDeal"].forEach(id=>$(id).addEventListener("click",()=>$("linkDealDialog").close()));
   ["closeCrmDeals","cancelCrmDeals"].forEach(id=>$(id).addEventListener("click",closeCrmDeals));
+  $("currentTopicRules").addEventListener("change",()=>showCrmDeals(true));
   document.querySelectorAll(".crm-deals-list").forEach(list=>list.addEventListener("click",event=>{
     const toggle = event.target.closest(".crm-invoice-toggle");
     if (!toggle) return;

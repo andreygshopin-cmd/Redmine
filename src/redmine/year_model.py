@@ -429,6 +429,7 @@ class ProjectCenter(BaseModel):
 class CenterBatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     items: list[ProjectCenter] = Field(min_length=1, max_length=5000)
+    only_unassigned: bool = False
 
 
 class SavePlanPayload(BaseModel):
@@ -545,6 +546,11 @@ class CrmDealPreviewPayload(BaseModel):
     name: str | None = Field(default=None, max_length=250)
     note: str = Field(default="", max_length=12001)
     url: str = Field(default="", max_length=2000)
+
+
+class CrmDealComparisonPayload(CrmDealPreviewPayload):
+    comparison_date: date | None = None
+    current_rules: bool = False
 
 
 def excel_event_order(item):
@@ -746,7 +752,8 @@ def register_year_model(app, require_user, has_roles, render_html):
         if user.get("must_change_password") or request.headers.get("sec-fetch-site") == "cross-site":
             raise HTTPException(403, "Недопустимый запрос")
         try:
-            return redmine_hours.save_centers([row.model_dump() for row in payload.items])
+            return redmine_hours.save_centers([row.model_dump() for row in payload.items],
+                                              only_unassigned=payload.only_unassigned)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
 
@@ -804,17 +811,24 @@ def register_year_model(app, require_user, has_roles, render_html):
             return run_crm_check(year_model_crm.check_model, data, compare_deals=True, comparison_date=day)
         return run_crm_check(year_model_crm.check_model, data)
 
-    def check_draft(payload, operation):
+    def check_draft(payload, operation, **options):
         as_of = model_date(payload.as_of)
         items, _ = store.read_snapshot(payload.year, as_of)
         if payload.topic_id and not any(item["kind"] == "topic" and item["id"] == payload.topic_id for item in items):
             raise HTTPException(409, "Дело не найдено на выбранную дату. Обновите план.")
         return run_crm_check(operation, payload.note, payload.url, payload.year, as_of.isoformat(),
-                             items=items, topic_id=payload.topic_id, name=payload.name, direction_id=payload.direction_id)
+                             items=items, topic_id=payload.topic_id, name=payload.name, direction_id=payload.direction_id,
+                             **options)
 
     @app.post("/api/year-model/crm-deals", dependencies=[Depends(access)])
     def crm_deals(payload: CrmDealPreviewPayload):
         return check_draft(payload, year_model_crm.preview_deals)
+
+    @app.post("/api/year-model/crm-deals/compare", dependencies=[Depends(access)])
+    def compare_topic_deals(payload: CrmDealComparisonPayload):
+        day = model_date(payload.comparison_date).isoformat() if payload.comparison_date else None
+        return check_draft(payload, year_model_crm.compare_topic_deals, comparison_date=day,
+                           current_rules=payload.current_rules)
 
     @app.post("/api/year-model/crm-note-validation", dependencies=[Depends(access)])
     def crm_note_validation(payload: CrmDealPreviewPayload):

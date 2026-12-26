@@ -6,8 +6,8 @@
   <title>{{title}} · СМС</title>
   <style></style>
   <link rel="stylesheet" href="/static/year-model.css?v=51">
-  <link rel="stylesheet" href="/static/redmine-hours.css?v=1">
-  <script type="module" src="/static/redmine-hours.js?v=2"></script>
+  <link rel="stylesheet" href="/static/redmine-hours.css?v=2">
+  <script type="module" src="/static/redmine-hours.js?v=3"></script>
 </head>
 <body data-mode="{{mode}}">
   <header class="topbar">
@@ -43,7 +43,9 @@
   </main>
   <dialog id="editor">
     <form id="edit">
-      <h2>Привязка проекта</h2>
+      <h2 class="centers">Привязка проекта</h2>
+      <h2 class="hours">Назначить центр затрат</h2>
+      <p class="hours hint">Привязка действует для всех сотрудников проекта во всех срезах.</p>
       <label class="field">Проект<input id="project" list="projectOptions" required maxlength="255"></label>
       <datalist id="projectOptions"></datalist>
       <label class="field">Центр затрат<input id="center" list="centerOptions" required maxlength="255"></label>

@@ -96,6 +96,25 @@ def test_reject_repeated_and_out_of_range_entries(redmine, last):
         hours.read_hours(redmine, "https://example.org", DAY)
 
 
+def test_assign_missing_center_applies_to_project_without_overwriting_other_edits(environment, redmine, deliveries):
+    client, _, _ = environment
+    model = client.get("/year-model").text
+    assert "К проектам" not in model and '<a href="/" class="brand">' in model
+    redmine.get.side_effect = [page([entry(1), entry(2, user=2), entry(3, project=5)], 3)] + [page([], 0)] * 11
+    hours.capture_hours()
+    url = API + "/centers"
+    payload = {"only_unassigned": True, "items": [{"project": "project  3", "center": "Alpha"}]}
+    assert client.put(url, json=payload).json() == {"saved": 1}
+    payload["items"][0]["center"] = "Beta"
+    conflict = client.put(url, json=payload)
+    assert conflict.status_code == 422 and "уже назначен" in conflict.json()["detail"]
+    report = client.get(API, params={"day": DAY.isoformat()}).json()
+    assert [i["center"] for i in report["items"]] == ["Alpha", "Alpha", ""]
+    assert report["entries"] == 3
+    assert client.put(url, json={"items": payload["items"]}).status_code == 200
+    assert client.get(API).json()["items"][0]["center"] == "Beta"
+
+
 def test_centers_merge_and_match_without_touching_snapshots(environment, redmine, deliveries):
     client, user, _ = environment
     url = API+"/centers"

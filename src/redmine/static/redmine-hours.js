@@ -3,7 +3,8 @@ import {normalize} from "./payroll-model.js";
 
 const $ = id => document.getElementById(id);
 const editing = document.body.dataset.mode === "centers";
-const api = "/api/year-model/redmine" + (editing ? "/centers" : "");
+const centersApi = "/api/year-model/redmine/centers";
+const api = editing ? centersApi : "/api/year-model/redmine";
 const fmt = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:4});
 const collator = new Intl.Collator("ru", {numeric:true, sensitivity:"base"});
 const size = 500;
@@ -51,22 +52,25 @@ function filteredItems() {
     && (editing || !$("missing").checked || !item.center));
 }
 
-function render() {
+function render(scrollTop=0) {
   const filtered = filteredItems();
+  page = Math.min(page,Math.max(0,Math.ceil(filtered.length/size)-1));
   const start = page*size, end = Math.min(start+size,filtered.length);
   $("rows").replaceChildren();
   for (const item of filtered.slice(start,end)) {
     const row = $("rows").insertRow();
     cell(row,item.project);
     if (!editing) cell(row,item.user);
-    cell(row,item.center || "Не назначен",item.center ? "" : "missing");
-    if (editing) {
+    const center = cell(row,item.center || "Не назначен",item.center ? "" : "missing");
+    if (editing || !item.center) {
       const button = document.createElement("button");
       button.className = "button";
-      button.textContent = "Изменить";
+      button.textContent = editing ? "Изменить" : "Назначить";
+      button.setAttribute("aria-label",button.textContent+" центр затрат: "+item.project);
       button.onclick = () => edit(item);
-      cell(row,"").append(button);
-    } else cell(row,fmt.format(item.hours),"number");
+      (editing ? cell(row,"") : center).append(button);
+    }
+    if (!editing) cell(row,fmt.format(item.hours),"number");
   }
   $("status").textContent = editing
     ? `Проектов: ${filtered.length} из ${data.items.length}. Центров затрат: ${new Set(filtered.map(i=>i.center)).size}.`
@@ -77,7 +81,7 @@ function render() {
     : editing ? "Добавьте привязку вручную или импортируйте таблицу из Excel."
     : data.day ? "В этом срезе нет записей времени." : "Срезов пока нет. Они загружаются по расписанию вместе с Bitrix.";
   document.querySelector(".results").hidden = !filtered.length;
-  document.querySelector(".results").scrollTop = 0;
+  document.querySelector(".results").scrollTop = scrollTop;
   $("pager").hidden = filtered.length <= size;
   $("range").textContent = `${start+1}–${end} из ${filtered.length}`;
   $("back").disabled = page === 0;
@@ -93,7 +97,8 @@ function options(id, names) {
   $(id).replaceChildren(...[...new Set(names)].sort(collator.compare).map(s=>new Option(s,s)));
 }
 
-async function load(day = "") {
+async function load(day = "", preservePosition=false) {
+  const scrollTop = document.querySelector(".results").scrollTop;
   busy(true);
   notify("");
   try {
@@ -115,18 +120,28 @@ async function load(day = "") {
     busy(!data);
     if (data) {
       $("dates").disabled = !data.day;
-      resetPage();
+      if (preservePosition) render(scrollTop);
+      else resetPage();
     }
   }
 }
 
-function edit(item) {
+async function edit(item) {
   $("editError").textContent = "";
   $("project").readOnly = !!item;
   $("project").value = item?.project || "";
   $("center").value = item?.center || "";
   $("editor").showModal();
   $(item ? "center" : "project").focus();
+  if (!editing) {
+    options("centerOptions",data.items.map(i=>i.center).filter(Boolean));
+    try {
+      const directory = await request(centersApi);
+      options("centerOptions",directory.items.map(i=>i.center));
+    } catch (error) {
+      $("editError").textContent = "Не удалось загрузить справочник. "+error.message;
+    }
+  }
 }
 
 async function save(items, manual) {
@@ -143,15 +158,16 @@ async function save(items, manual) {
   busy(true);
   let result;
   try {
-    result = await request(api, {method:"PUT", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({items:changed})});
+    result = await request(centersApi, {method:"PUT", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({items:changed,only_unassigned:!editing})});
   } finally {
     busy(false);
   }
   $("editor").close();
-  $("search").value = "";
-  await load();
-  if ($("notice").hidden) notify(`Сохранено привязок: ${result.saved}.`,true);
+  if (editing) $("search").value = "";
+  await load(editing ? "" : data.day,!editing);
+  if ($("notice").hidden) notify(editing ? `Сохранено привязок: ${result.saved}.` :
+    `Проект «${items[0].project}»: назначен центр затрат «${items[0].center}».`,true);
 }
 
 $("dates").onchange = () => load($("dates").value);

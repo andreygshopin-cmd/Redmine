@@ -311,6 +311,21 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 .note-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;margin-bottom:6px;font-size:14px}
 .crm-deals-link{border:0;background:none;color:var(--blue);text-decoration:underline;padding:0;font:inherit}
 #crmDealsDialog{width:820px}
+#crmDealsDialog.comparing{width:1120px}
+#crmDealsTitle{overflow-wrap:anywhere}
+#topicComparisonMode{margin:0 22px 10px;font-size:14px;cursor:pointer}
+#topicComparisonMode input{accent-color:var(--blue);vertical-align:middle}
+#crmDealsBody .topic-comparison{min-width:880px}
+#crmDealsBody .topic-comparison>thead th:nth-child(3){width:15ch}
+#crmDealsBody .topic-comparison>thead .number{width:19ch}
+.topic-comparison .number{white-space:nowrap}
+.topic-comparison .added{background:#d2f6ec}
+.topic-comparison .removed{background:#ffe6e3}
+.topic-comparison .changed .number{background:#fff3b0}
+.topic-comparison .crm-invoice-detail{padding:10px 14px}
+.topic-comparison .crm-invoice-detail p{margin:6px 0;font-size:13px}
+.topic-comparison .crm-invoice-detail .crm-invoices{margin-bottom:12px}
+.note-actions{display:flex;flex-wrap:wrap;gap:6px 14px}
 #invoiceChangesDialog{width:1350px}
 #invoiceChangesTitle{overflow-wrap:anywhere}
 #invoiceChangesBody table{min-width:calc(255px + var(--field-count) * 154px)}

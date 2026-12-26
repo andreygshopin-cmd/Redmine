@@ -242,7 +242,7 @@ def list_centers():
     return {"items": [dict(row) for row in existing], "projects": sorted({r["project"] for r in latest})}
 
 
-def save_centers(rows):
+def save_centers(rows, *, only_unassigned=False):
     unique = {}
     for row in rows:
         key = project_key(row["project"])
@@ -254,6 +254,11 @@ def save_centers(rows):
             conn.execute(text("SELECT pg_advisory_xact_lock(7352012)"))
         keys = list(unique)
         for i in range(0, len(keys), 500):
-            conn.execute(delete(centers).where(centers.c.project_key.in_(keys[i:i+500])))
+            match = centers.c.project_key.in_(keys[i:i+500])
+            if only_unassigned:
+                if conn.scalar(select(centers.c.project).where(match).limit(1)):
+                    raise ValueError("Центр затрат уже назначен. Обновите данные и проверьте привязку.")
+            else:
+                conn.execute(delete(centers).where(match))
         conn.execute(insert(centers), list(unique.values()))
     return {"saved": len(unique)}
