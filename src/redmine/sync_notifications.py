@@ -69,6 +69,8 @@ def summary_lines(result: dict) -> list[str]:
         "lead_total": "Лиды", "invoice_total": "Счета",
         "hours_from": "Начало периода", "time_entries": "Записей времени",
         "hours_projects": "Проектов", "hours_users": "Пользователей", "total_hours": "Всего часов",
+        "downloaded": "Прочитано из Redmine (с проверками)", "reused": "Повторно использовано записей",
+        "full_months": "Месяцев загружено полностью", "incremental_months": "Месяцев проверено по изменениям",
     }
     lines = [f"{label}: {result[key]}" for key, label in labels.items() if key in result]
     for entity, label in (("deal", "Сделки"), ("lead", "Лиды"), ("invoice", "Счета")):

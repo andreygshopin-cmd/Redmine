@@ -8,10 +8,10 @@ from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from threading import Lock
-from time import sleep
+from time import monotonic, sleep
 
 from requests import RequestException
-from sqlalchemy import Column, Date, DateTime, Integer, JSON, MetaData, Table, delete, insert, select, text
+from sqlalchemy import Column, Date, DateTime, Integer, JSON, MetaData, String, Table, delete, insert, select, text
 
 from . import cost_centers, db, year_model_store
 from .cost_centers import directory, projects as centers
@@ -28,6 +28,15 @@ reports = Table(
     Column("captured_at", DateTime(timezone=True), nullable=False),
     Column("entries", Integer, nullable=False),
     Column("items", JSON, nullable=False),
+)
+# Checkpoints are separate from published reports: a project lookup failure
+# must neither discard validated months nor expose an incomplete snapshot.
+month_cache = Table(
+    "year_model_redmine_time_cache", metadata,
+    Column("month", Date, primary_key=True),
+    Column("source", String(64), nullable=False),
+    Column("through", Date, nullable=False),
+    Column("data", JSON, nullable=False),
 )
 _schema_lock = Lock()
 _ready_engine = None
@@ -72,18 +81,73 @@ class HoursPageError(ValueError):
 
 def _time_page(session, url, start, end, offset, limit):
     return session.get(url.rstrip("/") + "/time_entries.json", params={
-        "from": start.isoformat(), "to": end.isoformat(), "sort": "id:asc",
+        "from": start.isoformat(), "to": end.isoformat(), "sort": "updated_on:desc,id:asc",
         "limit": limit, "offset": offset,
     }, timeout=(10, 90), allow_redirects=False)
 
 
-def _read_month(sessions, url, start, end, previous_ids, progress, limit):
-    with ThreadPoolExecutor(max_workers=len(sessions)) as pool:
-        return _collect_month(sessions, pool, url, start, end, previous_ids, progress, limit)
+def _checkpoint(start, end, source):
+    if not source:
+        return None
+    with storage().connect() as conn:
+        return conn.scalar(select(month_cache.c.data).where(
+            month_cache.c.month == start, month_cache.c.source == source, month_cache.c.through <= end))
 
 
-def _collect_month(sessions, pool, url, start, end, previous_ids, progress, limit):
-    totals, seen = {}, set()
+def _save_checkpoint(start, end, source, records, projects, users, newest):
+    data = {"records": records, "projects": projects, "users": users, "newest": newest}
+    with storage().begin() as conn:
+        if conn.dialect.name == "postgresql":
+            conn.execute(text("SELECT pg_advisory_xact_lock(7352012)"))
+        conn.execute(delete(month_cache).where(month_cache.c.month == start))
+        if records and newest is not None:
+            conn.execute(insert(month_cache).values(month=start, through=end, source=source, data=data))
+
+
+def _updated(row):
+    try:
+        value = datetime.fromisoformat(row["updated_on"])
+        return value.timestamp() if value.tzinfo else None
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def _aggregate(records, projects, users):
+    totals = {}
+    for project_id, user_id, hours in records.values():
+        item = totals.setdefault((project_id, user_id), {
+            "project_id": project_id, "project": projects[str(project_id)],
+            "user_id": user_id, "user": users[str(user_id)], "hours": Decimal(0),
+        })
+        item["hours"] += Decimal(hours)
+    return totals
+
+
+class RefreshMonth(Exception):
+    """Deletion, moved entry or unsupported change order: discard this month's checkpoint."""
+
+
+def _verify_latest(session, url, start, end, expected, newest, stats):
+    try:
+        response = _time_page(session, url, start, end, 0, 1)
+        if response.status_code != 200:
+            raise HoursPageError(f"Контрольная проверка Redmine: HTTP {response.status_code}.")
+        page = response.json()
+        stats["downloaded"] += len(page["time_entries"])
+        if int(page["total_count"]) == expected and _updated(page["time_entries"][0]) == newest:
+            return
+    except (RequestException, KeyError, TypeError, IndexError, ValueError):
+        raise HoursPageError("Ошибка контрольной проверки месяца в Redmine.") from None
+    raise HoursPageError("За время загрузки в Redmine изменились записи месяца.")
+
+
+def _collect_month(sessions, pool, url, start, end, previous_ids, progress, limit, cached, stats):
+    records = cached["records"].copy() if cached else {}
+    projects = cached["projects"].copy() if cached else {}
+    users = cached["users"].copy() if cached else {}
+    seen = set()
+    newest = previous_stamp = None
+    ordered = True
     pending = deque()
     expected = None
     page_size = None
@@ -102,7 +166,7 @@ def _collect_month(sessions, pool, url, start, end, previous_ids, progress, limi
         try:
             # Only prefetch small pages of a confirmed size. One session per
             # in-flight request; consume in order before scheduling another batch.
-            if not pending and page_size and page_size <= 1000 and len(sessions) > 1:
+            if not cached and not pending and page_size and page_size <= 1000 and len(sessions) > 1:
                 for client, pos in zip(sessions, range(offset, expected, page_size)):
                     pending.append(pool.submit(_time_page, client, url, start, end, pos, page_size))
             response = pending.popleft().result() if pending else _time_page(
@@ -125,6 +189,7 @@ def _collect_month(sessions, pool, url, start, end, previous_ids, progress, limi
         if not isinstance(rows, list):
             raise HoursPageError(problem("Нет списка записей времени."))
         received = len(rows)
+        stats["downloaded"] += received
         if expected is None:
             expected = total
             if 0 < received < expected and page.get("limit") == received and received <= limit:
@@ -137,12 +202,14 @@ def _collect_month(sessions, pool, url, start, end, previous_ids, progress, limi
             raise HoursPageError(problem("Получено больше записей, чем заявлено."))
         if not rows and offset < expected:
             raise HoursPageError(problem("Пустой пакет до конца выгрузки."))
+        if cached and expected < len(records):
+            raise RefreshMonth
         for row in rows:
             try:
                 entry_id = int(row["id"])
                 spent = date.fromisoformat(row["spent_on"])
                 project, user = row["project"], row["user"]
-                key = (int(project["id"]), int(user["id"]))
+                project_id, user_id = int(project["id"]), int(user["id"])
                 names = project["name"].strip(), user["name"].strip()
                 amount = Decimal(str(row["hours"]))
             except (KeyError, TypeError, AttributeError, ValueError, InvalidOperation):
@@ -154,42 +221,82 @@ def _collect_month(sessions, pool, url, start, end, previous_ids, progress, limi
             if not amount.is_finite() or not all(names):
                 raise HoursPageError(problem(f"В записи №{entry_id} нет проекта, пользователя или времени."))
             seen.add(entry_id)
-            item = totals.setdefault(key, {
-                "project_id": key[0], "project": names[0],
-                "user_id": key[1], "user": names[1], "hours": Decimal(0),
-            })
-            item["hours"] += amount
+            stamp = _updated(row)
+            if stamp is None or (previous_stamp is not None and stamp > previous_stamp):
+                ordered = False
+                if cached:
+                    raise RefreshMonth
+            if newest is None:
+                newest = stamp
+            previous_stamp = stamp
+            projects[str(project_id)], users[str(user_id)] = names
+            records[str(entry_id)] = [project_id, user_id, str(amount)]
+        # Include the entire timestamp boundary (Redmine timestamps can tie).
+        # A count mismatch after merging by ID indicates deletions or moves.
+        if cached and rows and previous_stamp < cached["newest"]:
+            break
         if offset % 5000 == 0 or len(seen) == expected:
             print(f"Redmine hours: {start:%Y-%m} {len(seen)} / {expected}", flush=True)
-    return totals, seen
+    if len(records) != expected:
+        raise RefreshMonth
+    ids = set(map(int, records))
+    if not ids.isdisjoint(previous_ids):
+        raise RefreshMonth
+    if ordered and newest is not None and offset:
+        _verify_latest(sessions[0], url, start, end, expected, newest, stats)
+    return records, projects, users, newest if ordered else None, ids, len(seen)
 
 
-def read_hours(session, url, day, progress=None, *, extra_sessions=()):
+def read_hours(session, url, day, progress=None, *, extra_sessions=(), source=None, stats=None):
+    if stats is None:
+        stats = {}
+    stats.update(downloaded=0, reused=0, incremental_months=0, full_months=0, cached_months=0)
     totals, seen = {}, set()
     for month in range(1, day.month + 1):
         start = day.replace(month=month, day=1)
         end = day if month == day.month else start.replace(day=monthrange(day.year, month)[1])
+        cached = _checkpoint(start, end, source)
         for attempt in range(1, MONTH_RETRIES + 2):
             label = f"Месяц {start:%m.%Y}, попытка {attempt}/{MONTH_RETRIES + 1}."
-
-            limit = TIME_PAGE_SIZE if attempt == 1 else RETRY_PAGE_SIZE
+            limit = TIME_PAGE_SIZE if attempt == 1 and not cached else RETRY_PAGE_SIZE
 
             def report(offset, expected, page_size):
                 count = f"{offset} из {expected}" if expected is not None else str(offset)
                 size = f"Redmine выдаёт по {page_size}." if page_size else f"Запрашиваем до {limit}."
-                progress(f"{label} Загружено: {count}. {size}")
+                mode = "Проверяем изменения" if cached else "Загружено"
+                progress(f"{label} {mode}: {count}. {size}")
 
             try:
                 sessions = (session, *extra_sessions) if attempt == 1 else (session,)
-                items, ids = _read_month(sessions, url, start, end, seen, report if progress else None, limit)
+                with ThreadPoolExecutor(max_workers=len(sessions)) as pool:
+                    try:
+                        result = _collect_month(sessions, pool, url, start, end, seen, report if progress else None,
+                                                limit, cached, stats)
+                    except RefreshMonth:
+                        if not cached:
+                            raise HoursPageError("Неполные данные за месяц.") from None
+                        cached = None
+                        limit = TIME_PAGE_SIZE
+                        result = _collect_month(sessions, pool, url, start, end, seen, report if progress else None,
+                                                limit, None, stats)
+                records, projects, users, newest, ids, fetched = result
                 break
             except HoursPageError as error:
+                cached = None
                 print(f"Redmine hours: {label} {error}", flush=True)
                 if attempt > MONTH_RETRIES:
                     raise HoursPageError(f"{label} {error}") from None
                 sleep(2 ** (attempt - 1))
 
         # Never merge a partial attempt into the annual totals.
+        if source and (not cached or newest != cached["newest"] or cached["records"] != records
+                       or cached["projects"] != projects or cached["users"] != users):
+            _save_checkpoint(start, end, source, records, projects, users, newest)
+        stats["incremental_months" if cached else "full_months"] += 1
+        if source and newest is not None:
+            stats["cached_months"] += 1
+        stats["reused"] += len(records) - fetched
+        items = _aggregate(records, projects, users)
         seen.update(ids)
         for key, item in items.items():
             item["monthly_hours"] = totals.get(key, {}).get("monthly_hours", {})
@@ -213,20 +320,23 @@ def _product(project):
     return str(value or "").strip() or NO_PRODUCT
 
 
-def _project_response(session, url, params=None):
+def _project_response(session, url, params=None, *, project_id=None):
     for attempt in range(MONTH_RETRIES + 1):
         try:
             response = session.get(url, params=params, timeout=(10, 60), allow_redirects=False)
             if response.status_code == 200:
                 return response.json()
             reason = f"HTTP {response.status_code}"
+            if response.status_code in (401, 403):
+                raise PermissionError(f"Нет доступа к проектам Redmine: {reason}.")
             if response.status_code < 500 and response.status_code not in (408, 429):
                 break
         except (RequestException, ValueError) as error:
             reason = type(error).__name__
         if attempt < MONTH_RETRIES:
             sleep(2 ** attempt)
-    raise HoursPageError(f"Не удалось получить продукты проектов Redmine: {reason}.")
+    target = f"проект №{project_id}" if project_id else "список проектов"
+    raise HoursPageError(f"Не удалось получить {target} Redmine: {reason}.")
 
 
 def attach_products(session, url, items, progress=None):
@@ -237,30 +347,48 @@ def attach_products(session, url, items, progress=None):
         progress(f"Загружаем продукты проектов Redmine. Проектов: {len(pending)}.")
     base = url.rstrip("/") + "/projects"
     products = {}
+    names = {}
     offset = 0
     while pending:
-        page = _project_response(session, base + ".json", {"offset": offset, "limit": REDMINE_PROJECTS_PAGE_SIZE, "status": "*"})
-        rows = page["projects"]
+        try:
+            page = _project_response(session, base + ".json", {"offset": offset, "limit": REDMINE_PROJECTS_PAGE_SIZE})
+        except PermissionError as error:
+            raise HoursPageError(str(error)) from None
+        except HoursPageError as error:
+            print(f"Redmine: {error} Fetching individual projects.", flush=True)
+            if progress:
+                progress(f"{error} Запрашиваем проекты по ID.")
+            break
+        rows = page.get("projects")
         if not rows or int(page.get("offset", offset)) != offset:
             break
         for project in rows:
             key = int(project["id"])
             if key in pending and (product := _product(project)) is not None:
                 products[key] = product
+                names[key] = project.get("name")
                 pending.remove(key)
         offset += len(rows)
         if offset >= int(page.get("total_count", offset)):
             break
     # Closed projects and custom fields can be missing from the list endpoint.
-    for key in sorted(pending):
-        project = _project_response(session, f"{base}/{key}.json")["project"]
+    for index, key in enumerate(sorted(pending), 1):
+        if progress:
+            progress(f"Получаем продукт проекта №{key} по ID: {index} из {len(pending)}.")
+        try:
+            project = _project_response(session, f"{base}/{key}.json", project_id=key)["project"]
+        except PermissionError as error:
+            raise HoursPageError(f"Проект №{key}. {error}") from None
         if int(project["id"]) != key:
             raise HoursPageError(f"Redmine вернул другой проект вместо №{key}.")
         products[key] = _product(project)
+        names[key] = project.get("name")
     if not any(products.values()):
         raise HoursPageError("В Redmine не найдено поле «Продукт» проектов (cf_70). Проверьте права доступа.")
     for item in items:
         item["product"] = products[item["project_id"]] or NO_PRODUCT
+        if name := names[item["project_id"]]:
+            item["project"] = name
 
 
 @notify_sync("Redmine", "Затраченное время с начала года")
@@ -269,9 +397,13 @@ def capture_hours(progress=None):
     if not config.redmineUrl or not config.apiKey:
         raise RuntimeError("Не настроены REDMINE_URL и REDMINE_API_KEY.")
     day = getSnapshotBusinessDate()
+    started = monotonic()
+    stats = {}
+    source = sha256((config.redmineUrl.rstrip("/") + "\0" + config.apiKey).encode()).hexdigest()
     with ExitStack() as stack:
         session, *extra = [stack.enter_context(buildSession(config.apiKey)) for _ in range(TIME_WORKERS)]
-        items, count = read_hours(session, config.redmineUrl, day, progress, extra_sessions=extra)
+        items, count = read_hours(session, config.redmineUrl, day, progress, extra_sessions=extra,
+                                  source=source, stats=stats)
         attach_products(session, config.redmineUrl, items, progress)
     hours = sum((item["hours"] for item in items), Decimal(0))
     for item in items:
@@ -285,6 +417,7 @@ def capture_hours(progress=None):
         "captured_for_date": day.isoformat(), "hours_from": day.replace(month=1, day=1).isoformat(),
         "time_entries": count, "hours_projects": len({r["project_id"] for r in items}),
         "hours_users": len({r["user_id"] for r in items}), "total_hours": str(hours),
+        "duration_seconds": round(monotonic()-started, 1), **stats,
     }
 
 

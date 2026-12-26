@@ -298,6 +298,88 @@ def test_product_details_fallback_and_multivalue(redmine):
     assert [row["product"] for row in rows] == ["A,B", "A,B"]
 
 
+def dated(n, stamp, **kwargs):
+    return dict(entry(n, **kwargs), updated_on=f"2026-03-{stamp:02d}T10:00:00Z")
+
+
+def test_project_list_500_uses_details_by_id_without_losing_month(environment, redmine, deliveries, monkeypatch):
+    monkeypatch.setattr(hours, "getSnapshotBusinessDate", lambda: date(2026, 1, 31))
+    rows = [dated(i, 10-i) for i in range(1, 6)]
+    redmine.get.side_effect = [page(rows, 5), *[MagicMock(status_code=500)]*8]
+    with pytest.raises(hours.HoursPageError, match="№3.*500"):
+        hours.capture_hours()
+    assert hours.get_report()["day"] is None
+    detail = MagicMock(status_code=200)
+    detail.json.return_value = {"project": {"id": 3, "name": "Renamed", "custom_fields": [{"id": 70, "value": "A"}]}}
+    redmine.get.side_effect = [page(rows[:2], 5), *[MagicMock(status_code=500)]*4, detail]
+    result = hours.capture_hours()
+    assert result["incremental_months"] == 1
+    assert result["downloaded"] == 2 and result["reused"] == 3
+    assert result["total_hours"] == "6.25"
+    assert "Повторно использовано записей: 3" in deliveries[-1][2]
+    assert redmine.get.call_args.args[0].endswith("/projects/3.json")
+    assert "status" not in redmine.get.call_args_list[-2].kwargs["params"]
+    item, = hours.get_report()["items"]
+    assert (item["product"], item["project"]) == ("A", "Renamed")
+
+
+def test_incremental_edit_add_and_tied_update_boundary(environment, redmine):
+    day = date(2026, 1, 31)
+    rows = [dated(i, 10-i) for i in range(1, 6)]
+    redmine.get.side_effect = [page(rows, 5)]
+    hours.read_hours(redmine, "url", day, source="demo")
+    assert redmine.get.call_args.kwargs["params"]["sort"].startswith("updated_on:desc")
+    stats = {}
+    redmine.get.side_effect = [page([dated(6, 14), rows[0]], 6),
+                               page([dated(5, 9, amount="2.75"), rows[1]], 6, 2),
+                               page([dated(6, 14)], 6)]
+    items, count = hours.read_hours(redmine, "url", day, source="demo", stats=stats)
+    assert count == 6 and items[0]["hours"] == 9
+    assert stats["reused"] == 2 and stats["downloaded"] == 5
+    redmine.get.side_effect = [page([dated(2, 15, project=7, amount="5"), dated(6, 14), rows[0]], 6)]
+    items, count = hours.read_hours(redmine, "url", day, source="demo", stats=stats)
+    assert {r["project_id"]: r["hours"] for r in items} == {3: 7.75, 7: 5}
+    assert count == 6 and stats["reused"] == 3
+
+
+def test_deletion_and_new_entry_with_same_count_refresh_only_affected_month(environment, redmine):
+    day = date(2026, 2, 28)
+    jan = [dated(1, 6), dated(2, 5), dated(3, 4)]
+    feb = [dated(i, 13-i, spent="2026-02-01") for i in (4, 5, 6)]
+    redmine.get.side_effect = [page(jan, 3), page(feb, 3)]
+    hours.read_hours(redmine, "url", day, source="demo")
+    stats = {}
+    moved = dated(4, 12, amount="6")
+    redmine.get.side_effect = [page([moved, *jan[:2]], 3), page([moved, *jan[:2]], 3),
+                               page(feb[1:], 2), page(feb[1:], 2)]
+    items, count = hours.read_hours(redmine, "url", day, source="demo", stats=stats)
+    assert count == 5 and stats["full_months"] == 2
+    assert items[0]["monthly_hours"] == {"1": "8.50", "2": "2.50"}
+    redmine.get.side_effect = [page(jan[:2], 2), page(jan[:2], 2), page(feb[1:], 2)]
+    items, count = hours.read_hours(redmine, "url", day, source="demo", stats=stats)
+    assert count == 4 and stats["full_months"] == 1 and stats["incremental_months"] == 1
+
+
+def test_edits_during_download_restart_month_before_caching(environment, redmine):
+    changed = dated(1, 7, amount="4")
+    redmine.get.side_effect = [page([dated(1, 5)], 2), page([dated(2, 4)], 2, 1),
+                               page([changed], 2), page([changed, dated(2, 4)], 2)]
+    stats = {}
+    items, count = hours.read_hours(redmine, "url", date(2026, 1, 31), source="demo", stats=stats)
+    assert count == 2 and items[0]["hours"] == 5.25
+    assert redmine.get.call_args_list[2].kwargs["params"]["limit"] == 1
+    assert stats["cached_months"] == 1
+
+
+def test_unsorted_updates_and_other_source_cannot_reuse_checkpoint(environment, redmine):
+    day = date(2026, 1, 31)
+    stats = {}
+    for source, stamps in [("demo", [1, 3]), ("demo", [3, 1]), ("other", [3, 1])]:
+        redmine.get.side_effect = [page([dated(i, stamp) for i, stamp in enumerate(stamps)], 2)]
+        hours.read_hours(redmine, "url", day, source=source, stats=stats)
+        assert stats["full_months"] == 1
+
+
 def test_manual_capture_cannot_be_started_twice(redmine):
     tasks = MagicMock()
     assert hours.start_manual_capture(tasks)["state"] == "running"
