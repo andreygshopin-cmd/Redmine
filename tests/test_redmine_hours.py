@@ -1,5 +1,5 @@
 from datetime import date
-from threading import Event
+from threading import Barrier, Event
 from unittest.mock import MagicMock
 
 import pytest
@@ -60,6 +60,7 @@ def test_report_from_january_through_today_grouped_by_id_and_mailed(environment,
     assert result["hours_projects"] == result["hours_users"] == 2
     calls = redmine.get.call_args_list[:-1]
     assert redmine.get.call_args.args[0] == "https://example.org/redmine/projects.json"
+    assert redmine.get.call_args.kwargs["params"]["limit"] == 100
     assert len(calls) == 13
     assert [call.kwargs["params"]["from"] for call in calls[1:]] == [f"2026-{m:02d}-01" for m in range(1, 13)]
     assert calls[0].kwargs["params"]["to"] == "2026-01-31"
@@ -69,7 +70,7 @@ def test_report_from_january_through_today_grouped_by_id_and_mailed(environment,
         assert call.args[0] == "https://example.org/redmine/time_entries.json"
         params = call.kwargs["params"]
         assert params["offset"] == (1 if index == 1 else 0)
-        assert params["limit"] == 100
+        assert params["limit"] == 20_000
         assert "project_id" not in params
     assert len(deliveries) == 1
     assert "Redmine: Успешно" in deliveries[0][1]
@@ -79,6 +80,52 @@ def test_report_from_january_through_today_grouped_by_id_and_mailed(environment,
     assert [item["hours"] for item in data["items"]] == ["1.60", "1.25", "1.25"]
     assert [item["product"] for item in data["items"]] == ["A", "A", "[отсутствует]"]
     assert client.get(API+"?day=2026-01-03").status_code == 404
+
+
+def test_time_entry_batch_uses_twenty_thousand_then_remainder(redmine):
+    first = page([entry(i) for i in range(20_000)], 20_001)
+    first.json.return_value["limit"] = 20_000
+    redmine.get.side_effect = [first, page([entry(20_000)], 20_001, 20_000)]
+    items, count = hours.read_hours(redmine, "https://example.org", date(2026, 1, 31))
+    assert count == 20_001 and items[0]["monthly_hours"] == {"1": "25001.25"}
+    assert [(c.kwargs["params"]["offset"], c.kwargs["params"]["limit"])
+            for c in redmine.get.call_args_list] == [(0, 20_000), (20_000, 20_000)]
+
+
+def test_capped_server_fetches_three_pages_concurrently_and_counts_each_once(redmine):
+    barrier = Barrier(3, timeout=5)
+    third_ready = Event()
+    sessions = [redmine, MagicMock(), MagicMock()]
+
+    def respond(url, params, **kwargs):
+        offset = params["offset"]
+        assert params["limit"] == (100 if offset else 20_000)
+        if offset in (100, 200, 300):
+            barrier.wait()
+            if offset == 100:
+                assert third_ready.wait(5)
+            elif offset == 300:
+                third_ready.set()
+        response = page([entry(i) for i in range(offset, min(offset+100, 451))], 451, offset)
+        response.json.return_value["limit"] = 100
+        return response
+
+    for session in sessions:
+        session.get.side_effect = respond
+    progress = []
+    items, count = hours.read_hours(redmine, "https://example.org", date(2026, 1, 31),
+                                    progress.append, extra_sessions=sessions[1:])
+    assert count == 451 and items[0]["monthly_hours"] == {"1": "563.75"}
+    assert [len(s.get.call_args_list) for s in sessions] == [3, 1, 1]
+    assert "Redmine выдаёт по 100" in progress[1]
+
+
+@pytest.mark.parametrize("error", [MagicMock(status_code=413), Timeout()])
+def test_large_request_rejected_retries_with_old_limit(redmine, error):
+    redmine.get.side_effect = [error, page([entry(1)], 1)]
+    _, count = hours.read_hours(redmine, "https://example.org", date(2026, 1, 31))
+    assert count == 1
+    assert [c.kwargs["params"]["limit"] for c in redmine.get.call_args_list] == [20_000, 100]
 
 
 def test_same_day_replaces_atomically_and_new_year_preserves_history(environment, redmine, deliveries, monkeypatch):

@@ -1,6 +1,9 @@
 """Year-to-date hours by Redmine project and user, independent of tracked issue snapshots."""
 
 from calendar import monthrange
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
@@ -14,7 +17,7 @@ from . import cost_centers, db, year_model_store
 from .cost_centers import directory, projects as centers
 from .config import loadConfig
 from .dates import getSnapshotBusinessDate
-from .redmine_client import buildSession
+from .redmine_client import REDMINE_PROJECTS_PAGE_SIZE, buildSession
 from .sync_notifications import notify_sync, safe_error
 
 
@@ -57,7 +60,9 @@ def project_key(name, product=None):
     return "\x1f" + sha256(pair.encode()).hexdigest()
 
 
-PAGE_SIZE = 100
+TIME_PAGE_SIZE = 20_000
+RETRY_PAGE_SIZE = 100
+TIME_WORKERS = 3
 MONTH_RETRIES = 3
 
 
@@ -65,13 +70,27 @@ class HoursPageError(ValueError):
     """A failed month can be discarded and fetched again from offset zero."""
 
 
-def _read_month(session, url, start, end, previous_ids, progress):
+def _time_page(session, url, start, end, offset, limit):
+    return session.get(url.rstrip("/") + "/time_entries.json", params={
+        "from": start.isoformat(), "to": end.isoformat(), "sort": "id:asc",
+        "limit": limit, "offset": offset,
+    }, timeout=(10, 90), allow_redirects=False)
+
+
+def _read_month(sessions, url, start, end, previous_ids, progress, limit):
+    with ThreadPoolExecutor(max_workers=len(sessions)) as pool:
+        return _collect_month(sessions, pool, url, start, end, previous_ids, progress, limit)
+
+
+def _collect_month(sessions, pool, url, start, end, previous_ids, progress, limit):
     totals, seen = {}, set()
+    pending = deque()
     expected = None
+    page_size = None
     while expected is None or len(seen) < expected:
         offset = len(seen)
         if progress:
-            progress(offset, expected)
+            progress(offset, expected, page_size)
         total = actual_offset = received = None
 
         def problem(reason):
@@ -81,15 +100,19 @@ def _read_month(session, url, start, end, previous_ids, progress):
                     f"Получено в пакете: {received if received is not None else 'нет данных'}.")
 
         try:
-            response = session.get(url.rstrip("/") + "/time_entries.json", params={
-                "from": start.isoformat(), "to": end.isoformat(), "sort": "id:asc",
-                "limit": PAGE_SIZE, "offset": offset,
-            }, timeout=(10, 90), allow_redirects=False)
+            # Only prefetch small pages of a confirmed size. One session per
+            # in-flight request; consume in order before scheduling another batch.
+            if not pending and page_size and page_size <= 1000 and len(sessions) > 1:
+                for client, pos in zip(sessions, range(offset, expected, page_size)):
+                    pending.append(pool.submit(_time_page, client, url, start, end, pos, page_size))
+            response = pending.popleft().result() if pending else _time_page(
+                sessions[0], url, start, end, offset, page_size or limit)
         except RequestException as error:
             raise HoursPageError(problem(f"Сбой запроса Redmine ({type(error).__name__}).")) from None
         if response.status_code != 200:
             message = problem(f"Redmine вернул HTTP {response.status_code}.")
-            if response.status_code in (408, 429) or response.status_code >= 500:
+            if (response.status_code in (408, 429) or response.status_code >= 500
+                    or (limit > RETRY_PAGE_SIZE and response.status_code in (400, 413, 422))):
                 raise HoursPageError(message)
             raise ValueError(f"Месяц {start:%m.%Y}. {message}")
         try:
@@ -104,6 +127,8 @@ def _read_month(session, url, start, end, previous_ids, progress):
         received = len(rows)
         if expected is None:
             expected = total
+            if 0 < received < expected and page.get("limit") == received and received <= limit:
+                page_size = received
         if total != expected:
             raise HoursPageError(problem("Изменилось число записей времени."))
         if actual_offset != offset:
@@ -139,7 +164,7 @@ def _read_month(session, url, start, end, previous_ids, progress):
     return totals, seen
 
 
-def read_hours(session, url, day, progress=None):
+def read_hours(session, url, day, progress=None, *, extra_sessions=()):
     totals, seen = {}, set()
     for month in range(1, day.month + 1):
         start = day.replace(month=month, day=1)
@@ -147,11 +172,16 @@ def read_hours(session, url, day, progress=None):
         for attempt in range(1, MONTH_RETRIES + 2):
             label = f"Месяц {start:%m.%Y}, попытка {attempt}/{MONTH_RETRIES + 1}."
 
-            def report(offset, expected):
-                progress(f"{label} Загружено: {offset}" + (f" из {expected}" if expected is not None else "") + ".")
+            limit = TIME_PAGE_SIZE if attempt == 1 else RETRY_PAGE_SIZE
+
+            def report(offset, expected, page_size):
+                count = f"{offset} из {expected}" if expected is not None else str(offset)
+                size = f"Redmine выдаёт по {page_size}." if page_size else f"Запрашиваем до {limit}."
+                progress(f"{label} Загружено: {count}. {size}")
 
             try:
-                items, ids = _read_month(session, url, start, end, seen, report if progress else None)
+                sessions = (session, *extra_sessions) if attempt == 1 else (session,)
+                items, ids = _read_month(sessions, url, start, end, seen, report if progress else None, limit)
                 break
             except HoursPageError as error:
                 print(f"Redmine hours: {label} {error}", flush=True)
@@ -209,7 +239,7 @@ def attach_products(session, url, items, progress=None):
     products = {}
     offset = 0
     while pending:
-        page = _project_response(session, base + ".json", {"offset": offset, "limit": PAGE_SIZE, "status": "*"})
+        page = _project_response(session, base + ".json", {"offset": offset, "limit": REDMINE_PROJECTS_PAGE_SIZE, "status": "*"})
         rows = page["projects"]
         if not rows or int(page.get("offset", offset)) != offset:
             break
@@ -239,8 +269,9 @@ def capture_hours(progress=None):
     if not config.redmineUrl or not config.apiKey:
         raise RuntimeError("Не настроены REDMINE_URL и REDMINE_API_KEY.")
     day = getSnapshotBusinessDate()
-    with buildSession(config.apiKey) as session:
-        items, count = read_hours(session, config.redmineUrl, day, progress)
+    with ExitStack() as stack:
+        session, *extra = [stack.enter_context(buildSession(config.apiKey)) for _ in range(TIME_WORKERS)]
+        items, count = read_hours(session, config.redmineUrl, day, progress, extra_sessions=extra)
         attach_products(session, config.redmineUrl, items, progress)
     hours = sum((item["hours"] for item in items), Decimal(0))
     for item in items:
