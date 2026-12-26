@@ -953,8 +953,8 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     const dialog = $("crmDealsDialog");
     dialog.classList.toggle("comparing",compare);
     $("topicComparisonMode").hidden = !compare || !editing.item;
-    if (!dialog.open) $("currentTopicRules").checked = !editing.item;
-    $("currentTopicRules").disabled = true;
+    if (!dialog.open) $("includeNoteChanges").checked = false;
+    $("includeNoteChanges").disabled = true;
     $("crmDealsTitle").textContent = `${compare ? "Сравнение сделок" : "Сделки CRM"} · ${fields.name.value || "Новая тема"}`;
     $("crmDealsStatus").textContent = compare ? "Сравниваем состав и суммы сделок…" : "Ищем сделки в сохранённых срезах…";
     $("crmDealsBody").innerHTML = "";
@@ -963,7 +963,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       if (compare) {
         const result = await (await api("/api/year-model/crm-deals/compare", {
           method:"POST", headers:{"Content-Type":"application/json"}, signal:active.signal,
-          body:JSON.stringify({...payload,comparison_date:comparisonDate || null,current_rules:$("currentTopicRules").checked}),
+          body:JSON.stringify({...payload,comparison_date:comparisonDate || null,current_rules:!$("includeNoteChanges").checked}),
         })).json();
         if (crmDealsController === active) renderTopicComparison(result, payload.year);
         return;
@@ -982,7 +982,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
       if (error.name !== "AbortError" && crmDealsController === active) $("crmDealsStatus").textContent = `Не удалось получить сделки. ${error.message}`;
     } finally {
       if (crmDealsController === active) {
-        $("currentTopicRules").disabled = false;
+        $("includeNoteChanges").disabled = false;
         crmDealsController=null;
       }
     }
@@ -1463,7 +1463,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
   $("linkDealDialog").addEventListener("close",()=>{dealsToLink = []; refreshOnNewDay();});
   ["closeLinkDeal","cancelLinkDeal"].forEach(id=>$(id).addEventListener("click",()=>$("linkDealDialog").close()));
   ["closeCrmDeals","cancelCrmDeals"].forEach(id=>$(id).addEventListener("click",closeCrmDeals));
-  $("currentTopicRules").addEventListener("change",()=>showCrmDeals(true));
+  $("includeNoteChanges").addEventListener("change",()=>showCrmDeals(true));
   document.querySelectorAll(".crm-deals-list").forEach(list=>list.addEventListener("click",event=>{
     const toggle = event.target.closest(".crm-invoice-toggle");
     if (!toggle) return;

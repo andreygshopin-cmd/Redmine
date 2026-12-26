@@ -103,7 +103,11 @@ def test_assign_missing_center_applies_to_project_without_overwriting_other_edit
     redmine.get.side_effect = [page([entry(1), entry(2, user=2), entry(3, project=5)], 3)] + [page([], 0)] * 11
     hours.capture_hours()
     url = API + "/centers"
+    assert '<select id="center" required>' in client.get("/year-model/redmine").text
+    assert '<input id="center" list="centerOptions"' in client.get("/year-model/redmine/centers").text
     payload = {"only_unassigned": True, "items": [{"project": "project  3", "center": "Alpha"}]}
+    assert client.put(url, json=payload).status_code == 422
+    assert client.put(url, json={"items": [{"project": "Other", "center": "Alpha"}]}).status_code == 200
     assert client.put(url, json=payload).json() == {"saved": 1}
     payload["items"][0]["center"] = "Beta"
     conflict = client.put(url, json=payload)

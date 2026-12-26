@@ -126,19 +126,34 @@ async function load(day = "", preservePosition=false) {
   }
 }
 
+let directoryRequest;
 async function edit(item) {
+  directoryRequest?.abort();
   $("editError").textContent = "";
   $("project").readOnly = !!item;
   $("project").value = item?.project || "";
-  $("center").value = item?.center || "";
+  const center = $("center");
+  if (editing) center.value = item?.center || "";
+  else center.replaceChildren(new Option("Загружаем центры затрат…",""));
   $("editor").showModal();
   $(item ? "center" : "project").focus();
   if (!editing) {
-    options("centerOptions",data.items.map(i=>i.center).filter(Boolean));
+    const active = new AbortController();
+    directoryRequest = active;
     try {
-      const directory = await request(centersApi);
-      options("centerOptions",directory.items.map(i=>i.center));
+      const directory = await request(centersApi,{signal:active.signal});
+      if (active.signal.aborted) return;
+      options("center",directory.items.map(i=>i.center).filter(Boolean));
+      if (!center.options.length) {
+        $("editError").textContent = "Сначала добавьте привязку в справочнике «Центры затрат».";
+      }
+      const prompt = new Option(center.options.length ? "Выберите центр затрат" : "Нет центров затрат","",true,true);
+      prompt.disabled = true;
+      center.prepend(prompt);
+      center.value = "";
     } catch (error) {
+      if (active.signal.aborted) return;
+      center.replaceChildren(new Option("Список недоступен",""));
       $("editError").textContent = "Не удалось загрузить справочник. "+error.message;
     }
   }
@@ -176,6 +191,7 @@ $("back").onclick = () => { page--; render(); };
 $("next").onclick = () => { page++; render(); };
 $("add").onclick = () => edit(null);
 $("cancel").onclick = () => $("editor").close();
+$("editor").onclose = () => directoryRequest?.abort();
 $("edit").onsubmit = async event => {
   event.preventDefault();
   const project = $("project").value.trim(), center = $("center").value.trim();

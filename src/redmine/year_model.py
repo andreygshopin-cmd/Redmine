@@ -550,7 +550,7 @@ class CrmDealPreviewPayload(BaseModel):
 
 class CrmDealComparisonPayload(CrmDealPreviewPayload):
     comparison_date: date | None = None
-    current_rules: bool = False
+    current_rules: bool = True
 
 
 def excel_event_order(item):
@@ -716,6 +716,9 @@ def register_year_model(app, require_user, has_roles, render_html):
     def redmine_page(request: Request, user=Depends(access)):
         centers = request.url.path.endswith("/centers")
         html = TEMPLATE.with_name("redmine_hours.html").read_text(encoding="utf-8")
+        center_control = ('<input id="center" list="centerOptions" required maxlength="255">' if centers else
+                          '<select id="center" required></select>')
+        html = html.replace("{{center_control}}", center_control)
         if not centers and can_capture_hours(user):
             html = html.replace("<!-- capture-hours -->",
                                 '<button class="button primary" id="capture" disabled>Получить срез Redmine</button>')

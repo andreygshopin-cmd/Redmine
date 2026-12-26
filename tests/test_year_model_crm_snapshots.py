@@ -282,15 +282,17 @@ def test_topic_comparison_invoice_only_change_and_same_day(saved_model):
     assert not same["rows"] and same["before_rub"] == same["after_rub"]
 
 
-def test_topic_comparison_uses_old_note_and_unsaved_new_rules(saved_model):
+def test_topic_comparison_uses_current_rules_unless_note_changes_requested(saved_model):
     client, _, _, _ = saved_model
     params = {"note": "CRM: Название компании = Другой", "name": "Переименовано"}
-    result = topic_comparison(client, **params).json()
+    assert not topic_comparison(client, **params).json()["rows"]
+    result = topic_comparison(client, **params, current_rules=False).json()
     row, = result["rows"]
     assert row["type"] == "removed" and row["difference_rub"] == "-1234567.89"
     assert not topic_comparison(client, **params, current_rules=True).json()["rows"]
     assert not topic_comparison(client, **params, topic_id=None).json()["rows"]
-    assert topic_comparison(client, note="").json()["rows"][0]["type"] == "removed"
+    assert not topic_comparison(client, note="").json()["rows"]
+    assert topic_comparison(client, note="", current_rules=False).json()["rows"][0]["type"] == "removed"
     assert topic_comparison(client).json()["rows"][0]["type"] == "changed"
 
 
@@ -320,7 +322,7 @@ def test_topic_comparison_missing_baseline_and_invalid_dates(saved_model, enviro
     with engine.begin() as conn:
         conn.exec_driver_sql("UPDATE bitrix_crm_snapshot_runs SET captured_for_date='2026-10-01' WHERE id=5")
         conn.execute(update(store.versions).values(recorded_at=datetime(2026, 10, 5, tzinfo=UTC)))
-    result = topic_comparison(client, comparison_date=None).json()
+    result = topic_comparison(client, comparison_date=None, current_rules=False).json()
     assert result["before_date"] == "2026-10-01" and not result["existed"]
     assert result["rows"][0]["type"] == "added"
     with engine.begin() as conn:

@@ -260,5 +260,9 @@ def save_centers(rows, *, only_unassigned=False):
                     raise ValueError("Центр затрат уже назначен. Обновите данные и проверьте привязку.")
             else:
                 conn.execute(delete(centers).where(match))
+        if only_unassigned:
+            existing = set(conn.scalars(select(centers.c.center).distinct()))
+            if any(item["center"] not in existing for item in unique.values()):
+                raise ValueError("Выберите существующий центр затрат. При необходимости откройте список заново.")
         conn.execute(insert(centers), list(unique.values()))
     return {"saved": len(unique)}

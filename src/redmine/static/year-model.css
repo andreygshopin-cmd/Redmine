@@ -338,7 +338,10 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 #invoiceChangesBody .number span{white-space:nowrap}
 #invoiceChangesBody del{margin-left:.5em}
 #crmDealsStatus,#invoiceChangesDates{margin:0 22px 12px;color:var(--muted);font-size:14px;white-space:pre-line}
-#crmDealsBody,#invoiceChangesBody{overflow:auto;min-height:0;padding:0 22px 18px;overscroll-behavior:contain}
+#crmDealsBody,#invoiceChangesBody{overflow:auto;min-height:0;padding:0 22px;overscroll-behavior:contain}
+#invoiceChangesBody{padding-bottom:18px}
+#crmDealsBody>table{border-collapse:separate;border-spacing:0}
+#crmDealsBody>table>tfoot td{z-index:1;border-bottom:0;box-shadow:inset 0 1px var(--line)}
 .crm-deals-list table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:14px}
 .crm-deals-list th,.crm-deals-list td{padding:9px 10px;text-align:left;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .crm-deals-list>table>thead th{position:sticky;top:0;background:#edf3f7;z-index:1}
