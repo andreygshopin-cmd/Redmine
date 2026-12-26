@@ -5,8 +5,35 @@ import {calendarDate} from "../src/redmine/static/payroll-calendar.js";
 import {displayRubles} from "../src/redmine/static/payroll-tables.js";
 import {newKeyFile, readKeyFile, protect, reveal} from "../src/redmine/static/payroll-crypto.js";
 import {centerReport, overviewReport, staffReport, overheadField} from "../src/redmine/static/payroll-report.js";
-import {planTeamCosts, teamCostPayload, teamCostPreview} from "../src/redmine/static/payroll-teams.js";
+import {planTeamCosts, planTransfers, teamCostPayload, teamCostPreview} from "../src/redmine/static/payroll-teams.js";
 import {payrollColumns} from "../src/redmine/static/payroll-xlsx.js";
+
+test("Redmine uses actual month rates and a unique name, never same-direction hours or salary forecasts",()=>{
+  const model = calculate(2027,{1:{hours:160,rows:[
+    {name:"X",redmine:"First Name",center:"A",monthly:-160000},
+    {name:"Y",redmine:"Other",center:"A2",monthly:-80000},
+    {name:"Z",redmine:"Other",center:"B",monthly:-90000},
+  ]}});
+  const plan = {changes:[],skipped:[]};
+  const source = {day:"2027-02-28",token:"test",centers:{a:"one",a2:"one",b:"two"},rows:[
+    {month:1,user_id:1,user:"First   NAME",hours:"3.5",destination:"two"},
+    {month:1,user_id:1,user:"First Name",hours:"6",destination:"one"},
+    {month:1,user_id:2,user:"Other",hours:"7",destination:"two"},
+    {month:2,user_id:1,user:"First Name",hours:"5",destination:"two"},
+  ],teams:[{direction_id:"one",role:"staff_given",rubles:Array(14).fill(0)},
+    {direction_id:"two",role:"staff_received",rubles:Array(14).fill(0)}]};
+  planTransfers(model,source,plan);
+  assert.deepEqual(plan.changes.map(c=>c.changed[1]),[3500,-3500]);
+  assert.equal(plan.skipped.length,1);
+  assert.match(plan.skipped[0].reason,/Неоднозначное/);
+  assert.deepEqual(plan.incompleteReplacement,[]);
+  source.teams[0].rubles[1] = 5000;
+  const replacement = {changes:[],skipped:[]};
+  planTransfers(model,source,replacement);
+  assert.deepEqual(replacement.incompleteReplacement,["Январь"]);
+  assert.deepEqual(teamCostPayload(1,plan),{owner:1,teams:[],transfers:{
+    token:"test",months:[1],lines:[{row:0,origin:"one",rubles:3500}]}});
+});
 
 test("two-row payroll headers map all four groups by caption and preserve the original layout",()=>{
   const headers = [

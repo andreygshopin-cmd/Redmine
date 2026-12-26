@@ -9,7 +9,7 @@ import {planTeamCosts, showTeamPlan, teamCostPayload} from "./payroll-teams.js";
 const $ = id => document.getElementById(id);
 const year = Number($("year").defaultValue);
 const endpoint = "/api/salaries/years/" + year;
-const teamEndpoint = "/api/year-model/team-costs?year=" + year;
+const teamEndpoint = "/api/year-model/team-costs?with_transfers=true&year=" + year;
 let teamPlan = null, pendingExit = null;
 let month = Number($("month").dataset.month);
 let snapshot, master, slots = {}, model;
@@ -338,7 +338,7 @@ async function unlock() {
 function closeTeamPlan() {
   teamPlan = null;
   if ($("teamDialog").open) $("teamDialog").close();
-  for (const id of ["teamPreview","teamSkipped","teamTitle","teamSummary"]) $(id).replaceChildren();
+  for (const id of ["teamPreview","teamSkipped","teamTitle","teamSummary","transferSummary"]) $(id).replaceChildren();
 }
 
 function finishTeamPlan(context = "") {
@@ -355,7 +355,7 @@ async function offerTeamUpdate() {
     const data = await request(teamEndpoint,{signal:AbortSignal.timeout(20000)});
     if (ticket !== generation || !master) return;
     if (data.owner !== snapshot.owner || data.year !== year || Date.now() - lastAction >= TIMEOUT) return lock();
-    teamPlan = planTeamCosts(model,year,data.teams,data.overhead_team);
+    teamPlan = planTeamCosts(model,year,data.teams,data.overhead_team,data.transfers);
   } catch {
     if (ticket !== generation) return;
     message("Не удалось получить команды. Данные остались в форме. Повторите перенос.",true);
@@ -368,7 +368,9 @@ async function offerTeamUpdate() {
 }
 
 async function publishTeams() {
-  if (!master || busy || !teamPlan?.changes.length) return;
+  if (!master || busy || !teamPlan || (!teamPlan.changes.length && !teamPlan.transfers)) return;
+  const incomplete = teamPlan.incompleteReplacement;
+  if (incomplete?.length && !confirm(`Не все списания Redmine удалось учесть за месяцы: ${incomplete.join(", ")}. Заменить ранее сохранённые суммы и расшифровки неполным расчётом? Отмена вернёт к проверке.`)) return;
   if (Date.now() - lastAction >= TIMEOUT) return lock();
   const ticket = generation, body = JSON.stringify(teamCostPayload(snapshot.owner,teamPlan));
   busy = true;
@@ -381,7 +383,7 @@ async function publishTeams() {
     message(`Модель ${year} года обновлена. Команд — ${result.updated}.`);
   } catch (error) {
     if (ticket !== generation) return;
-    const reason = error.status === 409 ? "Команды изменились после проверки. Затраты не записаны."
+    const reason = error.status === 409 ? "Команды, срез Redmine или привязки изменились после проверки. Затраты не записаны."
       : error.status === 422 ? "Затраты не записаны. Проверьте суммы."
       : "Не удалось подтвердить запись в модель.";
     message(reason + " Повторите перенос и проверьте суммы перед подтверждением.",true);

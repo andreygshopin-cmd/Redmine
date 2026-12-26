@@ -18,11 +18,11 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from src.redmine.dates import getSnapshotBusinessDate
 from src.redmine import year_model_store as store
-from src.redmine import redmine_hours, year_model_crm
+from src.redmine import redmine_hours, year_model_crm, year_model_transfers
 from src.redmine.year_model_references import NOTE_COMMENTS, NOTE_LIMITS, check_decisions, reference_key
 from src.redmine.config import loadConfig
 from src.redmine.user_access import CFO_ROLE
-from src.redmine.year_model_teams import CALCULATED_ROLES, SIGNED_ROLES, TEAM_NAMES, default_roles, split_overhead, team_sort_key
+from src.redmine.year_model_teams import CALCULATED_ROLES, SIGNED_ROLES, TEAM_NAMES, TRANSFER_ROLES, default_roles, split_overhead, team_sort_key
 
 CONFIDENCE = {"none": "Нет", "low": "Низкая", "medium": "Средняя", "high": "Высокая", "fact": "Факт"}
 DEFAULT_CONFIDENCE = ["low", "medium", "high", "fact"]
@@ -176,6 +176,10 @@ def validate_item(kind, year, data, items, old, delete):
         else:
             costs = team_costs(old or {})
         clean.update(monthly_cost=str(costs[0]), monthly_costs=[str(value) for value in costs])
+        if role in TRANSFER_ROLES and old.get("transfer_refs"):
+            previous = team_costs(old)
+            clean["transfer_refs"] = {m: key for m, key in old["transfer_refs"].items()
+                                      if previous[int(m)-1] == costs[int(m)-1]}
         for key in YEAR_COST_KEYS:
             clean[key] = str(money(data.get(key, (old or {}).get(key, 0))))
     else:
@@ -347,6 +351,8 @@ def query_model(year, as_of, confidence, without_crm=False):
     if any(value not in CONFIDENCE for value in selected):
         raise HTTPException(422, "Неизвестное значение уверенности")
     items, years = store.read_snapshot(year, as_of)
+    for item in items:
+        item.pop("transfer_refs", None)
     return {"year": year, "as_of": as_of.isoformat(), "today": today.isoformat(), "confidence": selected,
             "next_day_at": store.cutoff_for(today).isoformat(),
             "years": sorted(set(years + [year, today.year, today.year + 1])),
@@ -367,7 +373,8 @@ class TeamCosts(BaseModel):
 class TeamCostBatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     owner: StrictInt
-    teams: list[TeamCosts] = Field(min_length=1, max_length=5000)
+    teams: list[TeamCosts] = Field(max_length=5000)
+    transfers: year_model_transfers.AllocationBatch | None = None
 
 
 def payroll_teams(items):
@@ -821,7 +828,7 @@ def register_year_model(app, require_user, has_roles, render_html):
         return user
 
     @app.get("/api/year-model/team-costs")
-    def team_costs_preview(year: int = Query(ge=2000, le=2100), user=Depends(cfo_access)):
+    def team_costs_preview(year: int = Query(ge=2000, le=2100), with_transfers: bool = False, user=Depends(cfo_access)):
         items, _ = store.read_snapshot(year, getSnapshotBusinessDate())
         directions = {item["id"]: item["name"] for item in items if item["kind"] == "direction"}
         by_name, overhead = payroll_teams(items)
@@ -834,15 +841,42 @@ def register_year_model(app, require_user, has_roles, render_html):
         result = {"owner": user["id"], "year": year, "teams": [preview(team) for team in by_name]}
         if overhead:
             result["overhead_team"] = preview(overhead)
+        if with_transfers:
+            with redmine_hours.storage().connect() as conn:
+                source = year_model_transfers.source(conn, year, items)
+            source["teams"] = [dict(preview(t), role=t["team_role"], direction_id=t["direction_id"])
+                               for t in items if t.get("team_role") in TRANSFER_ROLES]
+            result["transfers"] = source
         return result
+
+    @app.get("/api/year-model/transfer-details/{team_id}", dependencies=[Depends(cfo_access)])
+    def transfer_details(team_id: str, month: int = Query(ge=1, le=12), as_of: date | None = None,
+                         revision: int | None = None):
+        try:
+            return {"detail": store.read_transfer_details(team_id, month, model_date(as_of), revision)}
+        except LookupError as error:
+            raise HTTPException(404, str(error)) from error
+        except FileExistsError as error:
+            raise HTTPException(409, str(error)) from error
 
     @app.put("/api/year-model/team-costs")
     def publish_team_costs(payload: TeamCostBatch, year: int = Query(ge=2000, le=2100), user=Depends(cfo_access)):
         if payload.owner != user["id"]:
             raise HTTPException(403, "Учётная запись изменилась.")
+        if not payload.teams and not payload.transfers:
+            raise HTTPException(422, "Нет изменений для переноса.")
+        if payload.transfers:
+            redmine_hours.storage()
+
+        def prepare(conn, items):
+            changes = prepare_team_costs(year, items, payload.teams)
+            if payload.transfers:
+                changes.extend(year_model_transfers.prepare(conn, year, items, payload.transfers,
+                                                           validate_item, team_costs))
+            return changes
+
         try:
-            updated = store.update_team_costs(year, str(user["login"]),
-                lambda items: prepare_team_costs(year, items, payload.teams))
+            updated = store.update_team_costs(year, str(user["login"]), prepare, transfers=bool(payload.transfers))
             return {"updated": updated}
         except FileExistsError as exc:
             raise HTTPException(409, str(exc)) from exc
@@ -912,13 +946,20 @@ def register_year_model(app, require_user, has_roles, render_html):
         rows = store.read_history(entity_id, as_of or getSnapshotBusinessDate())
         if not rows:
             raise HTTPException(404, "Запись не найдена на выбранную дату")
+        for row in rows:
+            row.pop("transfer_refs", None)
         return {"versions": rows}
 
     def write(payload, user, entity_id=None, delete=False):
+        def validate(data, items, old, deleted):
+            if (old and old.get("team_role") in TRANSFER_ROLES and not deleted
+                    and any(k in data for k in ("cost_month", "monthly_cost", "monthly_costs", *YEAR_COST_KEYS))):
+                raise ValueError("Списания между направлениями рассчитываются по данным Redmine. Ручной ввод запрещён.")
+            return validate_item(payload.kind, payload.year, data, items, old, deleted)
+
         try:
-            item_id = store.save(payload.year, payload.kind, payload.data, str(user["login"]),
-                lambda data, items, old, deleted: validate_item(payload.kind, payload.year, data, items, old, deleted),
-                entity_id, payload.revision, delete)
+            item_id = store.save(payload.year, payload.kind, payload.data, str(user["login"]), validate,
+                                 entity_id, payload.revision, delete)
             return {"id": item_id}
         except LookupError as exc:
             raise HTTPException(404, str(exc)) from exc

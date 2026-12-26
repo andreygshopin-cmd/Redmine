@@ -162,6 +162,8 @@ def read_hours(session, url, day, progress=None):
         # Never merge a partial attempt into the annual totals.
         seen.update(ids)
         for key, item in items.items():
+            item["monthly_hours"] = totals.get(key, {}).get("monthly_hours", {})
+            item["monthly_hours"][str(month)] = str(item["hours"])
             if key in totals:
                 item["hours"] += totals[key]["hours"]
             totals[key] = item
@@ -311,6 +313,25 @@ def get_report(day=None):
             item["center"] = next(iter(choices)) if len(choices) == 1 else ""
             item["ambiguous"] = len(choices) > 1
     return {"dates": dates, "day": day, "items": items, "entries": report["entries"] if report else 0}
+
+
+def transfer_source(conn, year):
+    """Read one YTD capture, never derive monthly figures from older annual totals."""
+    report = conn.execute(select(reports).where(
+        reports.c.day.between(date(year, 1, 1), date(year, 12, 31))
+    ).order_by(reports.c.day.desc()).limit(1)).mappings().first()
+    if not report:
+        return {"warning": f"Нет среза Redmine за {year} год."}
+    if not report["items"] or any(not r.get("monthly_hours") or not r.get("product") for r in report["items"]):
+        return {"warning": f"Нет помесячных часов. Получите новый срез Redmine за {year} год."}
+    mapping = dict(conn.execute(select(centers.c.project_key, directory.c.name).join(directory)).all())
+    rows = []
+    for item in report["items"]:
+        center = mapping.get(project_key(item["project"], item["product"]), "")
+        if cost_centers.normalized(center) == "<центр затрат сотрудника>":
+            continue
+        rows.append({k: item[k] for k in ("user_id", "user", "product", "project", "monthly_hours")} | {"center": center})
+    return {"day": report["day"].isoformat(), "captured_at": report["captured_at"].isoformat(), "rows": rows}
 
 
 def list_centers():

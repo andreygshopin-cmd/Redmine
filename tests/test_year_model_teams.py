@@ -6,7 +6,7 @@ from openpyxl import load_workbook
 from sqlalchemy import delete, select, update
 
 from src.redmine import year_model, year_model_store as store
-from tests.test_year_model import create_center, environment, snapshot
+from tests.test_year_model import create_center, environment, seed_transfer, snapshot
 
 
 TRANSFER_NAMES = {"Сотрудники с других направлений", "Отдали другим направлениям"}
@@ -233,8 +233,8 @@ def test_adjacent_overhead_uses_january_and_annual_payroll_not_adjacent_amounts(
     client, _, _ = environment
     alpha, beta, company = snapshot(client)["directions"]
     # January 3:3, February to December 5:3; annual shares differ from the mean of monthly shares.
-    assert edit_cost(client, alpha["id"], "Отдали другим направлениям", "2", 1, False).status_code == 200
-    assert edit_cost(client, beta["id"], "Сотрудники с других направлений", "-2", 1, False).status_code == 200
+    seed_transfer(client, alpha["id"], "Отдали другим направлениям", "2", 1, False)
+    seed_transfer(client, beta["id"], "Сотрудники с других направлений", "-2", 1, False)
     assert edit_cost(client, beta["id"], "Team 2", "-3", 2).status_code == 200
     assert edit_team(client, company["id"], "Накладные", previous_year_cost="-2", next_year_cost="-9.4").status_code == 200
     a, b, c = snapshot(client)["directions"]
@@ -262,7 +262,7 @@ def test_adjacent_overhead_without_payroll_stays_in_company_balance_only(environ
     alpha, beta, company = snapshot(client)["directions"]
     assert edit_team(client, company["id"], "АХЧ", previous_year_cost="-2", next_year_cost="-6").status_code == 200
     for d, amount in [(alpha, "5"), (beta, "1")]:
-        assert edit_cost(client, d["id"], "Отдали другим направлениям", amount, 1, False).status_code == 200
+        seed_transfer(client, d["id"], "Отдали другим направлениям", amount, 1, False)
     a, b, c = snapshot(client)["directions"]
     assert c["unallocated_years"] == [2026] and not c["unallocated_months"]
     assert [allocated(d)["previous_year_cost"] for d in (a, b)] == [0, 0]
@@ -270,7 +270,7 @@ def test_adjacent_overhead_without_payroll_stays_in_company_balance_only(environ
     assert c["summary"]["balance"][0] == -49.66
     assert c["summary"]["financial_result"][0] == -41.66
     for d, amount in [(alpha, "5"), (beta, "1")]:
-        assert edit_cost(client, d["id"], "Отдали другим направлениям", amount).status_code == 200
+        seed_transfer(client, d["id"], "Отдали другим направлениям", amount)
     a, b, c = snapshot(client)["directions"]
     assert c["unallocated_years"] == [2026, 2028]
     assert [allocated(d)["annual_cost"] for d in (a, b)] == [0, 0]
@@ -432,8 +432,8 @@ def test_salary_shares_follow_each_month_and_signed_transfers_only(environment):
     alpha, beta, company = snapshot(client)["directions"]
     assert edit_cost(client, company["id"], "Накладные", "-1").status_code == 200
     assert edit_cost(client, company["id"], "АХЧ", "-0.2").status_code == 200
-    assert edit_cost(client, alpha["id"], "Отдали другим направлениям", "2", 2, False).status_code == 200
-    assert edit_cost(client, beta["id"], "Сотрудники с других направлений", "-2", 2, False).status_code == 200
+    seed_transfer(client, alpha["id"], "Отдали другим направлениям", "2", 2, False)
+    seed_transfer(client, beta["id"], "Сотрудники с других направлений", "-2", 2, False)
     assert edit_cost(client, alpha["id"], "Team 0", "0", 3, False).status_code == 200
     assert edit_team(client, beta["id"], "Team 2", previous_year_cost="-50", next_year_cost="10").status_code == 200
     assert client.post("/api/year-model/items", json={"year": 2027, "kind": "team",
@@ -457,9 +457,9 @@ def test_no_payroll_keeps_expense_in_company_without_negative_weights(environmen
     client, _, _ = environment
     alpha, beta, company = snapshot(client)["directions"]
     assert edit_cost(client, company["id"], "АХЧ", "-1").status_code == 200
-    assert edit_cost(client, alpha["id"], "Отдали другим направлениям", "5", 1, False).status_code == 200
-    assert edit_cost(client, beta["id"], "Отдали другим направлениям", "1", 1, False).status_code == 200
-    assert edit_cost(client, alpha["id"], "Отдали другим направлениям", "6", 2, False).status_code == 200
+    seed_transfer(client, alpha["id"], "Отдали другим направлениям", "5", 1, False)
+    seed_transfer(client, beta["id"], "Отдали другим направлениям", "1", 1, False)
+    seed_transfer(client, alpha["id"], "Отдали другим направлениям", "6", 2, False)
     a, b, c = snapshot(client)["directions"]
     assert allocated(a)["monthly_costs"][:2] == [0, 0]
     assert allocated(b)["monthly_costs"][:2] == [0, -1]
@@ -480,9 +480,12 @@ def test_company_total_is_sum_of_direction_subtotals_and_exports_each_period(env
                  "previous_year_cost": "-2", "next_year_cost": "3"}}).status_code == 200
     for name, amount in [("Накладные", "-1.25"), ("АХЧ", "-0.75"),
                          ("Сотрудники с других направлений", "-0.6"), ("Отдали другим направлениям", "0.8")]:
-        assert edit_cost(client, company["id"], name, amount).status_code == 200
+        if name in TRANSFER_NAMES:
+            seed_transfer(client, company["id"], name, amount)
+        else:
+            assert edit_cost(client, company["id"], name, amount).status_code == 200
     # A net credit in December must also be distributed with its original sign.
-    assert edit_cost(client, company["id"], "Отдали другим направлениям", "6.8", 12).status_code == 200
+    seed_transfer(client, company["id"], "Отдали другим направлениям", "6.8", 12)
     a, b, c = snapshot(client)["directions"]
     reversal, = [team for team in c["teams"] if team["calculated"]]
     assert reversal["monthly_costs"] == [4.8] * 11 + [-1.2]
@@ -543,17 +546,17 @@ def test_distribution_cannot_be_overridden_through_api(environment, change, role
     assert len(client.get(path + "/history").json()["versions"]) == 1
 
 
-def test_transfer_rows_allow_signed_month_costs_and_consolidate_once(environment):
+def test_legacy_transfer_rows_keep_signed_costs_and_consolidate_once(environment):
     client, _, _ = environment
     alpha, beta, company = snapshot(client)["directions"]
-    assert edit_cost(client, alpha["id"], "Отдали другим направлениям", "1,5", month=4).status_code == 200
-    assert edit_cost(client, company["id"], "Сотрудники с других направлений", "-1,5", month=4).status_code == 200
+    seed_transfer(client, alpha["id"], "Отдали другим направлениям", "1,5", month=4)
+    seed_transfer(client, company["id"], "Сотрудники с других направлений", "-1,5", month=4)
     after = snapshot(client)["directions"]
     assert after[0]["monthly_costs"] == [-5] * 3 + [-4.666667] * 9
     assert after[1]["monthly_costs"] == [-1] * 3 + [-1.333333] * 9
     assert after[-1]["monthly_costs"] == [-6] * 12
     assert after[-1]["summary"]["costs"] == company["summary"]["costs"]
-    assert edit_cost(client, beta["id"], "Отдали другим направлениям", "0,3", month=8, copy_forward=False).status_code == 200
+    seed_transfer(client, beta["id"], "Отдали другим направлениям", "0,3", month=8, copy_forward=False)
     beta_row = next(team for team in snapshot(client)["directions"][1]["teams"] if team["name"] == "Отдали другим направлениям")
     assert beta_row["monthly_costs"] == [0] * 7 + [0.3] + [0] * 4
     assert edit_cost(client, company["id"], "Накладные", "0,3").status_code == 422
@@ -564,12 +567,12 @@ def test_empty_direction_can_be_removed_with_default_rows_but_nonempty_cannot(en
     response = client.post("/api/year-model/items", json={"year": 2027, "kind": "direction", "data": {"name": "Temporary"}})
     direction_id = response.json()["id"]
     payload = {"year": 2027, "kind": "direction", "revision": 1, "data": {}}
-    assert edit_cost(client, direction_id, "Сотрудники с других направлений", "-1").status_code == 200
+    seed_transfer(client, direction_id, "Сотрудники с других направлений", "-1")
     assert client.request("DELETE", f"/api/year-model/items/{direction_id}", json=payload).status_code == 422
-    assert edit_cost(client, direction_id, "Сотрудники с других направлений", "0").status_code == 200
-    assert edit_team(client, direction_id, "Отдали другим направлениям", next_year_cost="1").status_code == 200
+    seed_transfer(client, direction_id, "Сотрудники с других направлений", "0")
+    seed_transfer(client, direction_id, "Отдали другим направлениям", next_year_cost="1")
     assert client.request("DELETE", f"/api/year-model/items/{direction_id}", json=payload).status_code == 422
-    assert edit_team(client, direction_id, "Отдали другим направлениям", next_year_cost="0").status_code == 200
+    seed_transfer(client, direction_id, "Отдали другим направлениям", next_year_cost="0")
     assert client.request("DELETE", f"/api/year-model/items/{direction_id}", json=payload).status_code == 200
     assert all(item["id"] != direction_id and item.get("direction_id") != direction_id for item in snapshot(client)["items"])
     store._ready_engine = None

@@ -6,7 +6,7 @@ from sqlalchemy import update
 
 from src.redmine import year_model_crm as crm, year_model_store as store
 from src.redmine.year_model import team_period_costs
-from tests.test_year_model import environment, sample_import, snapshot
+from tests.test_year_model import environment, sample_import, seed_transfer, snapshot
 
 
 SAVE = "/api/year-model/save-plan"
@@ -159,7 +159,8 @@ def test_plan_download_round_trip_keeps_company_teams_dates_and_notes(environmen
     alpha, _, company = snapshot(client)["directions"]
     change(client, company, target="41", attention=True, note="Компания 2027")
     transfer = next(t for t in alpha["teams"] if t.get("team_role") == "staff_given")
-    change(client, transfer, monthly_costs=["1.123456"] * 12, previous_year_cost="1", next_year_cost="-3")
+    seed_transfer(client, alpha["id"], transfer["name"], monthly_costs=["1.123456"] * 12,
+                  previous_year_cost="1", next_year_cost="-3")
     overhead = next(t for t in company["teams"] if t.get("team_role") == "company_overhead")
     change(client, overhead, monthly_costs=["-1.3"] * 12, note="Общие расходы")
     change(client, alpha["events"][0], expected_date="2027-03-15", date_precision="day",

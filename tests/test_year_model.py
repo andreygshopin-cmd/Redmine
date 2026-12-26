@@ -49,6 +49,18 @@ def create_center(client, name):
     return response.json()["id"]
 
 
+def seed_transfer(client, direction_id, name, amount=None, month=1, copy_forward=True, **changes):
+    """Reproduce amounts saved before transfer rows became read-only."""
+    item = next(i for i in snapshot(client)["items"]
+                if i.get("direction_id") == direction_id and i["name"] == name)
+    assert item["team_role"] in ("staff_received", "staff_given")
+    if amount is not None:
+        changes.update(monthly_cost=amount, cost_month=month, copy_forward=copy_forward)
+    store.save(2027, "team", {"name": name, "direction_id": direction_id, **changes}, "fixture",
+               lambda *args: model.validate_item("team", 2027, *args),
+               item["id"], item["revision"])
+
+
 def snapshot(client, **params):
     response = client.get("/api/year-model", params={"year": 2027, **params})
     assert response.status_code == 200, response.text

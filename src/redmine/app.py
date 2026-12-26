@@ -372,6 +372,7 @@ def _bitrixAccessDeniedResponse(path: str) -> Response:
 <head>
   <meta charset="utf-8">
   <title>Доступ запрещен</title>
+  <link rel="icon" href="https://sms-it.ru/favicon.ico" sizes="any">
 </head>
 <body>
   <h1>Доступ запрещен</h1>

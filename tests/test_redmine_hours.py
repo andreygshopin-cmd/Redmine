@@ -173,6 +173,7 @@ def test_retry_only_failed_month_and_discard_partial_rows(redmine, failure):
     progress = []
     items, count = hours.read_hours(redmine, "https://example.org", date(2024, 3, 1), progress.append)
     assert count == 2 and len(items) == 1 and items[0]["hours"] == 2.5
+    assert items[0]["monthly_hours"] == {"1": "1.25", "2": "1.25"}
     calls = [call.kwargs["params"] for call in redmine.get.call_args_list]
     assert [(call["to"], call["offset"]) for call in calls] == [
         ("2024-01-31", 0), ("2024-02-29", 0), ("2024-02-29", 1), ("2024-02-29", 0), ("2024-03-01", 0)]

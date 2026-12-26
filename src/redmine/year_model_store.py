@@ -43,6 +43,13 @@ imports = Table(
     Column("recorded_at", DateTime(timezone=True), nullable=False),
     Column("actor", String(320), nullable=False),
 )
+transfer_details = Table(
+    "year_model_transfer_details", metadata,
+    Column("id", String(36), primary_key=True),
+    Column("entity_id", ForeignKey(entities.c.id), nullable=False),
+    Column("month", Integer, nullable=False),
+    Column("data", JSON, nullable=False),
+)
 view_settings = Table(
     "year_model_view_settings", metadata,
     Column("user_login", String(320), primary_key=True),
@@ -531,12 +538,41 @@ def read_history(entity_id, as_of):
         return [_serialize(row) for row in rows]
 
 
-def update_team_costs(year, actor, prepare):
+def read_transfer_details(team_id, month, as_of, revision):
+    ensure_storage()
+    with get_engine().connect() as conn:
+        row = conn.execute(select(versions.c.data, versions.c.revision).where(versions.c.entity_id == team_id,
+                           versions.c.recorded_at < cutoff_for(as_of)).order_by(versions.c.id.desc()).limit(1)).first()
+        if not row or row.data.get("deleted"):
+            raise LookupError("Команда не найдена.")
+        if revision is not None and row.revision != revision:
+            raise FileExistsError("План изменился. Обновите страницу для просмотра расшифровки.")
+        key = row.data.get("transfer_refs", {}).get(str(month))
+        if not key:
+            return None
+        return conn.scalar(select(transfer_details.c.data).where(transfer_details.c.id == key,
+                           transfer_details.c.entity_id == team_id, transfer_details.c.month == month))
+
+
+def save_transfer_detail(conn, team, month, detail):
+    key = team.get("transfer_refs", {}).get(str(month))
+    if key and conn.scalar(select(transfer_details.c.data).where(transfer_details.c.id == key)) == detail:
+        return key
+    key = str(uuid4())
+    conn.execute(insert(transfer_details).values(id=key, entity_id=team["id"], month=month, data=detail))
+    return key
+
+
+def update_team_costs(year, actor, prepare, *, transfers=False):
     """Validate all team revisions under the year lock before appending any changes."""
     ensure_storage()
     with get_engine().begin() as conn:
+        if transfers:
+            cost_centers.lock(conn)
+            if conn.dialect.name == "postgresql":
+                conn.execute(text("SELECT pg_advisory_xact_lock(7352011)"))
         lock_year(conn, year)
-        changes = prepare(snapshot(conn, year))
+        changes = prepare(conn, snapshot(conn, year))
         if changes:
             now = datetime.now(UTC)
             conn.execute(insert(versions), [

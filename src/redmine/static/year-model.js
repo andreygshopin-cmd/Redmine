@@ -25,6 +25,8 @@ import {fillCenters} from "./center-select.js?v=1";
   const periodLabel = period => period.month ? `${period.label} ${model.year}` : `${model.year + period.offset} год`;
   const periodCost = (team,period) => period.month ? teamCosts(team)[period.month-1] : team[period.key] ?? 0;
   const costFormulas = {
+    staff_given:"По часам Redmine для других направлений. Рассчитывается при заполнении модели из зарплат.",
+    staff_received:"По часам Redmine сотрудников других направлений. Рассчитывается при заполнении модели из зарплат.",
     direction_overhead: "Распределяем затраты «Компании» пропорционально зарплатным затратам направлений с учётом переводов сотрудников. Для каждого месяца берём затраты этого месяца, для предыдущего года — января года плана, для следующего — сумму за 12 месяцев года плана.",
     overhead_distribution: "Складываем затраты всех остальных команд «Компании», включая «Накладные», «АХЧ» и оба перевода сотрудников. Показываем результат с противоположным знаком.",
   };
@@ -380,6 +382,10 @@ import {fillCenters} from "./center-select.js?v=1";
       const value = fmt(periodCost(team,period));
       const label = `${esc(totalLabel || team.name)}, ${periodLabel(period)}`;
       if (totalLabel) return `<span class="team-cost" title="${label} · ${value} млн ₽">${value}</span>`;
+      if (team.team_role === "staff_given" || team.team_role === "staff_received") {
+        if (!period.month || !$("salaryUpload")) return `<span class="team-cost" title="${label} · ${value} млн ₽">${value}</span>`;
+        return `<button type="button" class="team-cost" data-transfer="${esc(team.id)}" data-period="${period.month}" aria-label="Расшифровка: ${label}" title="${label} · Показать сотрудников и часы">${value}</button>`;
+      }
       if (team.calculated) {
         let formula = "Сумма всех остальных команд «Компании» с обратным знаком";
         if (team.team_role === "direction_overhead") {
@@ -1213,12 +1219,50 @@ import {fillCenters} from "./center-select.js?v=1";
     if (edit) {const item=model.items.find(item=>item.id===edit.dataset.edit);if(item)openEditor(item.kind,item);return;}
     const add=event.target.closest("[data-add]");
     if (add) {openEditor(add.dataset.add,null,add.dataset.direction);return;}
+    const transfer=event.target.closest("[data-transfer]");
+    if (transfer) {
+      const team=model.items.find(item=>item.id===transfer.dataset.transfer);
+      if (team) showTransfer(team,Number(transfer.dataset.period));
+      return;
+    }
     const cost=event.target.closest("[data-team-cost]");
     if (cost) {
       const team=model.items.find(item=>item.id===cost.dataset.teamCost);
       if (team) openEditor("team",team,"",{},costPeriods[Number(cost.dataset.period)]);
     }
   });
+  let transferRequest;
+  $("transferDialog").onclose = () => {
+    transferRequest?.abort();
+    $("transferBody").replaceChildren();
+  };
+  async function showTransfer(team,month) {
+    const direction = model.directions.find(d=>d.id===team.direction_id);
+    const active = transferRequest = new AbortController();
+    const status = $("transferStatus");
+    $("transferTitle").textContent = `${team.name} · ${direction.name} · ${months[month-1]} ${model.year}`;
+    status.textContent = "Загрузка…";
+    $("transferBody").replaceChildren();
+    $("transferDialog").showModal();
+    try {
+      const query = new URLSearchParams({month,as_of:model.as_of,revision:team.revision});
+      const response = await api(`/api/year-model/transfer-details/${encodeURIComponent(team.id)}?${query}`,{signal:active.signal});
+      const {detail} = await response.json();
+      if (active.signal.aborted) return;
+      if (!detail || !detail.people.length) {
+        status.textContent = detail ? "Нет списаний за месяц." : "Нет сохранённой расшифровки за месяц.";
+        return;
+      }
+      status.textContent = "Срез Redmine: "+detail.day.split("-").reverse().join(".");
+      const format = new Intl.NumberFormat("ru-RU",{maximumFractionDigits:4});
+      const totalHours = detail.people.reduce((sum,row)=>sum+Number(row.hours),0);
+      const line = row => `<tr><td>${esc(row.name)}</td><td class="number">${format.format(row.hours)}</td><td class="number">${format.format(row.rubles)}</td></tr>`;
+      $("transferBody").innerHTML = `<table><thead><tr><th>Сотрудник</th><th class="number">Часы</th><th class="number">Сумма, ₽</th></tr></thead>
+        <tbody>${detail.people.map(line).join("")}</tbody><tfoot>${line({name:"Итого",hours:totalHours,rubles:detail.rubles})}</tfoot></table>`;
+    } catch(error) {
+      if (!active.signal.aborted) status.textContent = error.message;
+    }
+  }
   function createTopicInMonth(event) {
     const month=event.target.closest("[data-create-topic]");
     if (month && !isHistorical()) openEditor("topic",null,month.dataset.createTopic,{

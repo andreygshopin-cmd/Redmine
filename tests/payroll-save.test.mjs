@@ -35,7 +35,7 @@ assert sheet.max_column == 23 and sheet["A2"].value == "#" and sheet["B2"].value
 assert {str(r) for r in sheet.merged_cells.ranges} == {"I1:K1","O1:Q1","R1:T1","U1:W1"}
 assert all("начислено в текущем году" in sheet[col+"2"].value for col in "JPSV")
 assert all(cell.value is None for row in sheet.iter_rows(min_row=3) for cell in row)
-for col,value in dict(B="Fiction",G=1,H=-120,I=-120,J=-95,K=-5,M="Demo",
+for col,value in dict(B="Fiction",C="Redmine Fiction",G=1,H=-120,I=-120,J=-95,K=-5,M="Demo",
                       O=-20,P=-15,R=-30,S=-25,U=-40,V=-35).items():
     sheet[col+"3"] = value
 data = BytesIO()
@@ -75,7 +75,8 @@ async function payrollPage(t) {
       return route.fulfill({json:state});
     }
     if (pathname === "/api/year-model/team-costs") {
-      return route.fulfill({status:server.teamStatus,json:{owner:1,year:2027,teams:[team],updated:1}});
+      if (request.method() === "PUT") server.published = request.postDataJSON();
+      return route.fulfill({status:server.teamStatus,json:{owner:1,year:2027,teams:[team],transfers:server.transfers,updated:1}});
     }
     return route.abort();
   });
@@ -88,6 +89,24 @@ async function payrollPage(t) {
 }
 
 const browserTest = {skip: !chromium && "Requires Playwright and Chrome"};
+test("CFO previews and publishes Redmine hours without transmitting employee names or rates", browserTest, async t => {
+  const {page,server} = await payrollPage(t);
+  server.transfers = {day:"2027-01-31",centers:{demo:"one"},token:"test",rows:[
+    {month:1,user_id:100,user:"Redmine Fiction",hours:"14",destination:"two"},
+  ],teams:[{direction_id:"one",direction:"A",name:"Отдали другим направлениям",role:"staff_given",rubles:Array(14).fill(0)},
+    {direction_id:"two",direction:"B",name:"Сотрудники с других направлений",role:"staff_received",rubles:Array(14).fill(0)}]};
+  const buffer = filledTemplate(await downloadTemplate(page));
+  await page.setInputFiles("#file",{name:"test.xlsx",mimeType:"application/octet-stream",buffer});
+  await page.waitForSelector("#teamDialog[open]");
+  assert.match(await page.innerText("#transferSummary"),/31.01.2027/);
+  const rows = await page.locator("#teamPreview tr:visible .difference").allTextContents();
+  assert.deepEqual(rows.slice(-2),["+10","-10"]);
+  await page.click("#teamPublish");
+  await page.waitForSelector("#saveDialog[open]");
+  assert.deepEqual(server.published.transfers,{token:"test",months:[1],lines:[{row:0,origin:"one",rubles:10}]});
+  assert.doesNotMatch(JSON.stringify(server.published),/Fiction|hourly|salary/);
+});
+
 test("offer to save salary edits separately from publishing team costs", browserTest, async t => {
   const {page, server, key, state} = await payrollPage(t);
   const prompt = page.locator("#saveDialog[open]");

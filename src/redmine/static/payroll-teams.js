@@ -1,4 +1,4 @@
-import {MONTHS} from "./payroll-model.js";
+import {MONTHS, normalize} from "./payroll-model.js";
 import {CENTER_COLUMNS, centerReport, overheadPeriods} from "./payroll-report.js";
 
 // Model costs have six decimal places in millions of rubles. Round only
@@ -8,7 +8,85 @@ function rubles(value) {
   return Math.abs(value) < 0.5 ? 0 : Math.sign(value) * Math.round(Math.abs(value));
 }
 
-export function planTeamCosts(model, year, teams, overheadTeam) {
+export function planTransfers(model, source, plan) {
+  if (source.warning) {
+    plan.transferSummary = source.warning + " Переносы между направлениями не изменятся.";
+    return;
+  }
+  const months = new Set(), lines = [], amounts = new Map();
+  const names = new Map(), users = new Map(), warnings = new Set(), incomplete = new Set();
+  const centers = new Map(Object.entries(source.centers));
+  for (const person of model.people) {
+    for (const [month,entry] of person.months.entries()) {
+      const name = normalize(entry?.redmine);
+      if (!name || !model.periods[month]?.imported) continue;
+      const key = month+":"+name;
+      names.set(key,names.has(key) ? null : entry);
+    }
+  }
+  for (const row of source.rows) {
+    const key = row.month+":"+normalize(row.user);
+    if (!users.has(key)) users.set(key,new Set());
+    users.get(key).add(row.user_id);
+  }
+  function add(direction,role,month,value) {
+    const key = direction+":"+role;
+    if (!amounts.has(key)) amounts.set(key,Array(14).fill(0));
+    amounts.get(key)[month] += value;
+  }
+  for (const [index,row] of source.rows.entries()) {
+    const {month,user,destination,hours} = row;
+    if (!model.periods[month]?.imported) continue;
+    const warn = message => {
+      incomplete.add(month);
+      warnings.add(`${MONTHS[month-1]}: ${message}`);
+    };
+    if (!destination) { warn("Нет однозначной привязки к направлению: "+row.problem); continue; }
+    const key = month+":"+normalize(user);
+    const entry = names.get(key);
+    if (entry === undefined) { warn("Нет сотрудника в зарплатах: "+user); continue; }
+    if (!entry || users.get(key).size > 1) { warn("Неоднозначное ФИО: "+user); continue; }
+    const origin = centers.get(normalize(entry.center));
+    if (!origin) { warn("Не определено направление сотрудника: "+user+" ("+(entry.center || "нет центра")+")"); continue; }
+    if (origin === destination) { months.add(month); continue; }
+    if (!Number.isFinite(entry.hourly) || !entry.hourly || !(Number(hours)>0)) {
+      warn("Проверьте часы и стоимость часа: "+user);
+      continue;
+    }
+    const amount = rubles(Math.abs(entry.hourly)*Number(hours));
+    if (!Number.isSafeInteger(amount) || amount>1e15) { warn("Недопустимая сумма: "+user); continue; }
+    months.add(month);
+    lines.push({row:index,origin,rubles:amount});
+    add(origin,"staff_given",month,amount);
+    add(destination,"staff_received",month,-amount);
+  }
+  for (const reason of warnings) plan.skipped.push({name:"Redmine",reason});
+  const periods = [...months].sort((a,b)=>a-b);
+  const date = source.day.split("-").reverse().join(".");
+  if (!periods.length) {
+    plan.transferSummary = `Redmine на ${date}: нет сопоставленных списаний за загруженные месяцы. Переносы не изменятся.`;
+    return;
+  }
+  for (const team of source.teams) {
+    const values = amounts.get(team.direction_id+":"+team.role);
+    const changed = team.rubles.map((old,m)=>{
+      const amount = values?.[m] ?? 0;
+      return months.has(m) && amount !== old ? amount : null;
+    });
+    if (changed.some(v=>v!==null)) plan.changes.push({team,changed,transfer:true});
+  }
+  // Details may change even if the total for the month stays the same.
+  if (lines.length || plan.changes.some(c=>c.transfer)) {
+    plan.transfers = {token:source.token,months:periods,lines};
+    plan.incompleteReplacement = periods.filter(m=>incomplete.has(m) && source.teams.some(t=>t.rubles[m] !== 0))
+      .map(m=>MONTHS[m-1]);
+  }
+  plan.transferSummary = `Redmine на ${date}. Пересчёт: ${periods.map(m=>MONTHS[m-1]).join(", ")}. ${
+    plan.transfers ? "Суммы и расшифровки за эти месяцы будут заменены." : "Нет межнаправленческих списаний."}${
+    warnings.size ? " Внимание: расчёт неполный. Проверьте пропуски ниже." : ""}`;
+}
+
+export function planTeamCosts(model, year, teams, overheadTeam, source) {
   const index = new Map();
   for (const team of teams) {
     if (!index.has(team.name)) index.set(team.name,[]);
@@ -54,12 +132,15 @@ export function planTeamCosts(model, year, teams, overheadTeam) {
     if (overheadTeam) propose(overheadTeam,overhead);
     else skipped.push({name:"Накладные",reason:"В «Компании» нет команды «Накладные» за выбранный год"});
   }
-  return {changes,skipped,unchanged};
+  const plan = {changes,skipped,unchanged};
+  if (source) planTransfers(model,source,plan);
+  return plan;
 }
 
 // Do not send employee records, unmatched center names or the source workbook.
 export function teamCostPayload(owner, plan) {
-  return {owner, teams:plan.changes.map(({team,changed}) => ({
+  return {owner, ...(plan.transfers ? {transfers:plan.transfers} : {}),
+    teams:plan.changes.filter(c=>!c.transfer).map(({team,changed}) => ({
     id:team.id, revision:team.revision, rubles:changed,
   }))};
 }
@@ -97,7 +178,10 @@ export function showTeamPlan(plan,year) {
   const {changes,skipped,unchanged} = plan;
   const $ = id => document.getElementById(id);
   const labels = [String(year-1),...MONTHS,String(year+1)];
-  $("teamTitle").textContent = changes.length
+  const publish = changes.length || plan.transfers;
+  $("transferSummary").hidden = !plan.transferSummary;
+  $("transferSummary").textContent = plan.transferSummary || "";
+  $("teamTitle").textContent = publish
     ? `Заполнить затраты команд в «Модели года» за ${year} год?`
     : `Затраты команд за ${year} год без изменений`;
   $("teamSummary").textContent = `К обновлению — ${changes.length} · Без изменений — ${unchanged} · Пропущено — ${skipped.length}`;
@@ -130,8 +214,8 @@ export function showTeamPlan(plan,year) {
   $("teamSkipped").replaceChildren();
   for (const {name,reason} of skipped) append($("teamSkipped"),"li",`${name} — ${reason}`);
   $("teamSkipped").hidden = !skipped.length;
-  $("teamPublish").hidden = $("teamDisclosure").hidden = !changes.length;
-  $("teamSkip").textContent = changes.length ? "Не заполнять" : "Закрыть";
+  $("teamPublish").hidden = $("teamDisclosure").hidden = !publish;
+  $("teamSkip").textContent = publish ? "Не заполнять" : "Закрыть";
   $("teamDialog").showModal();
   $("teamBody").scrollTop = 0;
   $("teamSkip").focus();
