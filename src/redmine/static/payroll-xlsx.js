@@ -189,6 +189,8 @@ function table(sheet, strings, legacyMac) {
   return output;
 }
 
+export const projectPair = ({product,project}) => JSON.stringify([normalize(product),normalize(project)]);
+
 function projectCenters(sheet, strings) {
   const lines = parts(parts(sheet,"sheetData")[0], "row");
   if (lines.length > 5001) throw new SheetError("На листе больше 5 000 строк данных.");
@@ -208,17 +210,21 @@ function projectCenters(sheet, strings) {
       const headers = new Map([...values].map(([col,label])=>[normalize(label),col]));
       columns = [headers.get("проект"),headers.get("центр затрат для проекта") ?? headers.get("центр затрат")];
       if (columns.includes(undefined)) throw new SheetError("Нужны заголовки «Проект» и «Центр затрат для проекта».");
+      columns.push(headers.get("продукт"));
       continue;
     }
-    const [project,center] = columns.map(col=>values.get(col));
+    const [project,center,product] = columns.map(col=>values.get(col));
+    if (columns[2] && (!product || product.length > 255)) {
+      throw new SheetError(`Строка ${line}: заполните продукт (до 255 символов). Для проекта без продукта укажите [отсутствует].`);
+    }
     if (!project || !center || project.length > 255 || center.length > 255) {
       throw new SheetError(`Строка ${line}: заполните проект и центр затрат (до 255 символов).`);
     }
-    const key = normalize(project);
-    if (items.has(key) && items.get(key).center !== center) {
+    const key = projectPair({product,project});
+    if (items.has(key) && normalize(items.get(key).center) !== normalize(center)) {
       throw new SheetError(`Строка ${line}: для проекта «${project}» указаны разные центры затрат.`);
     }
-    items.set(key,{project,center});
+    items.set(key,{product,project,center});
   }
   if (!items.size) throw new SheetError("В таблице нет привязок для импорта.");
   return [...items.values()];

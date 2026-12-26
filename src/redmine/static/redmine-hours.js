@@ -1,4 +1,4 @@
-import {readProjectCenters} from "./payroll-xlsx.js?v=2";
+import {projectPair, readProjectCenters} from "./payroll-xlsx.js?v=3";
 import {normalize} from "./payroll-model.js";
 import {directoryApi, fillCenters} from "./center-select.js?v=1";
 
@@ -60,6 +60,7 @@ function render(scrollTop=0) {
   $("rows").replaceChildren();
   for (const item of filtered.slice(start,end)) {
     const row = $("rows").insertRow();
+    cell(row,item.product || (editing ? "Не указан" : "Нет в срезе"),item.product ? "" : "missing");
     cell(row,item.project);
     if (!editing) cell(row,item.user);
     const center = cell(row,item.center || "Не назначен",item.center ? "" : "missing");
@@ -69,11 +70,13 @@ function render(scrollTop=0) {
       link.textContent = item.center;
       center.replaceChildren(link);
     }
-    if (editing || !item.center) {
+    if (!editing && item.ambiguous) {
+      center.textContent = "Несколько центров. Получите срез с продуктами.";
+    } else if (editing || !item.center) {
       const button = document.createElement("button");
       button.className = "button";
       button.textContent = editing ? "Изменить" : "Назначить";
-      button.setAttribute("aria-label",button.textContent+" центр затрат: "+item.project);
+      button.setAttribute("aria-label",[button.textContent+" центр затрат:",item.product,item.project].filter(Boolean).join(" "));
       button.onclick = () => edit(item);
       (editing ? cell(row,"") : center).append(button);
     }
@@ -110,8 +113,9 @@ async function load(day = "", preservePosition=false) {
   notify("");
   try {
     data = await request(api + (day ? "?day="+encodeURIComponent(day) : ""));
-    data.items.sort((a,b)=>collator.compare(a.project,b.project) || collator.compare(a.user,b.user));
-    for (const item of data.items) item.search = normalize([item.project,item.user,item.center].join(" "));
+    data.items.sort((a,b)=>collator.compare(a.product||"",b.product||"") || collator.compare(a.project,b.project) || collator.compare(a.user,b.user));
+    for (const item of data.items) item.search = normalize([item.product,item.project,item.user,item.center].join(" "));
+    options("productOptions",["[отсутствует]",...(data.products || []),...data.items.map(i=>i.product).filter(Boolean)]);
     if (editing) {
       options("projectOptions",data.projects);
     } else {
@@ -134,32 +138,42 @@ async function load(day = "", preservePosition=false) {
 
 function edit(item) {
   $("editError").textContent = "";
+  $("product").readOnly = !!item?.product;
+  $("product").value = item?.product || "";
   $("project").readOnly = !!item;
   $("project").value = item?.project || "";
   const center = $("center").cloneNode(false);
   $("center").replaceWith(center);
   fillCenters(center, item?.center_id, $("editError"));
   $("editor").showModal();
-  $(item ? "center" : "project").focus();
+  $(item?.product ? "center" : "product").focus();
 }
 
 async function save(items, manual) {
-  const existing = new Map(data.items.map(row=>[normalize(row.project),row]));
+  const existing = new Map(data.items.map(row=>[projectPair(row),row]));
   const changed = items.filter(i=>{
-    const old = existing.get(normalize(i.project));
+    const old = existing.get(projectPair(i));
     return manual ? old?.center_id !== i.center_id : normalize(old?.center) !== normalize(i.center);
   });
-  const added = changed.filter(i=>!existing.has(normalize(i.project))).length;
+  const added = changed.filter(i=>!existing.has(projectPair(i))).length;
   if (!changed.length) {
     $("editor").close();
     notify("Все привязки уже сохранены.",true);
     return;
   }
   const missing = new Map();
+  let preserved = 0;
   if (!manual) {
     const directory = await request(directoryApi);
     const known = new Map(directory.items.map(i=>[normalize(i.name),i.id]));
     for (const item of changed) {
+      const legacy = item.product && existing.get(projectPair({project:item.project}));
+      if (legacy && normalize(legacy.center) !== normalize(item.center)) {
+        item.center_id = legacy.center_id;
+        delete item.center;
+        preserved++;
+        continue;
+      }
       const key = normalize(item.center);
       if (known.has(key)) {
         item.center_id = known.get(key);
@@ -167,7 +181,8 @@ async function save(items, manual) {
       } else missing.set(key,item.center);
     }
   }
-  const extra = missing.size ? `\nВ справочник будут добавлены новые центры затрат (${missing.size}):\n${[...missing.values()].join("\n")}\n` : "";
+  const extra = (preserved ? `\nДля ${preserved} строк сохранятся ранее назначенные центры вместо отличающихся значений Excel.\n` : "")
+    + (missing.size ? `\nВ справочник будут добавлены новые центры затрат (${missing.size}):\n${[...missing.values()].join("\n")}\n` : "");
   if ((!manual || (!$("project").readOnly && !added)) &&
       !confirm(`Добавить привязок: ${added}. Изменить: ${changed.length-added}. Остальные проекты сохранятся.${extra} Продолжить?`)) return;
   busy(true);
@@ -193,12 +208,12 @@ $("add").onclick = () => edit(null);
 $("cancel").onclick = () => $("editor").close();
 $("edit").onsubmit = async event => {
   event.preventDefault();
-  const project = $("project").value.trim(), center = $("center").value.trim();
-  if (!project || !center) {
-    $("editError").textContent = "Укажите проект и центр затрат.";
+  const product = $("product").value.trim(), project = $("project").value.trim(), center = $("center").value.trim();
+  if (!product || !project || !center) {
+    $("editError").textContent = "Укажите продукт, проект и центр затрат.";
     return;
   }
-  try { await save([{project,center_id:center}],true); }
+  try { await save([{product,project,center_id:center}],true); }
   catch (error) { $("editError").textContent = error.message; }
 };
 $("import").onclick = () => $("file").click();

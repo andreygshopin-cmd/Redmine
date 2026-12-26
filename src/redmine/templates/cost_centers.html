@@ -6,8 +6,8 @@
   <title>Центры затрат · СМС</title>
   <style></style>
   <link rel="stylesheet" href="/static/year-model.css?v=53">
-  <link rel="stylesheet" href="/static/redmine-hours.css?v=3">
-  <script type="module" src="/static/cost-centers.js?v=1"></script>
+  <link rel="stylesheet" href="/static/redmine-hours.css?v=4">
+  <script type="module" src="/static/cost-centers.js?v=2"></script>
 </head>
 <body data-mode="directory">
   <header class="topbar">
@@ -23,7 +23,7 @@
     </section>
     <p id="status" role="status">Загрузка…</p>
     <p id="notice" role="alert" hidden></p>
-    <div class="results" hidden>
+    <div class="results" id="directoryResults" hidden>
       <table>
         <thead><tr><th>Центр затрат</th><th class="number">Проектов</th><th class="number">Команд во всех планах</th><th>Действия</th></tr></thead>
         <tbody id="rows"></tbody>
@@ -31,6 +31,16 @@
     </div>
     <p class="hint">Удалить можно только центр, не связанный с проектами и командами.</p>
   </main>
+  <dialog id="links" aria-labelledby="linksTitle">
+    <div class="dialog-heading">
+      <h2 id="linksTitle"></h2>
+      <form method="dialog"><button class="close" aria-label="Закрыть">×</button></form>
+    </div>
+    <p id="linksStatus" role="status"></p>
+    <div class="results" id="linksResults" hidden>
+      <table><thead><tr id="linkHeaders"></tr></thead><tbody id="linkRows"></tbody></table>
+    </div>
+  </dialog>
   <dialog id="editor">
     <form id="edit">
       <h2 id="title"></h2>

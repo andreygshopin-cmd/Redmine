@@ -9,6 +9,7 @@ from io import BytesIO
 from itertools import accumulate
 import json
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import BackgroundTasks, Depends, HTTPException, Query, Request
@@ -432,6 +433,7 @@ class CenterName(BaseModel):
 class ProjectCenter(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     project: str = Field(min_length=1, max_length=255, pattern=r"^[^\x00-\x1f]+$")
+    product: str | None = Field(None, min_length=1, max_length=255, pattern=r"^[^\x00-\x1f]+$")
     center: str | None = Field(None, min_length=1, max_length=255, pattern=r"^[^\x00-\x1f]+$")
     center_id: str | None = Field(None, min_length=1, max_length=36)
 
@@ -764,6 +766,13 @@ def register_year_model(app, require_user, has_roles, render_html):
     @app.get("/api/year-model/cost-centers", dependencies=[Depends(access)])
     def cost_center_list():
         return {"items": store.list_cost_centers()}
+
+    @app.get("/api/year-model/cost-centers/{center_id}/{kind}", dependencies=[Depends(access)])
+    def center_links(center_id: str, kind: Literal["projects", "teams"]):
+        try:
+            return store.cost_center_links(center_id, kind)
+        except LookupError as error:
+            raise HTTPException(404, str(error)) from error
 
     def center_editor(request: Request, user=Depends(access)):
         if user.get("must_change_password") or request.headers.get("sec-fetch-site") == "cross-site":

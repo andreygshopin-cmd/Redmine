@@ -16,6 +16,7 @@ projects = Table(
     "year_model_project_centers", metadata,
     Column("project_key", String(512), primary_key=True),
     Column("project", String(255), nullable=False),
+    Column("product", String(255)),
     Column("center", String(255), nullable=False),  # Required by the original schema.
     Column("center_id", ForeignKey(directory.c.id), nullable=False),
 )
@@ -66,6 +67,8 @@ def ensure_schema(conn):
     lock(conn)
     metadata.create_all(conn)
     columns = {col["name"]: col for col in inspect(conn).get_columns(projects.name)}
+    if "product" not in columns:
+        conn.execute(text("ALTER TABLE year_model_project_centers ADD COLUMN product VARCHAR(255)"))
     if "center_id" not in columns:
         conn.execute(text("ALTER TABLE year_model_project_centers ADD COLUMN center_id VARCHAR(36) "
                           "REFERENCES year_model_cost_centers(id)"))

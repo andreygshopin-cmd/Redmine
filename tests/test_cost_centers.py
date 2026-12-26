@@ -58,7 +58,7 @@ def test_shared_rename_all_plans_and_project_references(environment):
     assert client.put(url, json={"name": "TEAM   1"}).status_code == 422
     assert client.put(url, json={"name": "Группа", "expected_name": "Team 0"}).status_code == 200
     assert client.put(url, json={"name": "Другое", "expected_name": "Team 0"}).status_code == 409
-    assert client.get(LINKS).json()["items"] == [{"project": "A", "center": "Группа", "center_id": key}]
+    assert client.get(LINKS).json()["items"] == [{"project": "A", "product": None, "center": "Группа", "center_id": key}]
     for year in (2027, 2028):
         team = next(t for t in snapshot(client, year=year)["items"] if t.get("center_id") == key)
         assert team["name"] == "Группа" and team["monthly_cost"] == "-2"
@@ -81,6 +81,35 @@ def test_project_import_confirmation_and_rollback(environment):
     assert client.delete(API+"/"+added["id"]).status_code == 422
     assert client.put(LINKS, json={"items": [{"project": "A", "center_id": "bad"}]}).status_code == 422
     assert {i["center_id"] for i in client.get(LINKS).json()["items"]} == {added["id"]}
+
+
+def test_center_links_match_counts_and_use_only_current_records(environment):
+    client, user, _ = environment
+    assert client.post("/api/year-model/import", json={**sample_import(), "year": 2028}).status_code == 200
+    team = next(i for i in snapshot(client)["items"] if i["name"] == "Team 0")
+    key = team["center_id"]
+    url = API+"/"+key
+    assert client.get(url+"/projects").json() == {"name": "Team 0", "items": []}
+    assert client.put(LINKS, json={"items": [{"project": project, "center_id": key}
+                                           for project in ("Янтарь", "Альфа")]}).status_code == 200
+    assert client.put(url, json={"name": "Новая команда"}).status_code == 200
+    center = next(c for c in client.get(API).json()["items"] if c["id"] == key)
+    projects = client.get(url+"/projects").json()
+    assert projects["items"] == [{"product": None, "project": "Альфа"}, {"product": None, "project": "Янтарь"}]
+    assert len(projects["items"]) == center["projects"]
+    teams = client.get(url+"/teams").json()
+    assert teams["name"] == projects["name"] == "Новая команда"
+    assert len(teams["items"]) == center["teams"]
+    assert teams["items"] == [{"year": year, "direction": "Alpha", "team": "Новая команда"}
+                              for year in (2028, 2027)]
+    deleted = client.request("DELETE", "/api/year-model/items/"+team["id"],
+                             json={"year": 2027, "kind": "team", "revision": 2, "data": {}})
+    assert deleted.status_code == 200
+    assert client.get(url+"/teams").json()["items"] == teams["items"][:1]
+    assert client.get(API+"/unknown/teams").status_code == 404
+    assert client.get(url+"/other").status_code == 422
+    user["roles"] = []
+    assert client.get(url+"/projects").status_code == client.get(url+"/teams").status_code == 403
 
 
 def test_team_selection_and_access(environment):

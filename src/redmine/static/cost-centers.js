@@ -21,20 +21,75 @@ function action(label, item, callback) {
   return button;
 }
 
+const lists = {
+  projects:{label:"Проекты", empty:"Нет привязанных проектов.", columns:{product:"Продукт",project:"Проект Redmine"}},
+  teams:{label:"Команды", empty:"Нет привязанных команд.", columns:{year:"Год",direction:"Направление",team:"Команда"}}
+};
+
+let activeList;
+async function showLinks() {
+  const match = /^#([\da-f-]+)\/(projects|teams)$/.exec(location.hash);
+  if (!match) {
+    $("links").close();
+    return;
+  }
+  const [, id, kind] = match;
+  const list = lists[kind];
+  const dialog = $("links");
+  const path = activeList = "/"+id+"/"+kind;
+  $("linksTitle").textContent = list.label;
+  $("linksStatus").textContent = "Загрузка…";
+  $("linksResults").hidden = true;
+  $("linkHeaders").replaceChildren();
+  $("linkRows").replaceChildren();
+  if (!dialog.open) dialog.showModal();
+  try {
+    const data = await request("GET",path);
+    if (activeList !== path || !dialog.open) return;
+    $("linksTitle").textContent = `${list.label} · ${data.name}`;
+    $("linksStatus").textContent = data.items.length ? `Всего: ${data.items.length}` : list.empty;
+    if (!data.items.length) return;
+    for (const label of Object.values(list.columns)) {
+      const th = document.createElement("th");
+      th.textContent = label;
+      $("linkHeaders").append(th);
+    }
+    for (const item of data.items) {
+      const row = $("linkRows").insertRow();
+      for (const key of Object.keys(list.columns)) row.insertCell().textContent = item[key] ?? "Не указан";
+    }
+    $("linksResults").hidden = false;
+    $("linksResults").scrollTop = 0;
+  } catch (error) {
+    if (activeList === path) $("linksStatus").textContent = error.message;
+  }
+}
+
+$("links").onclose = () => {
+  if (location.hash === "#"+activeList?.slice(1)) history.replaceState(null,"","#"+activeList.split("/")[1]);
+  activeList = null;
+};
+window.addEventListener("hashchange",showLinks);
+
 function render() {
   $("rows").replaceChildren();
   const search = $("search").value.trim().toLocaleLowerCase("ru");
   const visible = items.filter(i => i.name.toLocaleLowerCase("ru").includes(search));
   $("status").textContent = items.length ? `Центров затрат: ${visible.length} из ${items.length}` : "Добавьте первый центр затрат.";
-  document.querySelector(".results").hidden = !visible.length;
+  $("directoryResults").hidden = !visible.length;
   for (const item of visible) {
     const row = $("rows").insertRow();
     row.id = item.id;
     row.insertCell().textContent = item.name;
-    for (const count of [item.projects, item.teams]) {
+    for (const [kind, list] of Object.entries(lists)) {
       const cell = row.insertCell();
       cell.className = "number";
-      cell.textContent = count;
+      const link = document.createElement("a");
+      link.href = "#"+item.id+"/"+kind;
+      link.textContent = item[kind];
+      link.setAttribute("aria-label",`${list.label} · ${item.name}: ${item[kind]}`);
+      link.setAttribute("aria-haspopup","dialog");
+      cell.append(link);
     }
     const remove = action("Удалить",item,deleteCenter);
     remove.disabled = !!(item.projects || item.teams);
@@ -99,4 +154,4 @@ $("editor").oncancel = event => { if ($("save").disabled) event.preventDefault()
 $("search").oninput = render;
 $("add").onclick = () => edit(null);
 $("cancel").onclick = () => $("editor").close();
-load();
+load().then(showLinks);

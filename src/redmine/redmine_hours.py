@@ -3,6 +3,7 @@
 from calendar import monthrange
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
 from threading import Lock
 from time import sleep
 
@@ -44,8 +45,16 @@ def storage():
     return engine
 
 
-def project_key(name):
-    return " ".join(name.split()).casefold()
+NO_PRODUCT = "[отсутствует]"
+
+
+def project_key(name, product=None):
+    # Unqualified keys belong to old imports. The separator cannot occur in user input.
+    project = cost_centers.normalized(name)
+    if not product:
+        return project
+    pair = cost_centers.normalized(product) + "\x1f" + project
+    return "\x1f" + sha256(pair.encode()).hexdigest()
 
 
 PAGE_SIZE = 100
@@ -159,6 +168,69 @@ def read_hours(session, url, day, progress=None):
     return list(totals.values()), len(seen)
 
 
+def _product(project):
+    fields = project.get("custom_fields") or []
+    field = next((f for f in fields if str(f.get("id")) == "70"), None)
+    if field is None:
+        field = next((f for f in fields if cost_centers.normalized(f.get("name")) == "продукт"), None)
+    if field is None:
+        return None
+    value = field.get("value")
+    if isinstance(value, list):
+        value = ",".join(str(v).strip() for v in value if v)
+    return str(value or "").strip() or NO_PRODUCT
+
+
+def _project_response(session, url, params=None):
+    for attempt in range(MONTH_RETRIES + 1):
+        try:
+            response = session.get(url, params=params, timeout=(10, 60), allow_redirects=False)
+            if response.status_code == 200:
+                return response.json()
+            reason = f"HTTP {response.status_code}"
+            if response.status_code < 500 and response.status_code not in (408, 429):
+                break
+        except (RequestException, ValueError) as error:
+            reason = type(error).__name__
+        if attempt < MONTH_RETRIES:
+            sleep(2 ** attempt)
+    raise HoursPageError(f"Не удалось получить продукты проектов Redmine: {reason}.")
+
+
+def attach_products(session, url, items, progress=None):
+    pending = {item["project_id"] for item in items}
+    if not pending:
+        return
+    if progress:
+        progress(f"Загружаем продукты проектов Redmine. Проектов: {len(pending)}.")
+    base = url.rstrip("/") + "/projects"
+    products = {}
+    offset = 0
+    while pending:
+        page = _project_response(session, base + ".json", {"offset": offset, "limit": PAGE_SIZE, "status": "*"})
+        rows = page["projects"]
+        if not rows or int(page.get("offset", offset)) != offset:
+            break
+        for project in rows:
+            key = int(project["id"])
+            if key in pending and (product := _product(project)) is not None:
+                products[key] = product
+                pending.remove(key)
+        offset += len(rows)
+        if offset >= int(page.get("total_count", offset)):
+            break
+    # Closed projects and custom fields can be missing from the list endpoint.
+    for key in sorted(pending):
+        project = _project_response(session, f"{base}/{key}.json")["project"]
+        if int(project["id"]) != key:
+            raise HoursPageError(f"Redmine вернул другой проект вместо №{key}.")
+        products[key] = _product(project)
+    if not any(products.values()):
+        raise HoursPageError("В Redmine не найдено поле «Продукт» проектов (cf_70). Проверьте права доступа.")
+    for item in items:
+        item["product"] = products[item["project_id"]] or NO_PRODUCT
+
+
 @notify_sync("Redmine", "Затраченное время с начала года")
 def capture_hours(progress=None):
     config = loadConfig()
@@ -167,6 +239,7 @@ def capture_hours(progress=None):
     day = getSnapshotBusinessDate()
     with buildSession(config.apiKey) as session:
         items, count = read_hours(session, config.redmineUrl, day, progress)
+        attach_products(session, config.redmineUrl, items, progress)
     hours = sum((item["hours"] for item in items), Decimal(0))
     for item in items:
         item["hours"] = str(item["hours"])
@@ -224,27 +297,46 @@ def get_report(day=None):
         report = conn.execute(select(reports).where(reports.c.day == day)).mappings().first() if day else None
         if day and not report:
             raise LookupError("За выбранную дату нет среза Redmine.")
-        mapping = dict(conn.execute(select(centers.c.project_key, directory.c.name).join(directory)).all())
+        mapping, legacy_choices = {}, {}
+        for key, project, center in conn.execute(select(centers.c.project_key, centers.c.project, directory.c.name)
+                                                 .join(directory)):
+            mapping[key] = center
+            legacy_choices.setdefault(project_key(project), set()).add(center)
     items = report["items"] if report else []
     for item in items:
-        item["center"] = mapping.get(project_key(item["project"]), "")
+        if item.get("product"):
+            item["center"] = mapping.get(project_key(item["project"], item["product"]), "")
+        else:
+            choices = legacy_choices.get(project_key(item["project"]), set())
+            item["center"] = next(iter(choices)) if len(choices) == 1 else ""
+            item["ambiguous"] = len(choices) > 1
     return {"dates": dates, "day": day, "items": items, "entries": report["entries"] if report else 0}
 
 
 def list_centers():
     year_model_store.ensure_storage()
     with storage().connect() as conn:
-        existing = conn.execute(select(centers.c.project, centers.c.center_id, directory.c.name.label("center"))
+        existing = conn.execute(select(centers.c.product, centers.c.project, centers.c.center_id, directory.c.name.label("center"))
                                 .join(directory)).mappings().all()
         latest = conn.scalar(select(reports.c["items"]).order_by(reports.c.day.desc()).limit(1)) or []
-    return {"items": [dict(row) for row in existing], "projects": sorted({r["project"] for r in latest})}
+    return {"items": [dict(row) for row in existing], "projects": sorted({r["project"] for r in latest}),
+            "products": sorted({r["product"] for r in latest if r.get("product")})}
 
 
 def save_centers(rows, *, only_unassigned=False, create_missing=False):
     year_model_store.ensure_storage()
     with storage().begin() as conn:
         cost_centers.lock(conn)
-        keys = list({project_key(row["project"]) for row in rows})
+        keys = {project_key(row["project"], row.get("product")) for row in rows}
+        legacy_keys = {project_key(row["project"]) for row in rows if row.get("product")}
+        unqualified = {project_key(row["project"]) for row in rows if not row.get("product")}
+        if unqualified:
+            qualified = {project_key(p) for p in conn.scalars(select(centers.c.project)
+                                                             .where(centers.c.product.is_not(None)))}
+            if (qualified | legacy_keys) & unqualified:
+                raise ValueError("Для проекта уже есть привязки по продуктам. Укажите продукт.")
+        # Replace legacy name-only bindings in the same transaction as the first qualified rows.
+        keys = list(keys | legacy_keys)
         for i in range(0, len(keys), 500):
             match = centers.c.project_key.in_(keys[i:i+500])
             if only_unassigned:
@@ -255,13 +347,14 @@ def save_centers(rows, *, only_unassigned=False, create_missing=False):
         catalog = cost_centers.Catalog(conn)
         unique = {}
         for row in rows:
-            key = project_key(row["project"])
+            key = project_key(row["project"], row.get("product"))
             if bool(row.get("center_id")) == bool(row.get("center")):
                 raise ValueError("Выберите существующий центр затрат. При необходимости откройте список заново.")
             center_id, name = catalog.resolve(row.get("center_id"), row.get("center"),
                                               create=create_missing and not only_unassigned)
             if key in unique and unique[key]["center_id"] != center_id:
                 raise ValueError(f'Для проекта «{row["project"]}» указаны разные центры затрат.')
-            unique[key] = {"project_key": key, "project": row["project"], "center_id": center_id, "center": name}
+            unique[key] = {"project_key": key, "product": row.get("product"), "project": row["project"],
+                           "center_id": center_id, "center": name}
         conn.execute(insert(centers), list(unique.values()))
     return {"saved": len(unique)}

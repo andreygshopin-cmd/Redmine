@@ -7,7 +7,7 @@
   <style></style>
   <link rel="stylesheet" href="/static/year-model.css?v=53">
   <link rel="stylesheet" href="/static/redmine-hours.css?v=3">
-  <script type="module" src="/static/redmine-hours.js?v=5"></script>
+  <script type="module" src="/static/redmine-hours.js?v=6"></script>
 </head>
 <body data-mode="{{mode}}">
   <header class="topbar">
@@ -21,22 +21,22 @@
     <section class="toolbar">
       <label class="field hours">Дата среза<select id="dates" disabled></select></label>
       <!-- capture-hours -->
-      <label class="field search">Поиск<input id="search" type="search" placeholder="Проект, пользователь или центр затрат"></label>
+      <label class="field search">Поиск<input id="search" type="search" placeholder="Продукт, проект, пользователь или центр затрат"></label>
       <label class="unmapped hours"><input type="checkbox" id="missing"> Без центра затрат</label>
       <button class="button primary centers" id="add" disabled>Добавить привязку</button>
       <button class="button centers" id="import" disabled>Импорт из Excel</button>
       <a class="button centers" href="/year-model/cost-centers">Центры затрат</a>
       <input id="file" type="file" accept=".xlsx" hidden>
     </section>
-    <p class="centers hint">В файле .xlsx нужны столбцы «Проект» и «Центр затрат для проекта». Импорт обновит только указанные проекты.</p>
+    <p class="centers hint">Столбцы Excel: «Продукт», «Проект» и «Центр затрат для проекта». Привязка определяется парой «Продукт + Проект». Если продукта нет, укажите [отсутствует].</p>
     <p id="status" role="status">Загрузка…</p>
     <p id="progress" class="hint" role="status" hidden></p>
     <p id="notice" role="alert" hidden></p>
     <div class="results" hidden>
       <table>
-        <thead><tr><th>Проект</th><th class="hours">Пользователь</th><th>Центр затрат</th><th class="hours number">Часы</th><th class="centers"><span>Действия</span></th></tr></thead>
+        <thead><tr><th>Продукт</th><th>Проект</th><th class="hours">Пользователь</th><th>Центр затрат</th><th class="hours number">Часы</th><th class="centers"><span>Действия</span></th></tr></thead>
         <tbody id="rows"></tbody>
-        <tfoot class="hours"><tr><th colspan="3">Всего по выборке, ч</th><td class="number" id="total"></td></tr></tfoot>
+        <tfoot class="hours"><tr><th colspan="4">Всего по выборке, ч</th><td class="number" id="total"></td></tr></tfoot>
       </table>
     </div>
     <p id="empty" hidden></p>
@@ -46,7 +46,9 @@
     <form id="edit">
       <h2 class="centers">Привязка проекта</h2>
       <h2 class="hours">Назначить центр затрат</h2>
-      <p class="hours hint">Привязка действует для всех сотрудников проекта во всех срезах.</p>
+      <p class="hours hint">Привязка действует для всех сотрудников этой пары «Продукт + Проект».</p>
+      <label class="field">Продукт<input id="product" list="productOptions" required maxlength="255" placeholder="Если нет продукта: [отсутствует]"></label>
+      <datalist id="productOptions"></datalist>
       <label class="field">Проект<input id="project" list="projectOptions" required maxlength="255"></label>
       <datalist id="projectOptions"></datalist>
       <label class="field">Центр затрат<select id="center" required></select></label>

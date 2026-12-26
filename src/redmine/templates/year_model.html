@@ -6,13 +6,17 @@
   <title>Модель года · СМС</title>
   <link rel="icon" href="https://sms-it.ru/favicon.ico" sizes="any">
   <style></style>
-  <link rel="stylesheet" href="/static/year-model.css?v=53">
+  <link rel="stylesheet" href="/static/year-model.css?v=54">
   <script type="module" src="/static/year-model.js?v=65"></script>
 </head>
 <body>
-  <header class="topbar">
+  <header class="topbar model-topbar">
     <a href="/" class="brand"><img src="https://sms-it.ru/wp-content/themes/smsit_template/images/logo.svg" alt="СМС-ИТ" width="180"></a>
     <div class="page-heading"><h1>Модель года</h1><span>План изменения компании СМС</span></div>
+    <nav class="model-links" aria-label="Данные модели">
+      <a class="button" href="/year-model/redmine">Данные Redmine</a>
+      <a class="button" href="/year-model/cost-centers">Центры затрат</a>
+    </nav>
   </header>
   <main>
     <section class="toolbar" aria-label="Параметры модели">
@@ -29,7 +33,6 @@
       <label class="chip crm-filter"><input id="withoutCrm" type="checkbox">Нет CRM</label>
       <label class="field" title="Допустимый процент отклонения">% отклон.<input id="deviationPercent" type="text" inputmode="decimal" value="1" aria-label="% отклонения" aria-describedby="deviationError"><span id="deviationError" class="error" role="alert"></span></label>
       <button id="apply" class="button primary">Показать</button>
-      <a class="button" href="/year-model/redmine">Данные Redmine</a>
     </section>
     <details class="legend"><summary>Как читать модель и расчеты</summary>
       <div class="legend-grid">
@@ -78,13 +81,13 @@
       </div>
     </details>
     <section id="overview" class="overview" aria-label="Итоги компании"></section>
-    <section id="dealChanges" class="crm-check" aria-labelledby="dealChangesTitle">
-      <h2 id="dealChangesTitle">Изменения сделок плана на год</h2>
+    <details id="dealChanges" class="crm-check" open>
+      <summary><h2 id="dealChangesTitle">Изменения сделок плана на год</h2></summary>
       <fieldset id="dealChangeFields"><legend>Столбцы для сравнения</legend></fieldset>
       <p id="dealChangesStatus" role="status" aria-live="polite"></p>
       <p id="dealChangesWarning" class="check-problem" hidden></p>
       <div id="dealChangesRows"></div>
-    </section>
+    </details>
     <section id="crmCheck" class="crm-check" aria-labelledby="crmCheckTitle">
       <div class="crm-check-heading"><h2 id="crmCheckTitle">Контроль изменений CRM</h2><button id="refreshCrm" class="button" type="button">Обновить сверку</button></div>
       <div id="decisionCheck" class="crm-duplicates" hidden></div>

@@ -449,6 +449,26 @@ def list_cost_centers():
     return sorted(result.values(), key=lambda row: row["name"].casefold())
 
 
+def cost_center_links(center_id, kind):
+    ensure_storage()
+    directory, projects = cost_centers.directory, cost_centers.projects
+    with get_engine().connect() as conn:
+        name = conn.scalar(select(directory.c.name).where(directory.c.id == center_id))
+        if name is None:
+            raise LookupError("Центр затрат не найден.")
+        if kind == "projects":
+            rows = conn.execute(select(projects.c.product, projects.c.project).where(projects.c.center_id == center_id))
+            items = [dict(row) for row in rows.mappings()]
+            items.sort(key=lambda row: ((row["product"] or "").casefold(), row["project"].casefold()))
+        else:
+            teams = [team for team in _active_teams(conn) if team.get("center_id") == center_id]
+            directions = {d["id"]: d["name"] for d in snapshot(conn, None, kind="direction")}
+            items = [{"year": team["year"], "direction": directions.get(team["direction_id"], "Не найдено"),
+                      "team": team["name"]} for team in teams]
+            items.sort(key=lambda row: (-row["year"], row["direction"].casefold(), row["team"].casefold()))
+    return {"name": name, "items": items}
+
+
 def edit_cost_center(actor, name=None, *, center_id=None, delete=False, expected_name=None):
     ensure_storage()
     directory, projects = cost_centers.directory, cost_centers.projects

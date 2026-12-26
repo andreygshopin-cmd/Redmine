@@ -26,6 +26,16 @@ def page(rows, total, offset=0):
     return response
 
 
+def products_page(*values, offset=0, total=None):
+    response = MagicMock(status_code=200)
+    response.json.return_value = {
+        "projects": [{"id": key, "custom_fields": [{"id": 70, "name": "Продукт", "value": name}]}
+                     for key, name in values],
+        "offset": offset, "total_count": len(values) if total is None else total,
+    }
+    return response
+
+
 @pytest.fixture
 def redmine(monkeypatch):
     monkeypatch.setattr(hours, "getSnapshotBusinessDate", lambda: DAY)
@@ -43,11 +53,13 @@ def test_report_from_january_through_today_grouped_by_id_and_mailed(environment,
     assert client.get(API).json()["dates"] == []
     redmine.get.side_effect = [page([entry(1)], 3), page([entry(3, user=2), entry(4, project=4)], 3, 1),
                                *[page([], 0) for _ in range(10)],
-                               page([entry(2, amount="0.35", spent=DAY.isoformat())], 1)]
+                               page([entry(2, amount="0.35", spent=DAY.isoformat())], 1),
+                               products_page((3, "A"), (4, ""))]
     result = hours.capture_hours()
     assert result["total_hours"] == "4.10"
     assert result["hours_projects"] == result["hours_users"] == 2
-    calls = redmine.get.call_args_list
+    calls = redmine.get.call_args_list[:-1]
+    assert redmine.get.call_args.args[0] == "https://example.org/redmine/projects.json"
     assert len(calls) == 13
     assert [call.kwargs["params"]["from"] for call in calls[1:]] == [f"2026-{m:02d}-01" for m in range(1, 13)]
     assert calls[0].kwargs["params"]["to"] == "2026-01-31"
@@ -65,12 +77,13 @@ def test_report_from_january_through_today_grouped_by_id_and_mailed(environment,
     data = client.get(API).json()
     assert data["day"] == "2026-12-25" and data["entries"] == 4
     assert [item["hours"] for item in data["items"]] == ["1.60", "1.25", "1.25"]
+    assert [item["product"] for item in data["items"]] == ["A", "A", "[отсутствует]"]
     assert client.get(API+"?day=2026-01-03").status_code == 404
 
 
 def test_same_day_replaces_atomically_and_new_year_preserves_history(environment, redmine, deliveries, monkeypatch):
     client, _, _ = environment
-    empty = [page([], 0)] * 11
+    empty = [page([], 0)] * 11 + [products_page((3, "A"))]
     redmine.get.side_effect = [page([entry(1)], 1), *empty, page([entry(2, amount=4)], 1), *empty,
                                *([page([entry(4)], 2), page([], 2, 1)] * 4), page([], 0)]
     hours.capture_hours()
@@ -100,12 +113,13 @@ def test_assign_missing_center_applies_to_project_without_overwriting_other_edit
     client, _, _ = environment
     model = client.get("/year-model").text
     assert "К проектам" not in model and '<a href="/" class="brand">' in model
-    redmine.get.side_effect = [page([entry(1), entry(2, user=2), entry(3, project=5)], 3)] + [page([], 0)] * 11
+    redmine.get.side_effect = [page([entry(1), entry(2, user=2), entry(3, project=5)], 3),
+                               *[page([], 0) for _ in range(11)], products_page((3, "A"), (5, "B"))]
     hours.capture_hours()
     url = API + "/centers"
     assert '<select id="center" required>' in client.get("/year-model/redmine").text
     assert '<select id="center" required>' in client.get("/year-model/redmine/centers").text
-    payload = {"only_unassigned": True, "items": [{"project": "project  3", "center": "Alpha"}]}
+    payload = {"only_unassigned": True, "items": [{"product": "A", "project": "project  3", "center": "Alpha"}]}
     assert client.put(url, json=payload).status_code == 422
     assert client.put(url, json={"create_missing": True, "items": [{"project": "Other", "center": "Alpha"}]}).status_code == 200
     assert client.put(url, json=payload).json() == {"saved": 1}
@@ -125,12 +139,12 @@ def test_centers_merge_and_match_without_touching_snapshots(environment, redmine
     assert 'href="/year-model/redmine"' in client.get("/year-model").text
     assert client.get("/year-model/redmine").status_code == 200
     assert client.get("/year-model/redmine/centers").status_code == 200
-    redmine.get.side_effect = [page([entry(1)], 1), *[page([], 0) for _ in range(11)]]
+    redmine.get.side_effect = [page([entry(1)], 1), *[page([], 0) for _ in range(11)], products_page((3, "A"))]
     hours.capture_hours()
-    assert client.get(url).json() == {"items": [], "projects": ["Project 3"]}
-    a = {"project": "Project 3", "center": "One"}
+    assert client.get(url).json() == {"items": [], "projects": ["Project 3"], "products": ["A"]}
+    a = {"product": "A", "project": "Project 3", "center": "One"}
     b = {"project": "Other", "center": "Two"}
-    update = {"project": " project   3 ", "center": "Third"}
+    update = {"product": "a", "project": " project   3 ", "center": "Third"}
     assert client.put(url, json={"create_missing": True, "items": [a, b, a]}).json() == {"saved": 2}
     assert client.put(url, json={"items": [update, a]}).status_code == 422
     assert client.put(url, json={"items": [dict(a, center=" ")]}).status_code == 422
@@ -190,7 +204,7 @@ def test_manual_capture_only_admin_and_independent_of_bitrix(environment, redmin
     crm = MagicMock()
     monkeypatch.setattr(jobs, "runBitrixSnapshotCaptureJob", crm)
     redmine.get.side_effect = [MagicMock(status_code=401), page([entry(1)], 2), page([], 2, 1),
-                               page([entry(1)], 1), *[page([], 0) for _ in range(11)]]
+                               page([entry(1)], 1), *[page([], 0) for _ in range(11)], products_page((3, "A"))]
     assert client.post(url).status_code == 202
     assert redmine.get.call_count == 1
     assert "HTTP 401" in client.get(url).json()["message"]
@@ -200,6 +214,40 @@ def test_manual_capture_only_admin_and_independent_of_bitrix(environment, redmin
     assert client.get(API).json()["items"][0]["hours"] == "1.25"
     assert len(deliveries) == 2 and "Успешно" in deliveries[-1][1]
     crm.assert_not_called()
+
+
+def test_same_project_name_in_two_products_has_two_independent_links(environment, redmine, deliveries):
+    client, _, _ = environment
+    other = entry(2, project=4, amount=5)
+    other["project"]["name"] = "Project 3"
+    redmine.get.side_effect = [page([entry(1), other], 2), *[page([], 0) for _ in range(11)],
+                               products_page((3, "A"), total=2), products_page((4, "B"), offset=1, total=2)]
+    hours.capture_hours()
+    url = API+"/centers"
+    a = {"product": "A", "project": "Project 3", "center": "Team 0"}
+    b = {"product": "B", "project": "Project 3", "center": "Team 1"}
+    legacy = {"project": "Project 3", "center": "Team 0"}
+    assert client.put(url, json={"items": [legacy]}).status_code == 200
+    assert client.put(url, json={"items": [a, b]}).json() == {"saved": 2}
+    assert len(client.get(url).json()["items"]) == 2
+    assert client.put(url, json={"items": [legacy]}).status_code == 422
+    assert client.put(url, json={"items": [dict(a, product=" a ", center="Team 2")]}).status_code == 200
+    assert [(row["product"], row["center"], row["hours"]) for row in client.get(API).json()["items"]] == [
+        ("A", "Team 2", "1.25"), ("B", "Team 1", "5")]
+    redmine.get.side_effect = [page([entry(3)], 1), *[page([], 0) for _ in range(11)], MagicMock(status_code=403)]
+    with pytest.raises(hours.HoursPageError, match="403"):
+        hours.capture_hours()
+    assert len(client.get(API).json()["items"]) == 2
+
+
+def test_product_details_fallback_and_multivalue(redmine):
+    detail = MagicMock(status_code=200)
+    detail.json.return_value = {"project": {"id": 11, "custom_fields": [{"id": 70, "value": ["A", "B"]}]}}
+    redmine.get.side_effect = [products_page(), detail]
+    rows = [{"project_id": 11}, {"project_id": 11}]
+    hours.attach_products(redmine, "https://example.org", rows)
+    assert redmine.get.call_args.args[0].endswith("/projects/11.json")
+    assert [row["product"] for row in rows] == ["A,B", "A,B"]
 
 
 def test_manual_capture_cannot_be_started_twice(redmine):

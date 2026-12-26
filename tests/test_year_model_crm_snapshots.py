@@ -439,6 +439,11 @@ def test_unchanged_year_invoices_do_not_create_change_rows(saved_model):
 def test_year_plan_comparison_controls_and_action_placement(saved_model):
     client, _, _, _ = saved_model
     page = client.get("/year-model").text
+    header, body = page.split("</header>", 1)
+    for path in ("/year-model/redmine", "/year-model/cost-centers"):
+        assert f'href="{path}"' in header and f'href="{path}"' not in body
+    assert '<details id="dealChanges" class="crm-check" open>' in page
+    assert '<summary><h2 id="dealChangesTitle">' in page
     assert page.index('id="dealChangeFields"') < page.index('id="dealChangesRows"') < page.index('id="crmCheck"')
     assert page.index('id="snapshotLabel"') < page.index('id="addDirection"') < page.index('id="export"') < page.index('id="board"')
     assert page.count('id="invoiceChangesDialog"') == 1
