@@ -371,6 +371,29 @@ def test_edits_during_download_restart_month_before_caching(environment, redmine
     assert stats["cached_months"] == 1
 
 
+def test_legacy_server_reuses_history_but_refreshes_current_month_and_supports_full(environment, redmine):
+    day = date(2026, 2, 20)
+    jan = [entry(i) for i in range(1, 6)]
+    feb = [entry(6, spent="2026-02-10")]
+    stats = {}
+    redmine.get.side_effect = [page(jan, 5), page(feb, 1)]
+    hours.read_hours(redmine, "url", day, source="demo", stats=stats)
+    assert stats["cached_months"] == 2
+    redmine.get.side_effect = [page(jan[:2], 5), page(feb, 1)]
+    items, count = hours.read_hours(redmine, "url", day, source="demo", stats=stats)
+    assert count == 6 and items[0]["hours"] == 7.5
+    assert stats["sampled_months"] == 1 and stats["reused"] == 3 and stats["full_months"] == 1
+    redmine.get.side_effect = [page(jan[:2], 4), page(jan[:4], 4), page(feb, 1)]
+    _, count = hours.read_hours(redmine, "url", day, source="demo", stats=stats)
+    assert count == 5 and stats["full_months"] == 2
+    redmine.get.side_effect = [page([*jan[:3], entry(4, amount=3)], 4), page(feb, 1)]
+    items, count = hours.read_hours(redmine, "url", day, source="demo", stats=stats, full=True)
+    assert items[0]["hours"] == 8 and stats["reused"] == 0
+    redmine.get.side_effect = [page(jan[:4], 4), page(feb, 1)]
+    items, count = hours.read_hours(redmine, "url", date(2026, 2, 21), source="demo", stats=stats)
+    assert items[0]["hours"] == 6.25 and stats["full_months"] == 2
+
+
 def test_unsorted_updates_and_other_source_cannot_reuse_checkpoint(environment, redmine):
     day = date(2026, 1, 31)
     stats = {}

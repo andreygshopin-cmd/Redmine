@@ -738,7 +738,9 @@ def register_year_model(app, require_user, has_roles, render_html):
         html = TEMPLATE.with_name("redmine_hours.html").read_text(encoding="utf-8")
         if not centers and can_capture_hours(user):
             html = html.replace("<!-- capture-hours -->",
-                                '<button class="button primary" id="capture" disabled>Получить срез Redmine</button>')
+                                '<button class="button primary" id="capture" disabled>Получить срез Redmine</button>'
+                                '<label class="unmapped hours" title="Проверить каждую запись с начала года, в том числе старые исправления">'
+                                '<input type="checkbox" id="fullCapture"> Полная сверка</label>')
         title = "Привязка проектов Redmine к центрам затрат" if centers else "Данные Redmine"
         response = render_html(html.replace("{{title}}", title)
                                .replace("{{mode}}", "centers" if centers else "hours"))
@@ -753,10 +755,10 @@ def register_year_model(app, require_user, has_roles, render_html):
             raise HTTPException(404, str(error)) from error
 
     @app.post("/api/year-model/redmine/capture", status_code=202)
-    def capture_redmine_hours(request: Request, tasks: BackgroundTasks, user=Depends(access)):
+    def capture_redmine_hours(request: Request, tasks: BackgroundTasks, full: bool = False, user=Depends(access)):
         if not can_capture_hours(user) or request.headers.get("sec-fetch-site") == "cross-site":
             raise HTTPException(403, "Недопустимый запрос")
-        return redmine_hours.start_manual_capture(tasks)
+        return redmine_hours.start_manual_capture(tasks, full=full)
 
     @app.get("/api/year-model/redmine/capture")
     def redmine_capture_status(user=Depends(access)):

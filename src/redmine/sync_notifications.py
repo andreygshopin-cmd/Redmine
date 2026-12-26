@@ -73,6 +73,9 @@ def summary_lines(result: dict) -> list[str]:
         "full_months": "Месяцев загружено полностью", "incremental_months": "Месяцев проверено по изменениям",
     }
     lines = [f"{label}: {result[key]}" for key, label in labels.items() if key in result]
+    if result.get("sampled_months"):
+        lines.append(f"Сверено по количеству и первой странице: {result['sampled_months']} мес. "
+                     "Исправления старых часов могут потребовать полной сверки.")
     for entity, label in (("deal", "Сделки"), ("lead", "Лиды"), ("invoice", "Счета")):
         snapshot = (result.get("snapshots") or {}).get(entity)
         if snapshot is not None:

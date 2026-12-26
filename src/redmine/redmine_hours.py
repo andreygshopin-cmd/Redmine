@@ -94,13 +94,14 @@ def _checkpoint(start, end, source):
             month_cache.c.month == start, month_cache.c.source == source, month_cache.c.through <= end))
 
 
-def _save_checkpoint(start, end, source, records, projects, users, newest):
-    data = {"records": records, "projects": projects, "users": users, "newest": newest}
+def _save_checkpoint(start, end, source, records, projects, users, newest, checked):
+    data = {"records": records, "projects": projects, "users": users, "newest": newest,
+            "checked": checked.isoformat(), "through": end.isoformat()}
     with storage().begin() as conn:
         if conn.dialect.name == "postgresql":
             conn.execute(text("SELECT pg_advisory_xact_lock(7352012)"))
         conn.execute(delete(month_cache).where(month_cache.c.month == start))
-        if records and newest is not None:
+        if records:
             conn.execute(insert(month_cache).values(month=start, through=end, source=source, data=data))
 
 
@@ -136,6 +137,8 @@ def _verify_latest(session, url, start, end, expected, newest, stats):
         stats["downloaded"] += len(page["time_entries"])
         if int(page["total_count"]) == expected and _updated(page["time_entries"][0]) == newest:
             return
+    except HoursPageError:
+        raise
     except (RequestException, KeyError, TypeError, IndexError, ValueError):
         raise HoursPageError("Ошибка контрольной проверки месяца в Redmine.") from None
     raise HoursPageError("За время загрузки в Redmine изменились записи месяца.")
@@ -148,6 +151,7 @@ def _collect_month(sessions, pool, url, start, end, previous_ids, progress, limi
     seen = set()
     newest = previous_stamp = None
     ordered = True
+    legacy = cached is not None and cached["newest"] is None
     pending = deque()
     expected = None
     page_size = None
@@ -202,7 +206,11 @@ def _collect_month(sessions, pool, url, start, end, previous_ids, progress, limi
             raise HoursPageError(problem("Получено больше записей, чем заявлено."))
         if not rows and offset < expected:
             raise HoursPageError(problem("Пустой пакет до конца выгрузки."))
-        if cached and expected < len(records):
+        if legacy and received == expected:
+            records.clear()
+            legacy = False
+            cached = None
+        if cached and (expected < len(records) or (legacy and expected != len(records))):
             raise RefreshMonth
         for row in rows:
             try:
@@ -224,16 +232,19 @@ def _collect_month(sessions, pool, url, start, end, previous_ids, progress, limi
             stamp = _updated(row)
             if stamp is None or (previous_stamp is not None and stamp > previous_stamp):
                 ordered = False
-                if cached:
+                if cached and not legacy:
                     raise RefreshMonth
             if newest is None:
                 newest = stamp
             previous_stamp = stamp
+            record = [project_id, user_id, str(amount)]
+            if legacy and records.get(str(entry_id)) != record:
+                raise RefreshMonth
             projects[str(project_id)], users[str(user_id)] = names
-            records[str(entry_id)] = [project_id, user_id, str(amount)]
+            records[str(entry_id)] = record
         # Include the entire timestamp boundary (Redmine timestamps can tie).
         # A count mismatch after merging by ID indicates deletions or moves.
-        if cached and rows and previous_stamp < cached["newest"]:
+        if legacy or (cached and rows and previous_stamp < cached["newest"]):
             break
         if offset % 5000 == 0 or len(seen) == expected:
             print(f"Redmine hours: {start:%Y-%m} {len(seen)} / {expected}", flush=True)
@@ -244,18 +255,28 @@ def _collect_month(sessions, pool, url, start, end, previous_ids, progress, limi
         raise RefreshMonth
     if ordered and newest is not None and offset:
         _verify_latest(sessions[0], url, start, end, expected, newest, stats)
-    return records, projects, users, newest if ordered else None, ids, len(seen)
+    return records, projects, users, newest if ordered and not legacy else None, ids, len(seen)
 
 
-def read_hours(session, url, day, progress=None, *, extra_sessions=(), source=None, stats=None):
+def read_hours(session, url, day, progress=None, *, extra_sessions=(), source=None, stats=None, full=False):
     if stats is None:
         stats = {}
-    stats.update(downloaded=0, reused=0, incremental_months=0, full_months=0, cached_months=0)
+    stats.update(downloaded=0, reused=0, incremental_months=0, full_months=0, cached_months=0, sampled_months=0)
     totals, seen = {}, set()
     for month in range(1, day.month + 1):
         start = day.replace(month=month, day=1)
         end = day if month == day.month else start.replace(day=monthrange(day.year, month)[1])
-        cached = _checkpoint(start, end, source)
+        cached = None if full else _checkpoint(start, end, source)
+        if cached and cached["newest"] is None:
+            # Older Redmine versions ignore updated_on sorting. Always read
+            # the open month, rotate historical audits, and force a full
+            # reread after a long gap (including the last day of the year).
+            checked = date.fromisoformat(cached["checked"])
+            if (month == day.month or cached["through"] != end.isoformat()
+                    or (day - checked).days >= 14
+                    or (day > checked and (day.toordinal() % (day.month-1) + 1 == month
+                                           or (day.month, day.day) == (12, 31)))):
+                cached = None
         for attempt in range(1, MONTH_RETRIES + 2):
             label = f"Месяц {start:%m.%Y}, попытка {attempt}/{MONTH_RETRIES + 1}."
             limit = TIME_PAGE_SIZE if attempt == 1 and not cached else RETRY_PAGE_SIZE
@@ -280,6 +301,8 @@ def read_hours(session, url, day, progress=None, *, extra_sessions=(), source=No
                         result = _collect_month(sessions, pool, url, start, end, seen, report if progress else None,
                                                 limit, None, stats)
                 records, projects, users, newest, ids, fetched = result
+                if cached and cached["newest"] is None and fetched == len(records):
+                    cached = None
                 break
             except HoursPageError as error:
                 cached = None
@@ -289,11 +312,14 @@ def read_hours(session, url, day, progress=None, *, extra_sessions=(), source=No
                 sleep(2 ** (attempt - 1))
 
         # Never merge a partial attempt into the annual totals.
-        if source and (not cached or newest != cached["newest"] or cached["records"] != records
-                       or cached["projects"] != projects or cached["users"] != users):
-            _save_checkpoint(start, end, source, records, projects, users, newest)
+        if source and not (cached and cached["newest"] is None):
+            if (not cached or newest != cached["newest"] or cached["records"] != records
+                    or cached["projects"] != projects or cached["users"] != users):
+                _save_checkpoint(start, end, source, records, projects, users, newest, day)
         stats["incremental_months" if cached else "full_months"] += 1
-        if source and newest is not None:
+        if cached and newest is None:
+            stats["sampled_months"] += 1
+        if source and records:
             stats["cached_months"] += 1
         stats["reused"] += len(records) - fetched
         items = _aggregate(records, projects, users)
@@ -392,7 +418,7 @@ def attach_products(session, url, items, progress=None):
 
 
 @notify_sync("Redmine", "Затраченное время с начала года")
-def capture_hours(progress=None):
+def capture_hours(progress=None, *, full=False):
     config = loadConfig()
     if not config.redmineUrl or not config.apiKey:
         raise RuntimeError("Не настроены REDMINE_URL и REDMINE_API_KEY.")
@@ -403,7 +429,7 @@ def capture_hours(progress=None):
     with ExitStack() as stack:
         session, *extra = [stack.enter_context(buildSession(config.apiKey)) for _ in range(TIME_WORKERS)]
         items, count = read_hours(session, config.redmineUrl, day, progress, extra_sessions=extra,
-                                  source=source, stats=stats)
+                                  source=source, stats=stats, full=full)
         attach_products(session, config.redmineUrl, items, progress)
     hours = sum((item["hours"] for item in items), Decimal(0))
     for item in items:
@@ -430,22 +456,22 @@ def manual_status():
         return _manual_status.copy()
 
 
-def start_manual_capture(tasks):
+def start_manual_capture(tasks, *, full=False):
     with _manual_lock:
         if _manual_status["state"] != "running":
             _manual_status.clear()
             _manual_status.update(state="running", message="Начинаю загрузку Redmine…")
-            tasks.add_task(_run_manual_capture)
+            tasks.add_task(_run_manual_capture, full)
         return _manual_status.copy()
 
 
-def _run_manual_capture():
+def _run_manual_capture(full):
     def progress(message):
         with _manual_lock:
             _manual_status.update(message=message)
 
     try:
-        result = capture_hours(progress=progress)
+        result = capture_hours(progress=progress, full=full)
     except Exception as error:
         with _manual_lock:
             _manual_status.update(state="error", message=safe_error(error))

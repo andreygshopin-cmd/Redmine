@@ -228,7 +228,8 @@ async function capture(start = false) {
   const button = $("capture"), progress = $("progress");
   button.disabled = true;
   try {
-    const status = await request(api+"/capture",start ? {method:"POST"} : {});
+    const full = start && $("fullCapture").checked;
+    const status = await request(api+"/capture"+(full ? "?full=true" : ""),start ? {method:"POST"} : {});
     if (status.state === "running") {
       progress.hidden = false;
       progress.textContent = status.message;
@@ -244,6 +245,9 @@ async function capture(start = false) {
       progress.textContent = `Последний ручной срез: ${displayDate(result.captured_for_date)}. Записей времени: ${result.time_entries}. Всего часов: ${fmt.format(result.total_hours)}.`;
       if (result.downloaded != null) {
         progress.textContent += ` Получено из Redmine с проверками: ${fmt.format(result.downloaded)}. Из сохранённых данных: ${fmt.format(result.reused)}. Полная загрузка: ${result.full_months} мес. По изменениям: ${result.incremental_months} мес. Сохранено для повторной проверки: ${result.cached_months} мес. Время: ${fmt.format(result.duration_seconds)} с.`;
+      }
+      if (result.sampled_months) {
+        progress.textContent += ` Сверка количества и первой страницы: ${result.sampled_months} мес. Для старых исправлений без изменения числа записей выберите «Полная сверка».`;
       }
     }
   } catch (error) {
