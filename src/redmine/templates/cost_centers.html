@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Центры затрат · СМС</title>
+  <style></style>
+  <link rel="stylesheet" href="/static/year-model.css?v=53">
+  <link rel="stylesheet" href="/static/redmine-hours.css?v=3">
+  <script type="module" src="/static/cost-centers.js?v=1"></script>
+</head>
+<body data-mode="directory">
+  <header class="topbar">
+    <a href="/" class="brand"><img src="https://sms-it.ru/wp-content/themes/smsit_template/images/logo.svg" alt="СМС-ИТ" width="180"></a>
+    <div class="page-heading"><h1>Центры затрат</h1><span>Справочник для проектов Redmine и команд модели года</span></div>
+    <a class="button home" href="/year-model/redmine/centers">Привязка проектов Redmine к центрам затрат</a>
+    <a class="button" href="/year-model">Модель года</a>
+  </header>
+  <main>
+    <section class="toolbar">
+      <label class="field search">Поиск по названию<input id="search" type="search" placeholder="Название центра затрат"></label>
+      <button class="button primary" id="add" disabled>Добавить центр затрат</button>
+    </section>
+    <p id="status" role="status">Загрузка…</p>
+    <p id="notice" role="alert" hidden></p>
+    <div class="results" hidden>
+      <table>
+        <thead><tr><th>Центр затрат</th><th class="number">Проектов</th><th class="number">Команд во всех планах</th><th>Действия</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p class="hint">Удалить можно только центр, не связанный с проектами и командами.</p>
+  </main>
+  <dialog id="editor">
+    <form id="edit">
+      <h2 id="title"></h2>
+      <label class="field">Название центра затрат<input id="name" required maxlength="255" autofocus></label>
+      <div class="hint" id="usage"></div>
+      <div id="editError" role="alert"></div>
+      <footer><button type="button" class="button" id="cancel">Отмена</button><button class="button primary" id="save">Сохранить</button></footer>
+    </form>
+  </dialog>
+</body>
+</html>

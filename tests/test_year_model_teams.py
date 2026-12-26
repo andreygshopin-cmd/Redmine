@@ -6,7 +6,7 @@ from openpyxl import load_workbook
 from sqlalchemy import delete, select, update
 
 from src.redmine import year_model, year_model_store as store
-from tests.test_year_model import environment, snapshot
+from tests.test_year_model import create_center, environment, snapshot
 
 
 TRANSFER_NAMES = {"Сотрудники с других направлений", "Отдали другим направлениям"}
@@ -102,7 +102,7 @@ def test_overhead_is_independent_of_named_teams_and_checks_revision(environment)
     path = "/api/year-model/team-costs?year=2027"
     alpha = snapshot(client)["directions"][0]
     assert client.post("/api/year-model/items", json={"year": 2027, "kind": "team",
-        "data": {"name": "Накладные", "direction_id": alpha["id"]}}).status_code == 200
+        "data": {"center_id": create_center(client, "Накладные"), "direction_id": alpha["id"]}}).status_code == 200
     preview = client.get(path).json()
     overhead = preview["overhead_team"]
     other, = [t for t in preview["teams"] if t["name"] == "Накладные"]
@@ -157,7 +157,7 @@ def test_company_team_saved_after_midnight_is_only_in_current_plan(environment, 
 
     monkeypatch.setattr(year_model, "getSnapshotBusinessDate", lambda: today)
     response = client.post("/api/year-model/items", json={"year": 2027, "kind": "team", "data": {
-        "direction_id": company["id"], "name": "Поддержка продаж", "monthly_cost": "-1",
+        "direction_id": company["id"], "center_id": create_center(client, "Поддержка продаж"), "monthly_cost": "-1",
         "cost_month": "1", "copy_forward": True,
     }})
     assert response.status_code == 200
@@ -437,7 +437,7 @@ def test_salary_shares_follow_each_month_and_signed_transfers_only(environment):
     assert edit_cost(client, alpha["id"], "Team 0", "0", 3, False).status_code == 200
     assert edit_team(client, beta["id"], "Team 2", previous_year_cost="-50", next_year_cost="10").status_code == 200
     assert client.post("/api/year-model/items", json={"year": 2027, "kind": "team",
-        "data": {"name": "Direct company cost", "direction_id": company["id"], "monthly_cost": "-8"}}).status_code == 200
+        "data": {"center_id": create_center(client, "Direct company cost"), "direction_id": company["id"], "monthly_cost": "-8"}}).status_code == 200
     assert client.post("/api/year-model/items", json={"year": 2027, "kind": "decision",
         "data": {"name": "Cost", "direction_id": alpha["id"], "amount": "-30",
                  "expected_date": "2027-01-01", "confidence": "high"}}).status_code == 200
@@ -476,7 +476,7 @@ def test_company_total_is_sum_of_direction_subtotals_and_exports_each_period(env
     assert edit_team(client, alpha["id"], "Team 0", previous_year_cost="-1.5").status_code == 200
     assert edit_team(client, beta["id"], "Team 2", next_year_cost="0.25").status_code == 200
     assert client.post("/api/year-model/items", json={"year": 2027, "kind": "team",
-        "data": {"name": "Company team", "direction_id": company["id"], "monthly_cost": "-3",
+        "data": {"center_id": create_center(client, "Company team"), "direction_id": company["id"], "monthly_cost": "-3",
                  "previous_year_cost": "-2", "next_year_cost": "3"}}).status_code == 200
     for name, amount in [("Накладные", "-1.25"), ("АХЧ", "-0.75"),
                          ("Сотрудники с других направлений", "-0.6"), ("Отдали другим направлениям", "0.8")]:

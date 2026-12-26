@@ -13,7 +13,7 @@ from sqlalchemy import (
     UniqueConstraint, func, insert, inspect, select, text, update,
 )
 
-from src.redmine import db
+from src.redmine import cost_centers, db
 from src.redmine.dates import getSnapshotTimezone
 from src.redmine.year_model_references import renamed_notes
 from src.redmine.year_model_teams import CALCULATED_ROLES, LEGACY_TEAM_NAMES, TEAM_NAMES, default_roles
@@ -195,12 +195,17 @@ def ensure_storage():
             metadata.create_all(conn)
             if "deviation_percent" not in {column["name"] for column in inspect(conn).get_columns("year_model_view_settings")}:
                 conn.execute(text("ALTER TABLE year_model_view_settings ADD COLUMN deviation_percent VARCHAR(40) NOT NULL DEFAULT '1'"))
+            catalog = cost_centers.ensure_schema(conn)
             # Backfill all existing years once per process. Year locks and role identities
             # make the operation safe to repeat, including across simultaneous workers.
             for year in conn.execute(select(entities.c.year).distinct().order_by(entities.c.year)).scalars().all():
                 lock_year(conn, year)
                 _ensure_default_teams(conn, year, "system:year-model-teams", datetime.now(UTC))
                 _migrate_crm_links(conn, year)
+            for team in _active_teams(conn):
+                if not team.get("team_role") and not team.get("center_id"):
+                    key, name = catalog.resolve(name=team["name"], create=True)
+                    _link_team(conn, team, key, name, "system:cost-centers", datetime.now(UTC))
         _ready_engine = engine
 
 
@@ -292,6 +297,7 @@ def _ensure_default_teams(conn, year, actor, now):
                 data = {key: value for key, value in existing.items()
                         if key not in {"id", "kind", "year", "revision", "recorded_at", "actor"}}
                 data.update(team_role=role, name=TEAM_NAMES[role])
+                data.pop("center_id", None)
                 if role in CALCULATED_ROLES:
                     for field in ("monthly_cost", "monthly_costs", "previous_year_cost", "next_year_cost"):
                         data.pop(field, None)
@@ -349,6 +355,7 @@ def import_initial(year, records, actor, validate, *, company=None, replace_revi
     """Keep confirmed replacement and creation under one year lock and transaction."""
     ensure_storage()
     with get_engine().begin() as conn:
+        cost_centers.lock(conn)
         lock_year(conn, year)
         current = snapshot(conn, year)
         now = datetime.now(UTC)
@@ -363,6 +370,7 @@ def import_initial(year, records, actor, validate, *, company=None, replace_revi
         company_id = _create(conn, year, "direction", company_data, actor, now, f"company-{year}")
         ids = {"company": company_id}
         current = [{**company_data, "id": company_id, "kind": "direction"}]
+        catalog = cost_centers.Catalog(conn)
         for record in sorted(records, key=lambda item: item["kind"] != "direction"):
             key, kind = record["key"], record["kind"]
             if not key or key in ids:
@@ -372,6 +380,12 @@ def import_initial(year, records, actor, validate, *, company=None, replace_revi
                 if record.get("direction_key") not in ids:
                     raise ValueError("Не найдено направление импортируемой записи")
                 data["direction_id"] = ids[record["direction_key"]]
+            if kind == "team" and not data.get("team_role"):
+                # A backup may outlive the center or come from a different database.
+                key = data.get("center_id")
+                if isinstance(key, str) and key not in catalog.by_id:
+                    key = None
+                data["center_id"], data["name"] = catalog.resolve(key, data.get("name"), create=True)
             clean = validate(kind, data, current, None)
             entity_id = _create(conn, year, kind, clean, actor, now)
             ids[key] = entity_id
@@ -393,10 +407,14 @@ def _serialize(row):
             "revision": row["revision"], "recorded_at": stamp.isoformat(), "actor": row["actor"]}
 
 
-def snapshot(conn, year, cutoff=None, include_deleted=False):
+def snapshot(conn, year, cutoff=None, include_deleted=False, *, kind=None):
     latest = select(versions.c.entity_id, func.max(versions.c.id).label("version_id")).join(
         entities, entities.c.id == versions.c.entity_id,
-    ).where(entities.c.year == year)
+    )
+    if year is not None:
+        latest = latest.where(entities.c.year == year)
+    if kind is not None:
+        latest = latest.where(entities.c.kind == kind)
     if cutoff is not None:
         latest = latest.where(versions.c.recorded_at < cutoff)
     latest = latest.group_by(versions.c.entity_id).subquery()
@@ -405,6 +423,73 @@ def snapshot(conn, year, cutoff=None, include_deleted=False):
     ).join(entities, entities.c.id == versions.c.entity_id)).mappings()
     items = [_serialize(row) for row in rows]
     return [item for item in items if include_deleted or not item.get("deleted")]
+
+
+def _active_teams(conn):
+    return snapshot(conn, None, kind="team")
+
+
+def _link_team(conn, team, center_id, name, actor, now):
+    data = {k: v for k, v in team.items() if k not in {"id", "kind", "year", "revision", "recorded_at", "actor"}}
+    data.update(center_id=center_id, name=name)
+    conn.execute(insert(versions).values(entity_id=team["id"], revision=team["revision"] + 1,
+                                         recorded_at=now, actor=actor, data=data))
+
+
+def list_cost_centers():
+    ensure_storage()
+    directory, projects = cost_centers.directory, cost_centers.projects
+    with get_engine().connect() as conn:
+        rows = conn.execute(select(directory.c.id, directory.c.name, func.count(projects.c.project_key))
+                            .outerjoin(projects).group_by(directory.c.id, directory.c.name))
+        result = {key: {"id": key, "name": name, "projects": count, "teams": 0} for key, name, count in rows}
+        for team in _active_teams(conn):
+            if team.get("center_id") in result:
+                result[team["center_id"]]["teams"] += 1
+    return sorted(result.values(), key=lambda row: row["name"].casefold())
+
+
+def edit_cost_center(actor, name=None, *, center_id=None, delete=False, expected_name=None):
+    ensure_storage()
+    directory, projects = cost_centers.directory, cost_centers.projects
+    with get_engine().begin() as conn:
+        cost_centers.lock(conn)
+        catalog = cost_centers.Catalog(conn)
+        if center_id is not None:
+            if center_id not in catalog.by_id:
+                raise LookupError("Центр затрат не найден.")
+            if expected_name is not None and expected_name != catalog.by_id[center_id]:
+                raise FileExistsError("Название уже изменилось. Обновите страницу.")
+        if not delete:
+            values = cost_centers.center_values(name)
+            if catalog.by_name.get(values["name_key"]) not in (None, center_id):
+                raise ValueError("Центр затрат с таким названием уже есть.")
+            if center_id is None:
+                key, _ = catalog.resolve(name=name, create=True)
+                return {"id": key}
+            if values["name"] == catalog.by_id[center_id]:
+                return {"id": center_id}
+        years = select(entities.c.year).where(entities.c.kind == "team").distinct().order_by(entities.c.year)
+        for year in conn.scalars(years).all():
+            lock_year(conn, year)
+        teams = _active_teams(conn)
+        linked = [team for team in teams if team.get("center_id") == center_id]
+        match = projects.c.center_id == center_id
+        if delete:
+            if linked or conn.scalar(select(projects.c.project_key).where(match).limit(1)):
+                raise ValueError("Центр затрат используется в проектах или командах. Сначала измените привязки.")
+            conn.execute(directory.delete().where(directory.c.id == center_id))
+        else:
+            directions = {team["direction_id"] for team in linked}
+            if any(team.get("team_role") and team["direction_id"] in directions
+                   and cost_centers.normalized(team["name"]) == values["name_key"] for team in teams):
+                raise ValueError("В направлении уже есть обязательная строка с таким названием.")
+            conn.execute(update(directory).where(directory.c.id == center_id).values(**values))
+            conn.execute(update(projects).where(match).values(center=values["name"]))
+            now = datetime.now(UTC)
+            for team in linked:
+                _link_team(conn, team, center_id, values["name"], actor, now)
+        return {"id": center_id}
 
 
 def read_snapshot(year, as_of):
@@ -445,6 +530,8 @@ def update_team_costs(year, actor, prepare):
 def save(year, kind, data, actor, validate, entity_id=None, revision=None, delete=False):
     ensure_storage()
     with get_engine().begin() as conn:
+        if kind == "team":
+            cost_centers.lock(conn)
         lock_year(conn, year)
         current = snapshot(conn, year)
         old = next((item for item in current if item["id"] == entity_id), None)
@@ -452,6 +539,9 @@ def save(year, kind, data, actor, validate, entity_id=None, revision=None, delet
             raise LookupError("Запись не найдена")
         if old and old["revision"] != revision:
             raise FileExistsError("Запись уже изменена другим пользователем. Обновите страницу и повторите изменения.")
+        if kind == "team" and not delete and not (old or {}).get("team_role"):
+            key, name = cost_centers.Catalog(conn).resolve(data.get("center_id"), data.get("name"))
+            data = {**data, "center_id": key, "name": name}
         clean = validate(data, current, old, delete)
         now = datetime.now(UTC)
         if old:

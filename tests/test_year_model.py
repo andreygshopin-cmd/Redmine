@@ -43,6 +43,12 @@ def environment(monkeypatch):
     engine.dispose()
 
 
+def create_center(client, name):
+    response = client.post("/api/year-model/cost-centers", json={"name": name})
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
+
+
 def snapshot(client, **params):
     response = client.get("/api/year-model", params={"year": 2027, **params})
     assert response.status_code == 200, response.text
@@ -316,14 +322,14 @@ def test_company_constraints_and_parent_integrity(environment):
     data = snapshot(client)
     company = data["directions"][-1]
     first = data["directions"][0]
-    payload = {"year": 2027, "kind": "team", "data": {"name": "Company team", "direction_id": company["id"], "monthly_cost": "-1"}}
+    payload = {"year": 2027, "kind": "team", "data": {"center_id": create_center(client, "Company team"), "direction_id": company["id"], "monthly_cost": "-1"}}
     assert client.post("/api/year-model/items", json=payload).status_code == 200
     payload = {"year": 2027, "kind": "direction", "revision": company["revision"], "data": {"name": "Renamed", "target": 0}}
     assert client.put(f'/api/year-model/items/{company["id"]}', json=payload).status_code == 422
     assert client.request("DELETE", f'/api/year-model/items/{company["id"]}', json=payload).status_code == 422
     payload["revision"] = first["revision"]
     assert client.request("DELETE", f'/api/year-model/items/{first["id"]}', json=payload).status_code == 422
-    payload = {"year": 2028, "kind": "team", "data": {"name": "Cross year", "direction_id": first["id"], "monthly_cost": "-1"}}
+    payload = {"year": 2028, "kind": "team", "data": {"name": "Team 0", "direction_id": first["id"], "monthly_cost": "-1"}}
     assert client.post("/api/year-model/items", json=payload).status_code == 422
 
 
@@ -391,7 +397,7 @@ def test_create_new_year_and_version_team_and_direction(environment):
     data=snapshot(client,year=2028)
     assert [d["name"] for d in data["directions"]] == ["Новое направление","Компания"]
     direction=data["directions"][0]
-    payload={"year":2028,"kind":"team","data":{"name":"Team","direction_id":direction["id"],"monthly_cost":"-0,5"}}
+    payload={"year":2028,"kind":"team","data":{"center_id":create_center(client,"Team"),"direction_id":direction["id"],"monthly_cost":"-0,5"}}
     response=client.post("/api/year-model/items",json=payload)
     assert response.status_code == 200
     team_id=response.json()["id"]
@@ -608,7 +614,7 @@ def test_team_month_edits_totals_history_and_metadata(environment):
     payload["data"].update(cost_month=8, monthly_cost="-0,5", copy_forward=False)
     assert client.put(url, json=payload).status_code == 200
     payload["revision"] = 3
-    payload["data"] = {"name": "Renamed team", "direction_id": team["direction_id"], "note": "Keep the schedule"}
+    payload["data"] = {"center_id": create_center(client, "Renamed team"), "direction_id": team["direction_id"], "note": "Keep the schedule"}
     assert client.put(url, json=payload).status_code == 200
     updated = next(item for item in snapshot(client)["directions"][0]["teams"] if item["id"] == team["id"])
     expected = [-2] * 6 + [-1.25, -0.5] + [-1.25] * 4
@@ -633,7 +639,7 @@ def test_new_team_starts_in_selected_month(environment, month, copy_forward, exp
     client, _, _ = environment
     direction = snapshot(client)["directions"][0]
     response = client.post("/api/year-model/items", json={"year": 2027, "kind": "team", "data": {
-        "name": "New team", "direction_id": direction["id"], "monthly_cost": "-0,25",
+        "center_id": create_center(client, "New team"), "direction_id": direction["id"], "monthly_cost": "-0,25",
         "cost_month": month, "copy_forward": copy_forward,
     }})
     assert response.status_code == 200, response.text

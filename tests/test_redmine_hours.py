@@ -104,10 +104,10 @@ def test_assign_missing_center_applies_to_project_without_overwriting_other_edit
     hours.capture_hours()
     url = API + "/centers"
     assert '<select id="center" required>' in client.get("/year-model/redmine").text
-    assert '<input id="center" list="centerOptions"' in client.get("/year-model/redmine/centers").text
+    assert '<select id="center" required>' in client.get("/year-model/redmine/centers").text
     payload = {"only_unassigned": True, "items": [{"project": "project  3", "center": "Alpha"}]}
     assert client.put(url, json=payload).status_code == 422
-    assert client.put(url, json={"items": [{"project": "Other", "center": "Alpha"}]}).status_code == 200
+    assert client.put(url, json={"create_missing": True, "items": [{"project": "Other", "center": "Alpha"}]}).status_code == 200
     assert client.put(url, json=payload).json() == {"saved": 1}
     payload["items"][0]["center"] = "Beta"
     conflict = client.put(url, json=payload)
@@ -115,7 +115,7 @@ def test_assign_missing_center_applies_to_project_without_overwriting_other_edit
     report = client.get(API, params={"day": DAY.isoformat()}).json()
     assert [i["center"] for i in report["items"]] == ["Alpha", "Alpha", ""]
     assert report["entries"] == 3
-    assert client.put(url, json={"items": payload["items"]}).status_code == 200
+    assert client.put(url, json={"create_missing": True, "items": payload["items"]}).status_code == 200
     assert client.get(API).json()["items"][0]["center"] == "Beta"
 
 
@@ -131,11 +131,11 @@ def test_centers_merge_and_match_without_touching_snapshots(environment, redmine
     a = {"project": "Project 3", "center": "One"}
     b = {"project": "Other", "center": "Two"}
     update = {"project": " project   3 ", "center": "Third"}
-    assert client.put(url, json={"items": [a, b, a]}).json() == {"saved": 2}
+    assert client.put(url, json={"create_missing": True, "items": [a, b, a]}).json() == {"saved": 2}
     assert client.put(url, json={"items": [update, a]}).status_code == 422
     assert client.put(url, json={"items": [dict(a, center=" ")]}).status_code == 422
     assert client.get(API).json()["items"][0]["center"] == "One"
-    assert client.put(url, json={"items": [update]}).json() == {"saved": 1}
+    assert client.put(url, json={"create_missing": True, "items": [update]}).json() == {"saved": 1}
     assert len(client.get(url).json()["items"]) == 2
     assert client.get(API).json()["items"][0]["center"] == "Third"
     assert client.put(url, json={"items": [a]}, headers={"Origin": "https://other.test"}).status_code == 403

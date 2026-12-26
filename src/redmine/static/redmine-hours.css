@@ -1,5 +1,12 @@
 body[data-mode="hours"] .centers,body[data-mode="centers"] .hours{display:none}
 main{max-width:1740px;margin:auto}
+.topbar{flex-wrap:wrap}
+.topbar .button{white-space:normal}
+[data-mode="directory"] main{max-width:1140px}
+[data-mode="directory"] .results td:last-child{width:1%;white-space:nowrap}
+[data-mode="directory"] tr:target{background:#fff3c2;scroll-margin-top:48px}
+.results a,#editor a{color:var(--blue);text-underline-offset:3px}
+#editor .field,#editor select{min-width:0;max-width:100%}
 .field select{border:1px solid #c9d8e1;background:white;border-radius:5px;padding:9px 10px;min-height:40px;min-width:150px}
 .search{flex:1 1 280px}
 .unmapped{font-size:14px;padding:10px 0}

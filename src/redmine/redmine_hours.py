@@ -7,9 +7,10 @@ from threading import Lock
 from time import sleep
 
 from requests import RequestException
-from sqlalchemy import Column, Date, DateTime, Integer, JSON, MetaData, String, Table, delete, insert, select, text
+from sqlalchemy import Column, Date, DateTime, Integer, JSON, MetaData, Table, delete, insert, select, text
 
-from . import db
+from . import cost_centers, db, year_model_store
+from .cost_centers import directory, projects as centers
 from .config import loadConfig
 from .dates import getSnapshotBusinessDate
 from .redmine_client import buildSession
@@ -23,12 +24,6 @@ reports = Table(
     Column("captured_at", DateTime(timezone=True), nullable=False),
     Column("entries", Integer, nullable=False),
     Column("items", JSON, nullable=False),
-)
-centers = Table(
-    "year_model_project_centers", metadata,
-    Column("project_key", String(512), primary_key=True),
-    Column("project", String(255), nullable=False),
-    Column("center", String(255), nullable=False),
 )
 _schema_lock = Lock()
 _ready_engine = None
@@ -221,6 +216,7 @@ def _run_manual_capture():
 
 
 def get_report(day=None):
+    year_model_store.ensure_storage()
     with storage().connect() as conn:
         dates = conn.scalars(select(reports.c.day).order_by(reports.c.day.desc())).all()
         if day is None and dates:
@@ -228,7 +224,7 @@ def get_report(day=None):
         report = conn.execute(select(reports).where(reports.c.day == day)).mappings().first() if day else None
         if day and not report:
             raise LookupError("За выбранную дату нет среза Redmine.")
-        mapping = dict(conn.execute(select(centers.c.project_key, centers.c.center)).all())
+        mapping = dict(conn.execute(select(centers.c.project_key, directory.c.name).join(directory)).all())
     items = report["items"] if report else []
     for item in items:
         item["center"] = mapping.get(project_key(item["project"]), "")
@@ -236,23 +232,19 @@ def get_report(day=None):
 
 
 def list_centers():
+    year_model_store.ensure_storage()
     with storage().connect() as conn:
-        existing = conn.execute(select(centers.c.project, centers.c.center)).mappings().all()
+        existing = conn.execute(select(centers.c.project, centers.c.center_id, directory.c.name.label("center"))
+                                .join(directory)).mappings().all()
         latest = conn.scalar(select(reports.c["items"]).order_by(reports.c.day.desc()).limit(1)) or []
     return {"items": [dict(row) for row in existing], "projects": sorted({r["project"] for r in latest})}
 
 
-def save_centers(rows, *, only_unassigned=False):
-    unique = {}
-    for row in rows:
-        key = project_key(row["project"])
-        if key in unique and unique[key]["center"] != row["center"]:
-            raise ValueError(f'Для проекта «{row["project"]}» указаны разные центры затрат.')
-        unique[key] = {"project_key": key, **row}
+def save_centers(rows, *, only_unassigned=False, create_missing=False):
+    year_model_store.ensure_storage()
     with storage().begin() as conn:
-        if conn.dialect.name == "postgresql":
-            conn.execute(text("SELECT pg_advisory_xact_lock(7352012)"))
-        keys = list(unique)
+        cost_centers.lock(conn)
+        keys = list({project_key(row["project"]) for row in rows})
         for i in range(0, len(keys), 500):
             match = centers.c.project_key.in_(keys[i:i+500])
             if only_unassigned:
@@ -260,9 +252,16 @@ def save_centers(rows, *, only_unassigned=False):
                     raise ValueError("Центр затрат уже назначен. Обновите данные и проверьте привязку.")
             else:
                 conn.execute(delete(centers).where(match))
-        if only_unassigned:
-            existing = set(conn.scalars(select(centers.c.center).distinct()))
-            if any(item["center"] not in existing for item in unique.values()):
+        catalog = cost_centers.Catalog(conn)
+        unique = {}
+        for row in rows:
+            key = project_key(row["project"])
+            if bool(row.get("center_id")) == bool(row.get("center")):
                 raise ValueError("Выберите существующий центр затрат. При необходимости откройте список заново.")
+            center_id, name = catalog.resolve(row.get("center_id"), row.get("center"),
+                                              create=create_missing and not only_unassigned)
+            if key in unique and unique[key]["center_id"] != center_id:
+                raise ValueError(f'Для проекта «{row["project"]}» указаны разные центры затрат.')
+            unique[key] = {"project_key": key, "project": row["project"], "center_id": center_id, "center": name}
         conn.execute(insert(centers), list(unique.values()))
     return {"saved": len(unique)}

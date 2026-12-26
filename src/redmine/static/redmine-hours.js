@@ -1,5 +1,6 @@
 import {readProjectCenters} from "./payroll-xlsx.js?v=2";
 import {normalize} from "./payroll-model.js";
+import {directoryApi, fillCenters} from "./center-select.js?v=1";
 
 const $ = id => document.getElementById(id);
 const editing = document.body.dataset.mode === "centers";
@@ -62,6 +63,12 @@ function render(scrollTop=0) {
     cell(row,item.project);
     if (!editing) cell(row,item.user);
     const center = cell(row,item.center || "Не назначен",item.center ? "" : "missing");
+    if (editing && item.center_id) {
+      const link = document.createElement("a");
+      link.href = "/year-model/cost-centers#"+encodeURIComponent(item.center_id);
+      link.textContent = item.center;
+      center.replaceChildren(link);
+    }
     if (editing || !item.center) {
       const button = document.createElement("button");
       button.className = "button";
@@ -107,7 +114,6 @@ async function load(day = "", preservePosition=false) {
     for (const item of data.items) item.search = normalize([item.project,item.user,item.center].join(" "));
     if (editing) {
       options("projectOptions",data.projects);
-      options("centerOptions",data.items.map(i=>i.center));
     } else {
       $("dates").replaceChildren(...data.dates.map(d=>new Option(displayDate(d),d)));
       $("dates").value = data.day || "";
@@ -126,55 +132,49 @@ async function load(day = "", preservePosition=false) {
   }
 }
 
-let directoryRequest;
-async function edit(item) {
-  directoryRequest?.abort();
+function edit(item) {
   $("editError").textContent = "";
   $("project").readOnly = !!item;
   $("project").value = item?.project || "";
-  const center = $("center");
-  if (editing) center.value = item?.center || "";
-  else center.replaceChildren(new Option("Загружаем центры затрат…",""));
+  const center = $("center").cloneNode(false);
+  $("center").replaceWith(center);
+  fillCenters(center, item?.center_id, $("editError"));
   $("editor").showModal();
   $(item ? "center" : "project").focus();
-  if (!editing) {
-    const active = new AbortController();
-    directoryRequest = active;
-    try {
-      const directory = await request(centersApi,{signal:active.signal});
-      if (active.signal.aborted) return;
-      options("center",directory.items.map(i=>i.center).filter(Boolean));
-      if (!center.options.length) {
-        $("editError").textContent = "Сначала добавьте привязку в справочнике «Центры затрат».";
-      }
-      const prompt = new Option(center.options.length ? "Выберите центр затрат" : "Нет центров затрат","",true,true);
-      prompt.disabled = true;
-      center.prepend(prompt);
-      center.value = "";
-    } catch (error) {
-      if (active.signal.aborted) return;
-      center.replaceChildren(new Option("Список недоступен",""));
-      $("editError").textContent = "Не удалось загрузить справочник. "+error.message;
-    }
-  }
 }
 
 async function save(items, manual) {
-  const existing = new Map(data.items.map(row=>[normalize(row.project),row.center]));
-  const changed = items.filter(i=>existing.get(normalize(i.project)) !== i.center);
+  const existing = new Map(data.items.map(row=>[normalize(row.project),row]));
+  const changed = items.filter(i=>{
+    const old = existing.get(normalize(i.project));
+    return manual ? old?.center_id !== i.center_id : normalize(old?.center) !== normalize(i.center);
+  });
   const added = changed.filter(i=>!existing.has(normalize(i.project))).length;
   if (!changed.length) {
     $("editor").close();
     notify("Все привязки уже сохранены.",true);
     return;
   }
+  const missing = new Map();
+  if (!manual) {
+    const directory = await request(directoryApi);
+    const known = new Map(directory.items.map(i=>[normalize(i.name),i.id]));
+    for (const item of changed) {
+      const key = normalize(item.center);
+      if (known.has(key)) {
+        item.center_id = known.get(key);
+        delete item.center;
+      } else missing.set(key,item.center);
+    }
+  }
+  const extra = missing.size ? `\nВ справочник будут добавлены новые центры затрат (${missing.size}):\n${[...missing.values()].join("\n")}\n` : "";
   if ((!manual || (!$("project").readOnly && !added)) &&
-      !confirm(`Добавить привязок: ${added}. Изменить: ${changed.length-added}. Остальные проекты сохранятся. Продолжить?`)) return;
+      !confirm(`Добавить привязок: ${added}. Изменить: ${changed.length-added}. Остальные проекты сохранятся.${extra} Продолжить?`)) return;
   busy(true);
   let result;
   try {
     result = await request(centersApi, {method:"PUT", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({items:changed,only_unassigned:!editing})});
+      body:JSON.stringify({items:changed,only_unassigned:!editing,create_missing:missing.size>0})});
   } finally {
     busy(false);
   }
@@ -182,7 +182,7 @@ async function save(items, manual) {
   if (editing) $("search").value = "";
   await load(editing ? "" : data.day,!editing);
   if ($("notice").hidden) notify(editing ? `Сохранено привязок: ${result.saved}.` :
-    `Проект «${items[0].project}»: назначен центр затрат «${items[0].center}».`,true);
+    `Проект «${items[0].project}»: назначен центр затрат «${$("center").selectedOptions[0].text}».`,true);
 }
 
 $("dates").onchange = () => load($("dates").value);
@@ -191,7 +191,6 @@ $("back").onclick = () => { page--; render(); };
 $("next").onclick = () => { page++; render(); };
 $("add").onclick = () => edit(null);
 $("cancel").onclick = () => $("editor").close();
-$("editor").onclose = () => directoryRequest?.abort();
 $("edit").onsubmit = async event => {
   event.preventDefault();
   const project = $("project").value.trim(), center = $("center").value.trim();
@@ -199,7 +198,7 @@ $("edit").onsubmit = async event => {
     $("editError").textContent = "Укажите проект и центр затрат.";
     return;
   }
-  try { await save([{project,center}],true); }
+  try { await save([{project,center_id:center}],true); }
   catch (error) { $("editError").textContent = error.message; }
 };
 $("import").onclick = () => $("file").click();

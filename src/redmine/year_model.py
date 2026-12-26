@@ -92,8 +92,9 @@ def validate_item(kind, year, data, items, old, delete):
         return {key: value for key, value in {**old, "deleted": True}.items()
                 if key not in {"id", "kind", "year", "revision", "recorded_at", "actor"}}
     name = str(data.get("name") or "").strip()
-    if not name or len(name) > 250:
-        raise ValueError("Название обязательно и должно содержать не более 250 символов")
+    name_limit = 255 if kind == "team" else 250
+    if not name or len(name) > name_limit:
+        raise ValueError(f"Название обязательно и должно содержать не более {name_limit} символов")
     old_note = (old or {}).get("note", "")
     if kind == "topic" and "url" not in data:
         old_note = store.merge_crm_note(old_note, (old or {}).get("url"))
@@ -150,6 +151,8 @@ def validate_item(kind, year, data, items, old, delete):
             if name != TEAM_NAMES[role] or direction["id"] != old["direction_id"]:
                 raise ValueError("Название и направление обязательной строки нельзя изменить")
             clean["team_role"] = role
+        elif data.get("center_id") or (old or {}).get("center_id"):
+            clean["center_id"] = data.get("center_id") or old["center_id"]
         if any(item["kind"] == "team" and item.get("team_role") and item["id"] != (old or {}).get("id")
                and item["direction_id"] == direction["id"] and item["name"].casefold() == name.casefold() for item in items):
             raise ValueError("Такая обязательная строка уже есть в направлении")
@@ -420,16 +423,24 @@ class ImportPayload(BaseModel):
     company: dict | None = None
 
 
+class CenterName(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=255, pattern=r"^[^\x00-\x1f]+$")
+    expected_name: str | None = None
+
+
 class ProjectCenter(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     project: str = Field(min_length=1, max_length=255, pattern=r"^[^\x00-\x1f]+$")
-    center: str = Field(min_length=1, max_length=255, pattern=r"^[^\x00-\x1f]+$")
+    center: str | None = Field(None, min_length=1, max_length=255, pattern=r"^[^\x00-\x1f]+$")
+    center_id: str | None = Field(None, min_length=1, max_length=36)
 
 
 class CenterBatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     items: list[ProjectCenter] = Field(min_length=1, max_length=5000)
     only_unassigned: bool = False
+    create_missing: bool = False
 
 
 class SavePlanPayload(BaseModel):
@@ -487,7 +498,7 @@ def plan_for_transfer(items, options):
         kind = item["kind"]
         fields = ("name", "note", "attention")
         if kind == "team":
-            fields += ("team_role",)
+            fields += ("team_role", "center_id")
             if include_costs:
                 fields += ("monthly_costs", "monthly_cost", *YEAR_COST_KEYS)
         else:
@@ -716,13 +727,11 @@ def register_year_model(app, require_user, has_roles, render_html):
     def redmine_page(request: Request, user=Depends(access)):
         centers = request.url.path.endswith("/centers")
         html = TEMPLATE.with_name("redmine_hours.html").read_text(encoding="utf-8")
-        center_control = ('<input id="center" list="centerOptions" required maxlength="255">' if centers else
-                          '<select id="center" required></select>')
-        html = html.replace("{{center_control}}", center_control)
         if not centers and can_capture_hours(user):
             html = html.replace("<!-- capture-hours -->",
                                 '<button class="button primary" id="capture" disabled>Получить срез Redmine</button>')
-        response = render_html(html.replace("{{title}}", "Центры затрат" if centers else "Данные Redmine")
+        title = "Привязка проектов Redmine к центрам затрат" if centers else "Данные Redmine"
+        response = render_html(html.replace("{{title}}", title)
                                .replace("{{mode}}", "centers" if centers else "hours"))
         response.headers["Cache-Control"] = "private, no-store"
         return response
@@ -746,17 +755,52 @@ def register_year_model(app, require_user, has_roles, render_html):
             raise HTTPException(403, "Недопустимый запрос")
         return redmine_hours.manual_status()
 
+    @app.get("/year-model/cost-centers")
+    def cost_centers_page(user=Depends(access)):
+        response = render_html(TEMPLATE.with_name("cost_centers.html").read_text(encoding="utf-8"))
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    @app.get("/api/year-model/cost-centers", dependencies=[Depends(access)])
+    def cost_center_list():
+        return {"items": store.list_cost_centers()}
+
+    def center_editor(request: Request, user=Depends(access)):
+        if user.get("must_change_password") or request.headers.get("sec-fetch-site") == "cross-site":
+            raise HTTPException(403, "Недопустимый запрос")
+        return user
+
+    def change_center(user, **kwargs):
+        try:
+            return store.edit_cost_center(str(user["login"]), **kwargs)
+        except LookupError as error:
+            raise HTTPException(404, str(error)) from error
+        except FileExistsError as error:
+            raise HTTPException(409, str(error)) from error
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+
+    @app.post("/api/year-model/cost-centers")
+    def create_center(payload: CenterName, user=Depends(center_editor)):
+        return change_center(user, name=payload.name)
+
+    @app.put("/api/year-model/cost-centers/{center_id}")
+    def rename_center(center_id: str, payload: CenterName, user=Depends(center_editor)):
+        return change_center(user, center_id=center_id, name=payload.name, expected_name=payload.expected_name)
+
+    @app.delete("/api/year-model/cost-centers/{center_id}")
+    def delete_center(center_id: str, expected_name: str | None = None, user=Depends(center_editor)):
+        return change_center(user, center_id=center_id, expected_name=expected_name, delete=True)
+
     @app.get("/api/year-model/redmine/centers", dependencies=[Depends(access)])
     def project_centers():
         return redmine_hours.list_centers()
 
     @app.put("/api/year-model/redmine/centers")
-    def update_project_centers(payload: CenterBatch, request: Request, user=Depends(access)):
-        if user.get("must_change_password") or request.headers.get("sec-fetch-site") == "cross-site":
-            raise HTTPException(403, "Недопустимый запрос")
+    def update_project_centers(payload: CenterBatch, user=Depends(center_editor)):
         try:
             return redmine_hours.save_centers([row.model_dump() for row in payload.items],
-                                              only_unassigned=payload.only_unassigned)
+                                              only_unassigned=payload.only_unassigned, create_missing=payload.create_missing)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
 

@@ -5,16 +5,16 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>{{title}} · СМС</title>
   <style></style>
-  <link rel="stylesheet" href="/static/year-model.css?v=51">
-  <link rel="stylesheet" href="/static/redmine-hours.css?v=2">
-  <script type="module" src="/static/redmine-hours.js?v=4"></script>
+  <link rel="stylesheet" href="/static/year-model.css?v=53">
+  <link rel="stylesheet" href="/static/redmine-hours.css?v=3">
+  <script type="module" src="/static/redmine-hours.js?v=5"></script>
 </head>
 <body data-mode="{{mode}}">
   <header class="topbar">
     <a href="/" class="brand"><img src="https://sms-it.ru/wp-content/themes/smsit_template/images/logo.svg" alt="СМС-ИТ" width="180"></a>
-    <div class="page-heading"><h1>{{title}}</h1><span class="hours">Затраченное время с начала года</span><span class="centers">Привязка проектов Redmine к центрам затрат</span></div>
+    <div class="page-heading"><h1>{{title}}</h1><span class="hours">Затраченное время с начала года</span></div>
     <a class="button home centers" href="/year-model/redmine">Данные Redmine</a>
-    <a class="button home hours" href="/year-model/redmine/centers">Центры затрат</a>
+    <a class="button home hours" href="/year-model/redmine/centers">Привязка проектов Redmine к центрам затрат</a>
     <a class="button" href="/year-model">Модель года</a>
   </header>
   <main>
@@ -25,6 +25,7 @@
       <label class="unmapped hours"><input type="checkbox" id="missing"> Без центра затрат</label>
       <button class="button primary centers" id="add" disabled>Добавить привязку</button>
       <button class="button centers" id="import" disabled>Импорт из Excel</button>
+      <a class="button centers" href="/year-model/cost-centers">Центры затрат</a>
       <input id="file" type="file" accept=".xlsx" hidden>
     </section>
     <p class="centers hint">В файле .xlsx нужны столбцы «Проект» и «Центр затрат для проекта». Импорт обновит только указанные проекты.</p>
@@ -48,8 +49,8 @@
       <p class="hours hint">Привязка действует для всех сотрудников проекта во всех срезах.</p>
       <label class="field">Проект<input id="project" list="projectOptions" required maxlength="255"></label>
       <datalist id="projectOptions"></datalist>
-      <label class="field">Центр затрат{{center_control}}</label>
-      <datalist id="centerOptions"></datalist>
+      <label class="field">Центр затрат<select id="center" required></select></label>
+      <a href="/year-model/cost-centers" target="_blank" rel="noopener">Открыть справочник «Центры затрат»</a>
       <div id="editError" role="alert"></div>
       <footer><button type="button" class="button" id="cancel">Отмена</button><button class="button primary">Сохранить</button></footer>
     </form>

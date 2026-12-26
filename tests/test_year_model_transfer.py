@@ -31,6 +31,19 @@ def confirmation(client, year=2027):
     return {"confirm_year": year, "revision": snapshot(client, year=year)["plan_revision"]}
 
 
+def test_restore_team_from_backup_after_center_removed(environment):
+    client, _, _ = environment
+    backup = save(client, target_year=2027).json()
+    team = next(i["data"] for i in backup["items"] if i["data"]["name"] == "Team 0")
+    assert client.request("DELETE", DELETE, json=confirmation(client)).status_code == 200
+    assert client.delete("/api/year-model/cost-centers/"+team["center_id"]).status_code == 200
+    assert client.post(IMPORT, json=backup).status_code == 200
+    restored = next(i for i in snapshot(client)["items"] if i["name"] == "Team 0")
+    assert restored["center_id"] != team["center_id"]
+    assert restored["monthly_costs"] == team["monthly_costs"]
+    assert restored["center_id"] in {i["id"] for i in client.get("/api/year-model/cost-centers").json()["items"]}
+
+
 def test_admin_can_delete_only_confirmed_current_plan_and_reuse_year(environment):
     client, _, engine = environment
     page = client.get("/year-model").text

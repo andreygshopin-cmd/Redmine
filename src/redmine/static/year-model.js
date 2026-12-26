@@ -1,5 +1,7 @@
 import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, dealTopicName, decisionReference, linkedDeals, matchesDealChanges, newDealTopic, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=13";
 
+import {fillCenters} from "./center-select.js?v=1";
+
 (() => {
   "use strict";
   const $ = id => document.getElementById(id);
@@ -1070,7 +1072,11 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     editing = {kind,item,costPeriod}; $("editError").textContent=""; $("history").hidden=true; $("history").innerHTML="";
     const d = item || defaults, historical = isHistorical();
     $("editorTitle").textContent = `${item ? '' : 'Новое: '}${kinds[kind]}${historical ? ' · просмотр' : ''}`;
-    let fields = field("name","Название",d.name,{required:true,full:true,readonly:d.company || Boolean(d.team_role),extra:'maxlength="250"'});
+    const chooseCenter = kind === "team" && !d.team_role && !costPeriod && !historical;
+    let fields = chooseCenter
+      ? field("center_id","Название команды (центр затрат)","",{required:true,full:true,choices:[],
+          note:'<a href="/year-model/cost-centers" target="_blank" rel="noopener">Открыть справочник «Центры затрат»</a>'})
+      : field("name","Название",d.name,{required:true,full:true,readonly:d.company || Boolean(d.team_role),extra:'maxlength="250"'});
     if (kind === "direction") {
       fields += field("target",d.company ? "Собственная цель компании, млн ₽" : "Целевая выручка, млн ₽", editAmount(d.target), {required:true,full:true,extra:'inputmode="decimal"',note:d.company ? "При консолидации к ней добавляются цели всех направлений." : ""});
     } else {
@@ -1128,6 +1134,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     }
     if (item) fields += `<p class="version-note">Версия ${item.revision} · ${timestamp(item.recorded_at)} (Самара)<br>${esc(item.actor)}</p>`;
     $("editFields").innerHTML=fields;
+    if (chooseCenter) fillCenters($("editForm").elements.center_id, d.center_id, $("editError"));
     $("deleteItem").hidden=!item || d.company || historical || Boolean(d.team_role) || Boolean(costPeriod);
     $("historyButton").hidden=!item;
     $("saveItem").hidden=historical;
@@ -1154,6 +1161,7 @@ import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, 
     if (kind === "decision") data.adjust_revenue=$("editForm").elements.adjust_revenue.checked;
     if ($("editForm").elements.copy_forward) data.copy_forward=$("editForm").elements.copy_forward.checked;
     if (costPeriod) Object.assign(data,{name:item.name,direction_id:item.direction_id});
+    if (costPeriod && item.center_id) data.center_id = item.center_id;
     if (costPeriod?.month) data.cost_month=costPeriod.month;
     try {
       await writeItem(kind, item, data, deleted);
