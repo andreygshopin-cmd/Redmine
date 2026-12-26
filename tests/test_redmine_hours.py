@@ -3,6 +3,7 @@ from threading import Event
 from unittest.mock import MagicMock
 
 import pytest
+from requests import Timeout
 
 from src.redmine import capture_bitrix_snapshots as jobs, redmine_hours as hours
 from src.redmine.config import Config
@@ -28,6 +29,8 @@ def page(rows, total, offset=0):
 @pytest.fixture
 def redmine(monkeypatch):
     monkeypatch.setattr(hours, "getSnapshotBusinessDate", lambda: DAY)
+    monkeypatch.setattr(hours, "sleep", lambda _: None)
+    monkeypatch.setattr(hours, "_manual_status", {"state": "idle"})
     monkeypatch.setattr(hours, "loadConfig", lambda: Config(redmineUrl="https://example.org/redmine/", apiKey="test"))
     session = MagicMock()
     session.__enter__.return_value = session
@@ -38,15 +41,23 @@ def redmine(monkeypatch):
 def test_report_from_january_through_today_grouped_by_id_and_mailed(environment, redmine, deliveries):
     client, _, _ = environment
     assert client.get(API).json()["dates"] == []
-    redmine.get.side_effect = [page([entry(1), entry(2, amount="0.35", spent=DAY.isoformat())], 4),
-                               page([entry(3, user=2), entry(4, project=4)], 4, 2)]
+    redmine.get.side_effect = [page([entry(1)], 3), page([entry(3, user=2), entry(4, project=4)], 3, 1),
+                               *[page([], 0) for _ in range(10)],
+                               page([entry(2, amount="0.35", spent=DAY.isoformat())], 1)]
     result = hours.capture_hours()
     assert result["total_hours"] == "4.10"
     assert result["hours_projects"] == result["hours_users"] == 2
-    for call, offset in zip(redmine.get.call_args_list, (0, 2), strict=True):
+    calls = redmine.get.call_args_list
+    assert len(calls) == 13
+    assert [call.kwargs["params"]["from"] for call in calls[1:]] == [f"2026-{m:02d}-01" for m in range(1, 13)]
+    assert calls[0].kwargs["params"]["to"] == "2026-01-31"
+    assert calls[2].kwargs["params"]["to"] == "2026-02-28"
+    assert calls[-1].kwargs["params"]["to"] == DAY.isoformat()
+    for index, call in enumerate(calls):
         assert call.args[0] == "https://example.org/redmine/time_entries.json"
         params = call.kwargs["params"]
-        assert (params["from"], params["to"], params["offset"]) == ("2026-01-01", DAY.isoformat(), offset)
+        assert params["offset"] == (1 if index == 1 else 0)
+        assert params["limit"] == 100
         assert "project_id" not in params
     assert len(deliveries) == 1
     assert "Redmine: Успешно" in deliveries[0][1]
@@ -59,13 +70,17 @@ def test_report_from_january_through_today_grouped_by_id_and_mailed(environment,
 
 def test_same_day_replaces_atomically_and_new_year_preserves_history(environment, redmine, deliveries, monkeypatch):
     client, _, _ = environment
-    redmine.get.side_effect = [page([entry(1)], 1), page([entry(2, amount=4)], 1),
-                               page([entry(4)], 2), page([], 2, 1), page([], 0)]
+    empty = [page([], 0)] * 11
+    redmine.get.side_effect = [page([entry(1)], 1), *empty, page([entry(2, amount=4)], 1), *empty,
+                               *([page([entry(4)], 2), page([], 2, 1)] * 4), page([], 0)]
     hours.capture_hours()
     hours.capture_hours()
     with pytest.raises(ValueError):
         hours.capture_hours()
     assert "Ошибка" in deliveries[-1][1]
+    assert len(deliveries) == 3
+    for detail in ("Месяц 01.2026", "попытка 4/4", "Позиция: 1", "ожидалось 2", "Получено в пакете: 0"):
+        assert detail in deliveries[-1][2]
     assert client.get(API).json()["items"][0]["hours"] == "4"
     monkeypatch.setattr(hours, "getSnapshotBusinessDate", lambda: date(2027, 1, 1))
     hours.capture_hours()
@@ -76,7 +91,7 @@ def test_same_day_replaces_atomically_and_new_year_preserves_history(environment
 
 @pytest.mark.parametrize("last", [entry(1), entry(2, spent="2025-12-31"), entry(2, spent="2026-12-26")])
 def test_reject_repeated_and_out_of_range_entries(redmine, last):
-    redmine.get.side_effect = [page([entry(1)], 2), page([last], 2, 1)]
+    redmine.get.side_effect = [page([entry(1)], 2), page([last], 2, 1)] * 4
     with pytest.raises(ValueError):
         hours.read_hours(redmine, "https://example.org", DAY)
 
@@ -87,7 +102,7 @@ def test_centers_merge_and_match_without_touching_snapshots(environment, redmine
     assert 'href="/year-model/redmine"' in client.get("/year-model").text
     assert client.get("/year-model/redmine").status_code == 200
     assert client.get("/year-model/redmine/centers").status_code == 200
-    redmine.get.return_value = page([entry(1)], 1)
+    redmine.get.side_effect = [page([entry(1)], 1), *[page([], 0) for _ in range(11)]]
     hours.capture_hours()
     assert client.get(url).json() == {"items": [], "projects": ["Project 3"]}
     a = {"project": "Project 3", "center": "One"}
@@ -108,6 +123,67 @@ def test_centers_merge_and_match_without_touching_snapshots(environment, redmine
     for endpoint in (API, url, "/year-model/redmine", "/year-model/redmine/centers"):
         assert client.get(endpoint).status_code == 403
     assert client.put(url, json={"items": [a]}).status_code == 403
+
+
+@pytest.mark.parametrize("failure", [
+    page([], 2, 1), page([], 3, 1), page([], 2, 0), page([entry(2), entry(3)], 2, 1),
+    page(None, 2, 1), MagicMock(status_code=503), Timeout("secret"),
+])
+def test_retry_only_failed_month_and_discard_partial_rows(redmine, failure):
+    jan = entry(1, spent="2024-01-31")
+    feb = entry(2, spent="2024-02-29")
+    redmine.get.side_effect = [page([jan], 1), page([feb], 2), failure, page([feb], 1), page([], 0)]
+    progress = []
+    items, count = hours.read_hours(redmine, "https://example.org", date(2024, 3, 1), progress.append)
+    assert count == 2 and len(items) == 1 and items[0]["hours"] == 2.5
+    calls = [call.kwargs["params"] for call in redmine.get.call_args_list]
+    assert [(call["to"], call["offset"]) for call in calls] == [
+        ("2024-01-31", 0), ("2024-02-29", 0), ("2024-02-29", 1), ("2024-02-29", 0), ("2024-03-01", 0)]
+    assert "02.2024, попытка 2/4" in progress[3]
+
+
+def test_no_duplicate_ids_between_months(redmine):
+    redmine.get.side_effect = [page([entry(1)], 1)] + [page([entry(1, spent="2026-02-01")], 1)] * 4
+    with pytest.raises(hours.HoursPageError, match="Повтор записи"):
+        hours.read_hours(redmine, "https://example.org", DAY)
+
+
+def test_manual_capture_only_admin_and_independent_of_bitrix(environment, redmine, deliveries, monkeypatch):
+    client, user, _ = environment
+    url = API + "/capture"
+    for role in ("CFO", "Finance"):
+        user["roles"] = [role]
+        assert 'id="capture"' not in client.get("/year-model/redmine").text
+        assert client.post(url).status_code == client.get(url).status_code == 403
+    user["roles"] = ["Admin"]
+    user["must_change_password"] = True
+    assert client.post(url).status_code == 403
+    user["must_change_password"] = False
+    assert client.post(url, headers={"Origin": "https://other.test"}).status_code == 403
+    assert client.post(url, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert 'id="capture"' in client.get("/year-model/redmine").text
+    assert 'id="capture"' not in client.get("/year-model/redmine/centers").text
+    assert client.get(url).json()["state"] == "idle"
+    crm = MagicMock()
+    monkeypatch.setattr(jobs, "runBitrixSnapshotCaptureJob", crm)
+    redmine.get.side_effect = [MagicMock(status_code=401), page([entry(1)], 2), page([], 2, 1),
+                               page([entry(1)], 1), *[page([], 0) for _ in range(11)]]
+    assert client.post(url).status_code == 202
+    assert redmine.get.call_count == 1
+    assert "HTTP 401" in client.get(url).json()["message"]
+    assert client.post(url).json()["state"] == "running"
+    status = client.get(url).json()
+    assert status["state"] == "done" and status["result"]["time_entries"] == 1
+    assert client.get(API).json()["items"][0]["hours"] == "1.25"
+    assert len(deliveries) == 2 and "Успешно" in deliveries[-1][1]
+    crm.assert_not_called()
+
+
+def test_manual_capture_cannot_be_started_twice(redmine):
+    tasks = MagicMock()
+    assert hours.start_manual_capture(tasks)["state"] == "running"
+    assert hours.start_manual_capture(tasks)["state"] == "running"
+    tasks.add_task.assert_called_once()
 
 
 @pytest.mark.parametrize("failure", [None, "bitrix", "redmine"])

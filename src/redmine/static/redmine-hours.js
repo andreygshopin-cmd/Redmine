@@ -178,4 +178,38 @@ $("file").onchange = async () => {
   try { await save(await readProjectCenters(file),false); }
   catch (error) { notify(error.message); }
 };
-load();
+async function capture(start = false) {
+  const button = $("capture"), progress = $("progress");
+  button.disabled = true;
+  try {
+    const status = await request(api+"/capture",start ? {method:"POST"} : {});
+    if (status.state === "running") {
+      progress.hidden = false;
+      progress.textContent = status.message;
+      setTimeout(()=>capture(),3000);
+      return;
+    }
+    progress.hidden = true;
+    if (status.state === "error") notify(status.message);
+    if (status.state === "done") {
+      const result = status.result;
+      if (start || progress.textContent) await load(result.captured_for_date);
+      progress.hidden = false;
+      progress.textContent = `Последний ручной срез: ${displayDate(result.captured_for_date)}. Записей времени: ${result.time_entries}. Всего часов: ${fmt.format(result.total_hours)}.`;
+    }
+  } catch (error) {
+    progress.hidden = true;
+    notify(error.message);
+  }
+  button.disabled = false;
+}
+
+load().then(()=>{
+  if (!$("capture")) return;
+  $("capture").onclick = ()=>{
+    if (!confirm("Получить срез времени Redmine за текущий год? Срез за сегодня будет заменён после успешной загрузки. Подписчики получат итоговое письмо.")) return;
+    notify("");
+    capture(true);
+  };
+  capture();
+});

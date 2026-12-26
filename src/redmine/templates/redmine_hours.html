@@ -7,7 +7,7 @@
   <style></style>
   <link rel="stylesheet" href="/static/year-model.css?v=51">
   <link rel="stylesheet" href="/static/redmine-hours.css?v=1">
-  <script type="module" src="/static/redmine-hours.js?v=1"></script>
+  <script type="module" src="/static/redmine-hours.js?v=2"></script>
 </head>
 <body data-mode="{{mode}}">
   <header class="topbar">
@@ -20,6 +20,7 @@
   <main>
     <section class="toolbar">
       <label class="field hours">Дата среза<select id="dates" disabled></select></label>
+      <!-- capture-hours -->
       <label class="field search">Поиск<input id="search" type="search" placeholder="Проект, пользователь или центр затрат"></label>
       <label class="unmapped hours"><input type="checkbox" id="missing"> Без центра затрат</label>
       <button class="button primary centers" id="add" disabled>Добавить привязку</button>
@@ -28,6 +29,7 @@
     </section>
     <p class="centers hint">В файле .xlsx нужны столбцы «Проект» и «Центр затрат для проекта». Импорт обновит только указанные проекты.</p>
     <p id="status" role="status">Загрузка…</p>
+    <p id="progress" class="hint" role="status" hidden></p>
     <p id="notice" role="alert" hidden></p>
     <div class="results" hidden>
       <table>

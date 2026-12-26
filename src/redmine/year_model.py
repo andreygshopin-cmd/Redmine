@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import Depends, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
@@ -702,11 +702,17 @@ def register_year_model(app, require_user, has_roles, render_html):
     def model(year: int | None = Query(None, ge=2000, le=2100), as_of: date | None = None, confidence: str | None = None, without_crm: bool = False):
         return query_model(year, as_of, confidence, without_crm)
 
-    @app.get("/year-model/redmine", dependencies=[Depends(access)])
-    @app.get("/year-model/redmine/centers", dependencies=[Depends(access)])
-    def redmine_page(request: Request):
+    def can_capture_hours(user):
+        return not user.get("must_change_password") and has_roles(user, ("Admin",))
+
+    @app.get("/year-model/redmine")
+    @app.get("/year-model/redmine/centers")
+    def redmine_page(request: Request, user=Depends(access)):
         centers = request.url.path.endswith("/centers")
         html = TEMPLATE.with_name("redmine_hours.html").read_text(encoding="utf-8")
+        if not centers and can_capture_hours(user):
+            html = html.replace("<!-- capture-hours -->",
+                                '<button class="button primary" id="capture" disabled>Получить срез Redmine</button>')
         response = render_html(html.replace("{{title}}", "Центры затрат" if centers else "Данные Redmine")
                                .replace("{{mode}}", "centers" if centers else "hours"))
         response.headers["Cache-Control"] = "private, no-store"
@@ -718,6 +724,18 @@ def register_year_model(app, require_user, has_roles, render_html):
             return redmine_hours.get_report(day)
         except LookupError as error:
             raise HTTPException(404, str(error)) from error
+
+    @app.post("/api/year-model/redmine/capture", status_code=202)
+    def capture_redmine_hours(request: Request, tasks: BackgroundTasks, user=Depends(access)):
+        if not can_capture_hours(user) or request.headers.get("sec-fetch-site") == "cross-site":
+            raise HTTPException(403, "Недопустимый запрос")
+        return redmine_hours.start_manual_capture(tasks)
+
+    @app.get("/api/year-model/redmine/capture")
+    def redmine_capture_status(user=Depends(access)):
+        if not can_capture_hours(user):
+            raise HTTPException(403, "Недопустимый запрос")
+        return redmine_hours.manual_status()
 
     @app.get("/api/year-model/redmine/centers", dependencies=[Depends(access)])
     def project_centers():

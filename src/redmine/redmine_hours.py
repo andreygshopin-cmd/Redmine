@@ -1,18 +1,19 @@
 """Year-to-date hours by Redmine project and user, independent of tracked issue snapshots."""
 
+from calendar import monthrange
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from threading import Lock
+from time import sleep
 
-from requests.adapters import HTTPAdapter
+from requests import RequestException
 from sqlalchemy import Column, Date, DateTime, Integer, JSON, MetaData, String, Table, delete, insert, select, text
-from urllib3.util.retry import Retry
 
 from . import db
 from .config import loadConfig
 from .dates import getSnapshotBusinessDate
 from .redmine_client import buildSession
-from .sync_notifications import notify_sync
+from .sync_notifications import notify_sync, safe_error
 
 
 metadata = MetaData()
@@ -52,57 +53,125 @@ def project_key(name):
     return " ".join(name.split()).casefold()
 
 
-def read_hours(session, url, day):
-    start = day.replace(month=1, day=1)
+PAGE_SIZE = 100
+MONTH_RETRIES = 3
+
+
+class HoursPageError(ValueError):
+    """A failed month can be discarded and fetched again from offset zero."""
+
+
+def _read_month(session, url, start, end, previous_ids, progress):
     totals, seen = {}, set()
     expected = None
     while expected is None or len(seen) < expected:
         offset = len(seen)
-        response = session.get(url.rstrip("/") + "/time_entries.json", params={
-            "from": start.isoformat(), "to": day.isoformat(), "sort": "id:asc",
-            "limit": 100, "offset": offset,
-        }, timeout=(10, 90), allow_redirects=False)
-        response.raise_for_status()
+        if progress:
+            progress(offset, expected)
+        total = actual_offset = received = None
+
+        def problem(reason):
+            return (f"{reason} Позиция: {offset}, ответ: {actual_offset if actual_offset is not None else 'нет'}. "
+                    f"Записей за месяц: ожидалось {expected if expected is not None else 'неизвестно'}, "
+                    f"Redmine указал {total if total is not None else 'неизвестно'}. "
+                    f"Получено в пакете: {received if received is not None else 'нет данных'}.")
+
+        try:
+            response = session.get(url.rstrip("/") + "/time_entries.json", params={
+                "from": start.isoformat(), "to": end.isoformat(), "sort": "id:asc",
+                "limit": PAGE_SIZE, "offset": offset,
+            }, timeout=(10, 90), allow_redirects=False)
+        except RequestException as error:
+            raise HoursPageError(problem(f"Сбой запроса Redmine ({type(error).__name__}).")) from None
         if response.status_code != 200:
-            raise ValueError("Не удалось открыть API учёта времени Redmine.")
-        page = response.json(parse_float=Decimal)
-        rows = page["time_entries"]
+            message = problem(f"Redmine вернул HTTP {response.status_code}.")
+            if response.status_code in (408, 429) or response.status_code >= 500:
+                raise HoursPageError(message)
+            raise ValueError(f"Месяц {start:%m.%Y}. {message}")
+        try:
+            page = response.json(parse_float=Decimal)
+            rows = page["time_entries"]
+            total = int(page["total_count"])
+            actual_offset = int(page["offset"])
+        except (KeyError, ValueError, TypeError):
+            raise HoursPageError(problem("Неверный формат ответа Redmine.")) from None
+        if not isinstance(rows, list):
+            raise HoursPageError(problem("Нет списка записей времени."))
+        received = len(rows)
         if expected is None:
-            expected = int(page["total_count"])
-        if (not isinstance(rows, list) or int(page["total_count"]) != expected
-                or int(page["offset"]) != offset or offset + len(rows) > expected
-                or (not rows and offset < expected)):
-            raise ValueError("Состав записей времени изменился или Redmine вернул неполную страницу.")
+            expected = total
+        if total != expected:
+            raise HoursPageError(problem("Изменилось число записей времени."))
+        if actual_offset != offset:
+            raise HoursPageError(problem("Неверная позиция пакета."))
+        if offset + received > expected:
+            raise HoursPageError(problem("Получено больше записей, чем заявлено."))
+        if not rows and offset < expected:
+            raise HoursPageError(problem("Пустой пакет до конца выгрузки."))
         for row in rows:
-            entry_id = int(row["id"])
-            if entry_id in seen or not start <= date.fromisoformat(row["spent_on"]) <= day:
-                raise ValueError("Redmine вернул повтор или запись вне периода отчёта.")
+            try:
+                entry_id = int(row["id"])
+                spent = date.fromisoformat(row["spent_on"])
+                project, user = row["project"], row["user"]
+                key = (int(project["id"]), int(user["id"]))
+                names = project["name"].strip(), user["name"].strip()
+                amount = Decimal(str(row["hours"]))
+            except (KeyError, TypeError, AttributeError, ValueError, InvalidOperation):
+                raise HoursPageError(problem("Некорректная запись времени.")) from None
+            if entry_id in seen or entry_id in previous_ids:
+                raise HoursPageError(problem(f"Повтор записи времени №{entry_id}."))
+            if not start <= spent <= end:
+                raise HoursPageError(problem(f"Дата записи №{entry_id} вне периода {start}..{end}."))
+            if not amount.is_finite() or not all(names):
+                raise HoursPageError(problem(f"В записи №{entry_id} нет проекта, пользователя или времени."))
             seen.add(entry_id)
-            project, user = row["project"], row["user"]
-            key = (int(project["id"]), int(user["id"]))
             item = totals.setdefault(key, {
-                "project_id": key[0], "project": project["name"].strip(),
-                "user_id": key[1], "user": user["name"].strip(), "hours": Decimal(0),
+                "project_id": key[0], "project": names[0],
+                "user_id": key[1], "user": names[1], "hours": Decimal(0),
             })
-            amount = Decimal(str(row["hours"]))
-            if not amount.is_finite() or not item["project"] or not item["user"]:
-                raise ValueError("В записи Redmine отсутствует проект, пользователь или время.")
             item["hours"] += amount
         if offset % 5000 == 0 or len(seen) == expected:
-            print(f"Redmine hours: {len(seen)} / {expected}", flush=True)
+            print(f"Redmine hours: {start:%Y-%m} {len(seen)} / {expected}", flush=True)
+    return totals, seen
+
+
+def read_hours(session, url, day, progress=None):
+    totals, seen = {}, set()
+    for month in range(1, day.month + 1):
+        start = day.replace(month=month, day=1)
+        end = day if month == day.month else start.replace(day=monthrange(day.year, month)[1])
+        for attempt in range(1, MONTH_RETRIES + 2):
+            label = f"Месяц {start:%m.%Y}, попытка {attempt}/{MONTH_RETRIES + 1}."
+
+            def report(offset, expected):
+                progress(f"{label} Загружено: {offset}" + (f" из {expected}" if expected is not None else "") + ".")
+
+            try:
+                items, ids = _read_month(session, url, start, end, seen, report if progress else None)
+                break
+            except HoursPageError as error:
+                print(f"Redmine hours: {label} {error}", flush=True)
+                if attempt > MONTH_RETRIES:
+                    raise HoursPageError(f"{label} {error}") from None
+                sleep(2 ** (attempt - 1))
+
+        # Never merge a partial attempt into the annual totals.
+        seen.update(ids)
+        for key, item in items.items():
+            if key in totals:
+                item["hours"] += totals[key]["hours"]
+            totals[key] = item
     return list(totals.values()), len(seen)
 
 
 @notify_sync("Redmine", "Затраченное время с начала года")
-def capture_hours():
+def capture_hours(progress=None):
     config = loadConfig()
     if not config.redmineUrl or not config.apiKey:
         raise RuntimeError("Не настроены REDMINE_URL и REDMINE_API_KEY.")
     day = getSnapshotBusinessDate()
     with buildSession(config.apiKey) as session:
-        retry = Retry(total=3, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504))
-        session.mount("https://", HTTPAdapter(max_retries=retry))
-        items, count = read_hours(session, config.redmineUrl, day)
+        items, count = read_hours(session, config.redmineUrl, day, progress)
     hours = sum((item["hours"] for item in items), Decimal(0))
     for item in items:
         item["hours"] = str(item["hours"])
@@ -116,6 +185,39 @@ def capture_hours():
         "time_entries": count, "hours_projects": len({r["project_id"] for r in items}),
         "hours_users": len({r["user_id"] for r in items}), "total_hours": str(hours),
     }
+
+
+_manual_lock = Lock()
+_manual_status = {"state": "idle"}
+
+
+def manual_status():
+    with _manual_lock:
+        return _manual_status.copy()
+
+
+def start_manual_capture(tasks):
+    with _manual_lock:
+        if _manual_status["state"] != "running":
+            _manual_status.clear()
+            _manual_status.update(state="running", message="Начинаю загрузку Redmine…")
+            tasks.add_task(_run_manual_capture)
+        return _manual_status.copy()
+
+
+def _run_manual_capture():
+    def progress(message):
+        with _manual_lock:
+            _manual_status.update(message=message)
+
+    try:
+        result = capture_hours(progress=progress)
+    except Exception as error:
+        with _manual_lock:
+            _manual_status.update(state="error", message=safe_error(error))
+    else:
+        with _manual_lock:
+            _manual_status.update(state="done", result=result)
 
 
 def get_report(day=None):
