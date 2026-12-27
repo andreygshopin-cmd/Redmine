@@ -232,6 +232,26 @@ function projectCenters(sheet, strings) {
 
 export const readProjectCenters = file => readWorkbook(file, projectCenters);
 
+export function payrollImportFiles(files, year) {
+  const byMonth = new Map();
+  for (const file of files) {
+    // Both the supplied YearModel files and downloaded templates end in month_year.
+    const match = file.name.match(/(?:^|[^\d])(\d{1,2})[_. -]+(\d{4})(?:\s*\(\d+\))?\.xlsx$/i);
+    const month = Number(match?.[1]);
+    if (!(month >= 1 && month <= 12)) {
+      throw Error("Не удалось определить месяц и год в имени «" + file.name + "». Пример: YearModel_1_" + year + ".xlsx.");
+    }
+    if (Number(match[2]) !== year) {
+      throw Error("В имени «" + file.name + "» указан " + match[2] + " год, а на форме выбран " + year + ".");
+    }
+    if (byMonth.has(month)) {
+      throw Error("За один месяц выбраны два файла: «" + byMonth.get(month).name + "» и «" + file.name + "». Оставьте один.");
+    }
+    byMonth.set(month, file);
+  }
+  return [...byMonth].sort(([a],[b]) => a - b).map(([month,file]) => ({month,file}));
+}
+
 export async function readWorkbook(file, parse = table) {
   if (!/\.xlsx$/i.test(file.name) || file.size > 5 * 1024 * 1024) throw Error("Выберите файл .xlsx до 5 МБ.");
   try {

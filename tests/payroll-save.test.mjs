@@ -5,6 +5,7 @@ import {readFileSync} from "node:fs";
 import {createRequire} from "node:module";
 import test from "node:test";
 import {newKeyFile, readKeyFile, reveal} from "../src/redmine/static/payroll-crypto.js";
+import {payrollImportFiles} from "../src/redmine/static/payroll-xlsx.js";
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -89,6 +90,90 @@ async function payrollPage(t) {
 }
 
 const browserTest = {skip: !chromium && "Requires Playwright and Chrome"};
+
+function monthFile(month, buffer, year = 2027) {
+  return {name:`YearModel_${month}_${year}.xlsx`,mimeType:"application/octet-stream",buffer};
+}
+
+test("import periods come from valid, unique file names and are ordered numerically", () => {
+  const files = [monthFile(12),monthFile(2),{name:"Шаблон_YearModel_01_2027 (1).XLSX"},monthFile(10)];
+  assert.deepEqual(payrollImportFiles(files,2027).map(i=>i.month),[1,2,10,12]);
+  for (const name of ["YearModel_2027.xlsx","test.xlsx","YearModel_13_2027.xlsx","0_2027.xlsx","001_2027.xlsx"]) {
+    assert.throws(()=>payrollImportFiles([{name}],2027),/определить месяц и год/);
+  }
+  assert.throws(()=>payrollImportFiles([monthFile(1),monthFile("01")],2027),/два файла/);
+  assert.throws(()=>payrollImportFiles([monthFile(1,null,2026)],2027),/2026.*2027/);
+});
+
+test("bulk import reads in month order, previews teams once and saves all months together", browserTest, async t => {
+  const {page,server,state,key} = await payrollPage(t);
+  const workbook = filledTemplate(await downloadTemplate(page));
+  assert.equal(await page.locator("#file").evaluate(el=>el.multiple),true);
+  const files = [10,2,1].map(m=>monthFile(m,workbook));
+  await page.setInputFiles("#file",files);
+  await page.waitForSelector("#teamDialog[open]");
+  assert.equal(await page.inputValue("#month"),"10");
+  assert.equal(server.writes,0);
+  await page.click("#teamSkip");
+  await page.click("#saveNow");
+  await page.waitForSelector("#state:not(.dirty)");
+  assert.equal(server.writes,1);
+  assert.deepEqual(Object.keys(await reveal(state,await readKeyFile(key))),["1","2","10"]);
+  const prompt = page.waitForEvent("dialog");
+  const upload = page.setInputFiles("#file",files);
+  const dialog = await prompt;
+  assert.match(dialog.message(),/январь, февраль, октябрь/);
+  await dialog.dismiss();
+  await upload;
+  assert.equal(await page.isDisabled("#save"),true);
+});
+
+test("a bad period or unreadable workbook leaves the entire selection unapplied", browserTest, async t => {
+  const {page,server} = await payrollPage(t);
+  const book = filledTemplate(await downloadTemplate(page));
+  const good = monthFile(1,book);
+  const wrongYear = monthFile(2,book,2026);
+  for (const [files,reason] of [
+    [[wrongYear],/2026.*2027/],
+    [[good,wrongYear],/2026.*2027/],
+    [[good,monthFile("01",book)],/два файла/],
+    [[monthFile(3,Buffer.from("invalid")),good],/YearModel_3_2027.*прочитать книгу/],
+  ]) {
+    await page.setInputFiles("#file",files);
+    await page.waitForSelector("#upload:enabled");
+    assert.match(await page.innerText("#message.error"),reason);
+    assert.equal(await page.inputValue("#month"),"1");
+    assert.equal(await page.isDisabled("#save"),true);
+    assert.equal(await page.isDisabled("#removeMonth"),true);
+    assert.equal(await page.locator("dialog[open]").count(),0);
+  }
+  assert.equal(server.writes,0);
+});
+
+test("a single month mismatch can be cancelled or resolved using either month", browserTest, async t => {
+  const {page,key,state} = await payrollPage(t);
+  const file = monthFile(2,filledTemplate(await downloadTemplate(page)));
+  const select = async () => {
+    await page.setInputFiles("#file",file);
+    await page.waitForSelector("#importMonthDialog[open]");
+    assert.match(await page.innerText("#useFormMonth"),/Январь/);
+    assert.match(await page.innerText("#useFileMonth"),/Февраль/);
+  };
+  await select();
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#upload:enabled");
+  assert.equal(await page.isDisabled("#save"),true);
+  for (const [choice,month] of [["#useFormMonth","1"],["#useFileMonth","2"]]) {
+    await select();
+    await page.click(choice);
+    await page.click("#teamSkip");
+    assert.equal(await page.inputValue("#month"),month);
+    await page.click("#saveNow");
+    await page.waitForSelector("#state:not(.dirty)");
+  }
+  assert.deepEqual(Object.keys(await reveal(state,await readKeyFile(key))),["1","2"]);
+});
+
 test("CFO previews and publishes Redmine hours without transmitting employee names or rates", browserTest, async t => {
   const {page,server} = await payrollPage(t);
   server.transfers = {day:"2027-01-31",centers:{demo:"one"},token:"test",rows:[
@@ -96,7 +181,7 @@ test("CFO previews and publishes Redmine hours without transmitting employee nam
   ],teams:[{direction_id:"one",direction:"A",name:"Отдали другим направлениям",role:"staff_given",rubles:Array(14).fill(0)},
     {direction_id:"two",direction:"B",name:"Сотрудники с других направлений",role:"staff_received",rubles:Array(14).fill(0)}]};
   const buffer = filledTemplate(await downloadTemplate(page));
-  await page.setInputFiles("#file",{name:"test.xlsx",mimeType:"application/octet-stream",buffer});
+  await page.setInputFiles("#file",monthFile(1,buffer));
   await page.waitForSelector("#teamDialog[open]");
   assert.match(await page.innerText("#transferSummary"),/31.01.2027/);
   const rows = await page.locator("#teamPreview tr:visible .difference").allTextContents();
@@ -111,7 +196,7 @@ test("offer to save salary edits separately from publishing team costs", browser
   const {page, server, key, state} = await payrollPage(t);
   const prompt = page.locator("#saveDialog[open]");
   const template = await downloadTemplate(page);
-  await page.setInputFiles("#file",{name:"test.xlsx",mimeType:"application/octet-stream",buffer:filledTemplate(template)});
+  await page.setInputFiles("#file",monthFile(1,filledTemplate(template)));
   await page.waitForSelector("#teamDialog[open]");
   assert.equal(await prompt.count(),0);
   await page.click("#teamSkip");
@@ -168,7 +253,7 @@ test("duplicate upload warns in the overview and Excel; deleting a month restore
     await page.waitForSelector("#state:not(.dirty)");
   };
   const upload = async () => {
-    await page.setInputFiles("#file",{name:"test.xlsx",mimeType:"application/octet-stream",buffer:workbook});
+    await page.setInputFiles("#file",monthFile(await page.inputValue("#month"),workbook));
     await page.click("#teamSkip");
     await save();
   };

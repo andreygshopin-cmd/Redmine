@@ -12,7 +12,9 @@ p{font-size:15px;margin:14px 0 20px}
 small{display:block;font-size:13px;border-top:1px solid var(--line);padding-top:14px;margin-top:22px}
 .top-controls{margin-bottom:14px}
 #message{flex:1;min-width:175px;color:#375d77}
-#message.error{color:#aa2e25;font-weight:600}
+#message.error{color:#aa2e25;font-weight:600;overflow-wrap:anywhere}
+#importMonthDialog{overflow:auto}
+#importMonthDialog .button{white-space:normal}
 #state{font-size:13px;color:#27684c;background:#e4f5ee;padding:5px 10px;border-radius:6px}
 #state.dirty{color:#924908;background:#fff0d6}
 .controls{align-items:flex-end}

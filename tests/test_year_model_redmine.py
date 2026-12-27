@@ -86,7 +86,7 @@ def test_old_report_does_not_spread_annual_hours(environment, source):
 def test_hours_exclusions_use_snapshot_year_and_match_transfer_mapping(environment, source):
     client, user, _ = environment
     api = "/api/year-model/redmine"
-    assert 'id="excluded"' in client.get("/year-model/redmine").text
+    assert 'id="excluded" checked' in client.get("/year-model/redmine").text
     assert 'id="checkPayroll"' in client.get("/year-model/redmine").text
     user["roles"] = ["Finance"]
     assert 'id="checkPayroll"' not in client.get("/year-model/redmine").text

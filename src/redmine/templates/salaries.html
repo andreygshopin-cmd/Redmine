@@ -45,7 +45,7 @@
           <label class="field">Месяц<select id="month" data-month="{{month}}" autocomplete="off"></select></label>
           <label class="field">Рабочие часы<input id="hours" inputmode="decimal" autocomplete="off"></label>
           <button class="button" id="upload">Импорт из Excel</button>
-          <input type="file" id="file" accept=".xlsx" hidden autocomplete="off">
+          <input type="file" id="file" accept=".xlsx" multiple hidden autocomplete="off">
           <button class="button primary" id="save" disabled>Сохранить</button>
           <button class="button" id="cancel" disabled>Отменить изменения</button>
           <div class="line excel-actions">
@@ -65,7 +65,9 @@
         <details>
           <summary>Как заполняются месяцы и рассчитываются затраты</summary>
           <ul>
-            <li>Нажмите «Скачать шаблон» и заполните его с третьей строки. Выберите месяц и загрузите .xlsx до 5 МБ. В первой строке указаны группы затрат, во второй — названия столбцов. Сотрудники сопоставляются по ФИО.</li>
+            <li>Нажмите «Скачать шаблон» и заполните его с третьей строки. В первой строке указаны группы затрат, во второй — названия столбцов. Сотрудники сопоставляются по ФИО.</li>
+            <li>В «Импорт из Excel» выберите один или несколько файлов до 5 МБ каждый. Укажите месяц и год в названии, например YearModel_1_{{year}}.xlsx. Год должен совпадать с годом формы. Для каждого месяца выберите только один файл.</li>
+            <li>Несколько файлов загружаются от раннего месяца к позднему. Если в единственном файле месяц отличается от выбранного на форме, можно выбрать, за какой месяц загрузить данные. При ошибке в любом файле весь набор останется незагруженным.</li>
             <li>Красные «Excel» и ноль в строке зарплат означают, что сумма зарплат за загруженный месяц равна нулю. Проверьте, не загружен ли один и тот же файл дважды.</li>
             <li>«Удалить месяц» очищает загрузку и ручные правки выбранного месяца. Другие загрузки и накладные соседних лет сохраняются. Вместо удалённого факта может появиться прогноз. До сохранения можно отменить изменения за год.</li>
             <li>В таблице «Сотрудники» названия отделов выделены жирным. Это строки, где не заполнено «ФИО в Redmine».</li>
@@ -120,7 +122,7 @@
           </div>
           <label class="inline"><input type="checkbox" id="expand" autocomplete="off">Все показатели за год</label>
         </div>
-        <div id="empty">Выберите месяц и нажмите «Импорт из Excel».</div>
+        <div id="empty">Нажмите «Импорт из Excel» и выберите файлы за нужные месяцы.</div>
         <div id="gridWrap" hidden>
           <div class="scroll grid" id="grid" tabindex="0" role="region" aria-label="Зарплаты сотрудников по месяцам">
             <table id="employees"></table>
@@ -130,6 +132,14 @@
       </section>
     </div>
   </main>
+  <dialog id="importMonthDialog" aria-labelledby="importMonthTitle">
+    <div class="dialog-heading"><h2 id="importMonthTitle">За какой месяц загрузить зарплаты?</h2></div>
+    <form method="dialog" class="dialog-actions">
+      <button class="button" value="" autofocus>Отмена</button>
+      <button class="button" id="useFormMonth"></button>
+      <button class="button primary" id="useFileMonth"></button>
+    </form>
+  </dialog>
   <dialog id="saveDialog" aria-labelledby="saveTitle" aria-describedby="saveContext saveHint">
     <div class="dialog-heading"><h2 id="saveTitle">Сохранить изменения зарплат за {{year}} год?</h2></div>
     <p id="saveContext" hidden></p>

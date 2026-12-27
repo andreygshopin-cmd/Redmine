@@ -1,6 +1,6 @@
 import {MONTHS, SOURCE, SUPPLEMENTS, calculate, chooseTransfers, decimal, prepareImport, setRate} from "./payroll-model.js";
 import {newKeyFile, readKeyFile, protect, reveal} from "./payroll-crypto.js";
-import {readWorkbook} from "./payroll-xlsx.js";
+import {payrollImportFiles, readWorkbook} from "./payroll-xlsx.js";
 import {overview, centers, employees, jumpTo, jumpToCenterColumn, installGrid} from "./payroll-tables.js";
 import {overheadField, overheadPeriods} from "./payroll-report.js";
 import {centersWorkbook, payrollTemplate, payrollWorkbook} from "./payroll-export.js";
@@ -54,6 +54,7 @@ function clearPrivate() {
   $("workspace").hidden = true;
   $("gate").hidden = false;
   for (const id of ["key","file","hours","search"]) $(id).value = "";
+  if ($("importMonthDialog").open) $("importMonthDialog").close("");
   closeRate();
   closeTeamPlan();
   closeSavePrompt();
@@ -273,12 +274,12 @@ function chooseMonth(value) {
   offerSave();
 }
 
-function askTransfer(kind, count, component) {
+function askTransfer(kind, count, component, period = month) {
   const previous = kind === "previous";
   const label = previous ? "за предыдущий год (" + (year - 1) + ")" : "на следующий год (" + (year + 1) + ")";
   const title = key => "«" + SOURCE.find(([field])=>field === key)[1] + "»";
   const formula = title(component.actual) + (previous ? " − " : " − перенос за предыдущий год − ") + title(component.paid);
-  return confirm(`${MONTHS[month-1]} ${year} · ${component.label}\nЗаполнить затраты ${label}?\n\nПодходящих строк: ${count}.\n${formula}\n\n«ОК» — заполнить для этих строк. «Отмена» — пропустить перенос.`);
+  return confirm(`${MONTHS[period-1]} ${year} · ${component.label}\nЗаполнить затраты ${label}?\n\nПодходящих строк: ${count}.\n${formula}\n\n«ОК» — заполнить для этих строк. «Отмена» — пропустить перенос.`);
 }
 
 function reviewTransfers() {
@@ -324,7 +325,7 @@ async function unlock() {
     const loaded = Object.keys(slots).filter(k => slots[k].rows);
     if (loaded.length) month = Number(loaded.at(-1));
     render();
-    message(loaded.length ? "Загружено месяцев из Excel — " + loaded.length + "." : "Выберите месяц для загрузки Excel.");
+    message(loaded.length ? "Загружено месяцев из Excel — " + loaded.length + "." : "Для импорта выберите один или несколько файлов Excel.");
   } catch {
     if (ticket !== generation) return;
     if (master) return lock();
@@ -396,35 +397,68 @@ async function publishTeams() {
   }
 }
 
+function chooseImportMonth(fileMonth) {
+  const dialog = $("importMonthDialog");
+  $("useFormMonth").textContent = "На форме: " + MONTHS[month-1];
+  $("useFormMonth").value = month;
+  $("useFileMonth").textContent = "В файле: " + MONTHS[fileMonth-1];
+  $("useFileMonth").value = fileMonth;
+  dialog.returnValue = "";
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => resolve(Number(dialog.returnValue)), {once:true});
+    dialog.showModal();
+  });
+}
+
 async function loadExcel() {
-  const file = $("file").files[0];
+  const files = Array.from($("file").files);
   $("file").value = "";
-  if (!master || busy || !file || !commitSettings()) return;
+  if (!master || busy || !files.length || !commitSettings()) return;
   const ticket = generation;
   busy = true;
   controls();
-  message("Читаем Excel в браузере…");
+  let reading = "";
   try {
-    const rows = await readWorkbook(file);
-    if (ticket !== generation) return;
-    if (slots[month]?.rows && !confirm(`Заменить загрузку за ${MONTHS[month-1].toLowerCase()} ${year}? Последующие месяцы будут пересчитаны.`)) {
+    const batch = payrollImportFiles(files, year);
+    if (batch.length === 1 && batch[0].month !== month) {
+      batch[0].month = await chooseImportMonth(batch[0].month);
+      if (ticket !== generation) return;
+      if (!batch[0].month) return message("Загрузка отменена.");
+    }
+    const replacements = batch.filter(item => slots[item.month]?.rows).map(item => MONTHS[item.month-1].toLowerCase());
+    if (replacements.length && !confirm(`Заменить данные Excel за ${year} год: ${replacements.join(", ")}? Последующие месяцы будут пересчитаны.`)) {
       message("Загрузка отменена.");
       return;
     }
-    const draft = prepareImport(year, slots, month, rows, askTransfer);
-    if (ticket !== generation || Date.now() - lastAction >= TIMEOUT) return lock();
+    // Each legacy import depends on earlier months. Commit the whole batch only after the last file succeeds.
+    let draft = slots, totalRows = 0;
+    for (const [index, {month:period, file}] of batch.entries()) {
+      reading = file.name;
+      message(`Читаем Excel: ${MONTHS[period-1]} ${year} · файл ${index+1} из ${batch.length}…`);
+      const rows = await readWorkbook(file);
+      if (ticket !== generation) return;
+      if (Date.now() - lastAction >= TIMEOUT) return lock();
+      draft = prepareImport(year, draft, period, rows, (kind,count,component) => askTransfer(kind,count,component,period));
+      totalRows += rows.length;
+    }
+    if (Date.now() - lastAction >= TIMEOUT) return lock();
+    reading = "";
     slots = draft;
+    month = batch.at(-1).month;
     dirty = true;
     $("search").value = "";
     render(true);
     if ($("grid").getBoundingClientRect().top < 0) $("grid").scrollIntoView();
-    message(`${MONTHS[month-1]} ${year} · строк из Excel — ${rows.length}.`);
+    const summary = batch.length === 1 ? `${MONTHS[month-1]} ${year}` : `${year} год · загружено месяцев: ${batch.length}`;
+    message(`${summary} · строк из Excel: ${totalRows}.`);
   } catch (error) {
-    if (ticket === generation) message(error.message || "Не удалось прочитать файл.", true);
+    if (ticket === generation) {
+      message("Импорт не выполнен. " + (reading ? "«" + reading + "»: " : "") + (error.message || "Не удалось прочитать файл."), true);
+      $("message").scrollIntoView({block:"nearest"});
+    }
     return;
   } finally {
-    busy = false;
-    controls();
+    if (ticket === generation) { busy = false; controls(); }
   }
   if (ticket === generation) await offerTeamUpdate();
 }
