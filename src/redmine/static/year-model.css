@@ -352,6 +352,16 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 #transferBody :is(th,td):last-child{width:min(14ch,30vw)}
 #transferBody .transfer-center td{background:#deebf3;color:var(--blue);font-weight:600}
 #transferBody .transfer-person td:first-child{padding-left:26px}
+#transferBody .transfer-hours{padding:3px 0 3px 6px;border:0;background:none;color:var(--blue);text-decoration:underline;text-underline-offset:3px}
+#transferBody .transfer-hours::before{content:"";display:inline-block;margin-right:6px;border:4px solid transparent;border-left:6px solid currentColor}
+#transferBody .transfer-hours[aria-expanded=true]::before{transform:rotate(90deg)}
+#transferBody .transfer-person:has([aria-expanded=true]){background:#f1f7fa}
+#transferBody .transfer-projects>td{padding:0 0 0 16px;background:#f1f7fa;border-left:3px solid #b6cedb}
+#transferBody .transfer-projects table{font-size:13px}
+#transferBody .transfer-projects table :is(th,td){padding:6px 8px;width:auto}
+#transferBody .transfer-projects th{color:var(--blue);font-weight:500}
+#transferBody .transfer-projects th:first-child{width:30%}
+#transferBody .transfer-projects th:last-child{width:min(10ch,22vw)}
 #transferTitle{overflow-wrap:anywhere}
 @media(max-width:640px),(max-height:520px){
   #transferDialog .dialog-heading{padding:10px 12px}

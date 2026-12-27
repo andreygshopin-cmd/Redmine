@@ -148,7 +148,18 @@ test("CFO can open both monthly and annual transfers grouped by the other side's
       assert.deepEqual(await page.locator("#transferBody .transfer-center td:first-child").allTextContents(),
         given ? ["Team 2"] : ["Team 0","Team 1"]);
       assert.equal(await page.locator("#transferBody .transfer-person").count(),2);
+      const toggle = page.locator("#transferBody .transfer-hours").first();
+      const rows = page.locator("#transferBody .transfer-projects:visible tbody tr");
+      assert.equal(await rows.count(),0);
+      await toggle.click();
+      assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+      assert.deepEqual(await rows.evaluateAll(rows=>rows.map(tr=>Array.from(tr.cells,td=>td.textContent))),
+        [["B","Project","2"],["C","Project","1,5"]]);
+      assert.equal(await page.innerText("#transferBody tfoot td:nth-child(2)"),"5,5");
       assert.equal((await page.innerText("#transferBody tfoot td:last-child")).replace(/\s/g,""),given ? "3900" : "-3900");
+      await toggle.click();
+      assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+      assert.equal(await rows.count(),0);
       await page.click("#transferDialog .close");
     }
   }
@@ -171,7 +182,8 @@ test("legacy transfer centers use monthly payroll locally and totals stay outsid
     const name = "Person "+i;
     slots[1].rows.push({redmine:name,center:"Team 0"});
     slots[2].rows.push({redmine:name,center:"Team 1"});
-    const periods = [1,2].map(month=>({month,name,hours:"1",rubles:month===1 ? -5 : -15,choices:["Old team"]}));
+    const periods = [1,2].map(month=>({month,name,hours:"1",rubles:month===1 ? -5 : -15,choices:["Old team"],
+      projects:[{product:"P",project:"Work "+month,hours:"1"}]}));
     return {name,hours:"2",rubles:-20,periods};
   });
   slots[1].rows.push({redmine:"  Person 0 ",center:"Team 0"});
@@ -198,6 +210,14 @@ test("legacy transfer centers use monthly payroll locally and totals stay outsid
     }
     const last = await page.locator("#transferBody .transfer-person").last().boundingBox();
     assert.ok(last.y + last.height <= box.y+1 && last.y >= dialog.y);
+    const toggle = page.locator("#transferBody .transfer-hours").last();
+    await toggle.click();
+    const project = page.locator("#transferBody .transfer-projects:visible tbody td:nth-child(2)");
+    assert.equal(await project.innerText(),"Work 2");
+    const rect = await project.boundingBox();
+    assert.ok(rect.y + rect.height <= box.y+1 && rect.y >= dialog.y);
+    assert.equal((await footer.boundingBox()).y,box.y);
+    await toggle.click();
   }
 });
 

@@ -871,6 +871,9 @@ def register_year_model(app, require_user, has_roles, render_html):
         if with_transfers:
             with redmine_hours.storage().connect() as conn:
                 source = year_model_transfers.source(conn, year, items)
+            # The payroll preview only needs grouped hours; keep project names on the server.
+            for row in source.get("rows", []):
+                row.pop("projects", None)
             source["teams"] = [dict(preview(t), role=t["team_role"], direction_id=t["direction_id"])
                                for t in items if t.get("team_role") in TRANSFER_ROLES]
             result["transfers"] = source

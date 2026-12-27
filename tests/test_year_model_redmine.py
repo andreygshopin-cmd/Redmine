@@ -34,9 +34,14 @@ def transfer_payload(source):
                       {"row": 1, "origin": origin, "origin_center": "team 1", "rubles": 400}]}}
 
 
+def project_time(product, hours):
+    return {"product": product, "project": "Project", "hours": hours}
+
+
 def test_cross_direction_transfer_and_private_details(environment, source):
     client, user, _ = environment
     assert [row["hours"] for row in source["rows"]] == ["3.5", "2"]
+    assert all("projects" not in row for row in source["rows"])
     before = snapshot(client)
     response = client.put(PATH, json=transfer_payload(source))
     assert response.json() == {"updated": 2}
@@ -53,8 +58,10 @@ def test_cross_direction_transfer_and_private_details(environment, source):
         assert "no-store" in result.headers["cache-control"]
         centers = ["Team 2", "Team 2"] if sign == 1 else ["Team 0", "Team 1"]
         assert result.json()["detail"] == {"day": "2027-01-25", "rubles": sign * 3900, "people": [
-            {"user_id": 1, "center": centers[0], "name": "Person 1", "rubles": sign * 3500, "hours": "3.5"},
-            {"user_id": 2, "center": centers[1], "name": "Person 2", "rubles": sign * 400, "hours": "2"}]}
+            {"user_id": 1, "center": centers[0], "name": "Person 1", "rubles": sign * 3500, "hours": "3.5",
+             "projects": [project_time("B", "2"), project_time("C", "1.5")]},
+            {"user_id": 2, "center": centers[1], "name": "Person 2", "rubles": sign * 400, "hours": "2",
+             "projects": [project_time("B", "2")]}]}
         assert client.get(endpoint+"?revision=2").json()["detail"]["people"] == result.json()["detail"]["people"]
         assert client.get(endpoint+"?month=2").json()["detail"] is None
         assert client.get(endpoint+"?month=1&revision=1").status_code == 409
@@ -95,8 +102,10 @@ def test_legacy_projects_use_original_day_and_employee_centers_require_payroll(e
             if t.get("team_role") in ("staff_given", "staff_received") and float(t["monthly_costs"][0])}
     given = client.get(urls["staff_given"]+"?month=1").json()["detail"]
     assert given["restored"] and [p["center"] for p in given["people"]] == ["Team 2", "Team 2"]
+    assert given["people"][0]["projects"] == [project_time("B", "2"), project_time("C", "1.5")]
     received = client.get(urls["staff_received"]).json()["detail"]
     assert received["rubles"] == -3900
+    assert received["people"][0]["periods"][0]["projects"] == given["people"][0]["projects"]
     for person in received["people"]:
         assert not person["center"]
         assert person["periods"][0]["month"] == 1
@@ -104,8 +113,30 @@ def test_legacy_projects_use_original_day_and_employee_centers_require_payroll(e
     hours.save_centers([{"product": "B", "project": "Project", "center": "Team 0"}])
     changed = client.get(urls["staff_given"]).json()["detail"]
     assert changed["rubles"] == 3900 and not any(p["center"] for p in changed["people"])
+    assert not any(p.get("projects") for p in changed["people"])
     with engine.connect() as conn:
         assert all("center" not in p for d in conn.scalars(select(transfer_details.c.data)) for p in d["people"])
+
+
+def test_restore_only_matching_project_hours_and_preserve_saved_projects(environment, source):
+    client, _, engine = environment
+    assert client.put(PATH, json=transfer_payload(source)).json() == {"updated": 2}
+    urls = ["/api/year-model/transfer-details/"+t["id"] for t in snapshot(client)["items"]
+            if t.get("team_role") in ("staff_given", "staff_received") and float(t["monthly_costs"][0])]
+    assert len(urls) == 2
+    with engine.begin() as conn:
+        for key, data in conn.execute(select(transfer_details.c.id, transfer_details.c.data)).all():
+            del data["people"][0]["projects"]
+            conn.execute(update(transfer_details).where(transfer_details.c.id == key).values(data=data))
+    for url in urls:
+        detail = client.get(url+"?month=1").json()["detail"]
+        assert detail["restored"]
+        assert detail["people"][0]["projects"] == [project_time("B", "2"), project_time("C", "1.5")]
+    hours.save_centers([{"product": "B", "project": "Project", "center": "Team 0"}])
+    for url in urls:
+        first, second = client.get(url).json()["detail"]["people"]
+        assert "projects" not in first and first["hours"] == "3.5"
+        assert second["projects"] == [project_time("B", "2")]
 
 
 def test_given_by_project_center_preserves_rounded_cost_and_annual_totals(environment, source):
@@ -134,9 +165,12 @@ def test_given_by_project_center_preserves_rounded_cost_and_annual_totals(enviro
             assert [p["rubles"] for p in january["people"]] == [3, 2]
             assert [(p["center"], p["hours"], p["rubles"]) for p in annual["people"]] == [
                 ("Team 0", "3", 13), ("Team 1", "1.5", 2)]
+            assert [p["projects"] for p in annual["people"]] == [
+                [project_time("B", "3")], [project_time("C", "1.5")]]
         else:
             assert annual["people"] == [
-                {"center": "Team 2", "name": "Person", "user_id": 1, "hours": "4.5", "rubles": -15}]
+                {"center": "Team 2", "name": "Person", "user_id": 1, "hours": "4.5", "rubles": -15,
+                 "projects": [project_time("B", "3"), project_time("C", "1.5")]}]
     make_legacy(engine)
     for team in snapshot(client)["items"]:
         role = team.get("team_role")
@@ -169,6 +203,7 @@ def test_received_employee_center_changes_each_month_before_year_sum(environment
     assert detail["rubles"] == -75
     assert [(p["name"], p["center"], p["hours"], p["rubles"]) for p in detail["people"]] == [
         ("First", "Team 0", "1.5", -25), ("First", "Team 1", "5", -50)]
+    assert [p["projects"] for p in detail["people"]] == [[project_time("B", "1.5")], [project_time("B", "5")]]
 
 
 def test_year_separates_changed_centers_and_legacy_details():
