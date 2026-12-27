@@ -13,7 +13,7 @@ export function planTransfers(model, source, plan) {
     plan.transferSummary = source.warning + " Переносы между направлениями не изменятся.";
     return;
   }
-  const months = new Set(), lines = [], amounts = new Map();
+  const months = new Set(), missingPayroll = new Set(), lines = [], amounts = new Map();
   const names = new Map(), users = new Map(), warnings = new Set(), incomplete = new Set();
   const centers = new Map(Object.entries(source.centers));
   for (const person of model.people) {
@@ -36,7 +36,10 @@ export function planTransfers(model, source, plan) {
   }
   for (const [index,row] of source.rows.entries()) {
     const {month,user,destination,hours} = row;
-    if (!model.periods[month]?.imported) continue;
+    if (!model.periods[month]?.imported) {
+      missingPayroll.add(month);
+      continue;
+    }
     const warn = message => {
       incomplete.add(month);
       warnings.add(`${MONTHS[month-1]}: ${message}`);
@@ -63,8 +66,12 @@ export function planTransfers(model, source, plan) {
   for (const reason of warnings) plan.skipped.push({name:"Redmine",reason});
   const periods = [...months].sort((a,b)=>a-b);
   const date = source.day.split("-").reverse().join(".");
+  const missing = [...missingPayroll].sort((a,b)=>a-b).map(m=>MONTHS[m-1]);
+  const notice = missing.length
+    ? ` Есть часы Redmine, но нет импорта зарплат: ${missing.join(", ")}. Переносы за эти месяцы не изменятся.`
+    : "";
   if (!periods.length) {
-    plan.transferSummary = `Redmine на ${date}: нет сопоставленных списаний за загруженные месяцы. Переносы не изменятся.`;
+    plan.transferSummary = `Redmine на ${date}: нет сопоставленных списаний за загруженные месяцы.${notice || " Переносы не изменятся."}`;
     return;
   }
   for (const team of source.teams) {
@@ -83,7 +90,7 @@ export function planTransfers(model, source, plan) {
   }
   plan.transferSummary = `Redmine на ${date}. Пересчёт: ${periods.map(m=>MONTHS[m-1]).join(", ")}. ${
     plan.transfers ? "Суммы и расшифровки за эти месяцы будут заменены." : "Нет межнаправленческих списаний."}${
-    warnings.size ? " Внимание: расчёт неполный. Проверьте пропуски ниже." : ""}`;
+    warnings.size ? " Внимание: расчёт неполный. Проверьте пропуски ниже." : ""}${notice}`;
 }
 
 export function planTeamCosts(model, year, teams, overheadTeam, source) {

@@ -71,7 +71,7 @@ def main() -> None:
     else:
         # Both jobs start on the same Render schedule and report independently.
         with ThreadPoolExecutor(max_workers=1) as pool:
-            report = pool.submit(capture_hours)
+            report = pool.submit(capture_hours, full=True)
             result = runBitrixSnapshotCaptureJob()
             print(f"Captured Redmine hours: {report.result()}", flush=True)
     snapshots = result.get("snapshots") if isinstance(result.get("snapshots"), dict) else {}

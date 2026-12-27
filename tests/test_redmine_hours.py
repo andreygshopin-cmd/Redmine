@@ -403,11 +403,12 @@ def test_unsorted_updates_and_other_source_cannot_reuse_checkpoint(environment, 
         assert stats["full_months"] == 1
 
 
-def test_manual_capture_cannot_be_started_twice(redmine):
+@pytest.mark.parametrize("options, expected_full", [({}, False), ({"full": True}, True)])
+def test_manual_capture_cannot_be_started_twice(redmine, options, expected_full):
     tasks = MagicMock()
+    assert hours.start_manual_capture(tasks, **options)["state"] == "running"
     assert hours.start_manual_capture(tasks)["state"] == "running"
-    assert hours.start_manual_capture(tasks)["state"] == "running"
-    tasks.add_task.assert_called_once()
+    tasks.add_task.assert_called_once_with(hours._run_manual_capture, expected_full)
 
 
 @pytest.mark.parametrize("failure", [None, "bitrix", "redmine"])
@@ -415,7 +416,8 @@ def test_cron_runs_both_even_on_failure(monkeypatch, failure):
     launched = Event()
     captured = []
 
-    def read():
+    def read(*, full):
+        assert full is True
         launched.set()
         captured.append("redmine")
         if failure == "redmine":

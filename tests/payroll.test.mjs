@@ -24,6 +24,7 @@ test("Redmine uses actual month rates and a unique name, never same-direction ho
     {direction_id:"two",role:"staff_received",rubles:Array(14).fill(0)}]};
   planTransfers(model,source,plan);
   assert.deepEqual(plan.changes.map(c=>c.changed[1]),[3500,-3500]);
+  assert.match(plan.transferSummary,/нет импорта зарплат: Февраль\./);
   assert.equal(plan.skipped.length,1);
   assert.match(plan.skipped[0].reason,/Неоднозначное/);
   assert.deepEqual(plan.incompleteReplacement,[]);
@@ -33,6 +34,15 @@ test("Redmine uses actual month rates and a unique name, never same-direction ho
   assert.deepEqual(replacement.incompleteReplacement,["Январь"]);
   assert.deepEqual(teamCostPayload(1,plan),{owner:1,teams:[],transfers:{
     token:"test",months:[1],lines:[{row:0,origin:"one",rubles:3500}]}});
+});
+
+test("Redmine hours without monthly payroll imports explain the gap without proposing changes",()=>{
+  const plan = {changes:[],skipped:[]};
+  const source = {day:"2026-12-26",centers:{},rows:[11,1,1].map(month=>({month,user_id:1,user:"X"}))};
+  planTransfers(calculate(2026,{}),source,plan);
+  assert.match(plan.transferSummary,/нет импорта зарплат: Январь, Ноябрь\./);
+  assert.equal(plan.transfers,undefined);
+  assert.deepEqual(plan.changes,[]);
 });
 
 test("two-row payroll headers map all four groups by caption and preserve the original layout",()=>{

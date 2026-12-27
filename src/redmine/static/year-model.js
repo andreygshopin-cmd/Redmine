@@ -7,6 +7,14 @@ import {fillCenters} from "./center-select.js?v=1";
   const $ = id => document.getElementById(id);
   const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
   const fmt = value => new Intl.NumberFormat("ru-RU", {maximumFractionDigits:1}).format(Number(value) || 0);
+  const transferRubles = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:0});
+  const isTransfer = team => team.team_role === "staff_given" || team.team_role === "staff_received";
+  function teamAmount(team, value) {
+    const amount = Number(value) || 0;
+    if (!isTransfer(team) || !amount || Math.abs(amount) >= .05) return fmt(amount);
+    if (Math.abs(amount) < .0005) return amount < 0 ? ">−0,001" : "<0,001";
+    return amount.toLocaleString("ru-RU", {maximumFractionDigits:Math.abs(amount) < .005 ? 3 : 2});
+  }
   const eventAmount = value => {
     const amount = Number(value) || 0;
     return new Intl.NumberFormat("ru-RU", {maximumFractionDigits:0}).format(Math.abs(amount) < .5 ? 0 : amount);
@@ -379,12 +387,14 @@ import {fillCenters} from "./center-select.js?v=1";
   }
   function teamRow(team, totalLabel="") {
     const cells = costPeriods.map((period,index) => {
-      const value = fmt(periodCost(team,period));
+      const amount = periodCost(team,period);
+      const value = esc(teamAmount(team,amount));
       const label = `${esc(totalLabel || team.name)}, ${periodLabel(period)}`;
       if (totalLabel) return `<span class="team-cost" title="${label} · ${value} млн ₽">${value}</span>`;
-      if (team.team_role === "staff_given" || team.team_role === "staff_received") {
-        if (!period.month || !$("salaryUpload")) return `<span class="team-cost" title="${label} · ${value} млн ₽">${value}</span>`;
-        return `<button type="button" class="team-cost" data-transfer="${esc(team.id)}" data-period="${period.month}" aria-label="Расшифровка: ${label}" title="${label} · Показать сотрудников и часы">${value}</button>`;
+      if (isTransfer(team)) {
+        const hint = `${label} · ${transferRubles.format(Number(amount)*1e6)} ₽`;
+        if (!period.month || !$("salaryUpload")) return `<span class="team-cost" title="${hint}">${value}</span>`;
+        return `<button type="button" class="team-cost" data-transfer="${esc(team.id)}" data-period="${period.month}" aria-label="Расшифровка: ${label}" title="${hint} · Показать сотрудников и часы">${value}</button>`;
       }
       if (team.calculated) {
         let formula = "Сумма всех остальных команд «Компании» с обратным знаком";
@@ -405,12 +415,12 @@ import {fillCenters} from "./center-select.js?v=1";
     const actions = isHistorical()
       ? '<button data-today title="Исторический срез доступен только для просмотра">Открыть на сегодня</button>'
       : `<button data-add="topic" data-direction="${direction.id}">+ Тема</button><button data-add="decision" data-direction="${direction.id}">+ Решение</button><button data-add="team" data-direction="${direction.id}">+ Команда</button>`;
-    const teamLabels = direction.teams.map(team => `<button class="team-name ${team.attention ? 'needs-attention' : ''}" data-edit="${esc(team.id)}" title="${esc(team.name)} · ${fmt(team.annual_cost)} млн ₽/год${team.attention ? ' · Обратить внимание' : ''}"><span>${esc(team.name)}</span></button>`).join("");
+    const teamLabels = direction.teams.map(team => `<button class="team-name ${team.attention ? 'needs-attention' : ''}" data-edit="${esc(team.id)}" title="${esc(team.name)} · ${esc(teamAmount(team,team.annual_cost))} млн ₽/год${team.attention ? ' · Обратить внимание' : ''}"><span>${esc(team.name)}</span></button>`).join("");
     const totalLabel = direction.company ? "Затраты всех команд" : "Итого";
     const totalHint = direction.company ? "Сумма итогов всех направлений, кроме «Компании»" : "Сумма затрат всех команд направления с учётом переводов и распределённых расходов";
     const costs = direction.teams.map(team=>teamRow(team)).join("");
-    const teamTotal = (value,name,total=false) => `<div class="team-total-row${total ? ' lane-total' : ''}" title="${esc(name)} · затраты за год с учётом обоих соседних лет, млн ₽"><span>${fmt(value)}</span></div>`;
-    const teamTotals = direction.teams.map(team => teamTotal(team.annual_cost,team.name)).join("");
+    const teamTotal = (value,name,total=false) => `<div class="team-total-row${total ? ' lane-total' : ''}" title="${esc(name)} · затраты за год с учётом обоих соседних лет, млн ₽"><span>${esc(value)}</span></div>`;
+    const teamTotals = direction.teams.map(team => teamTotal(teamAmount(team,team.annual_cost),team.name)).join("");
     const monthActions = isHistorical() ? '' : `<div class="month-create-grid">${months.map((month,index) => `<button type="button" data-create-topic="${direction.id}" data-month="${index+1}" aria-label="Создать тему: ${esc(direction.name)}, ${month} ${model.year}" title="Двойной щелчок — создать тему · ${month} ${model.year}"></button>`).join('')}</div>`;
     const cards = layout.placements.map(({event,start,anchor,row,span}) => {
       const style = `--left:${start*100}%;--anchor:${anchor*100}%;--top:${20+row*92}px;--width:${span*100}%`;
@@ -433,7 +443,7 @@ import {fillCenters} from "./center-select.js?v=1";
           aria-label="Экспорт в Excel: ${esc(direction.name)}">Экспорт в Excel</button></div>
         ${teamLabels}<div class="team-name lane-total" title="${totalHint}">${totalLabel}</div></div>
       <div class="timeline"><div class="lane-detail" id="timeline-${direction.id}" ${collapsed ? 'hidden' : ''}><div class="events">${monthActions}${cards}</div>${costs}${teamRow(direction,totalLabel)}</div><div class="mini-months" ${collapsed ? '' : 'hidden'}>${miniMonths}</div></div>
-      <div class="lane-summary"><div class="direction-summary">${summaryTable(direction.summary)}</div>${teamTotals}${teamTotal(direction.team_annual_cost,totalLabel,true)}</div></section>`;
+      <div class="lane-summary"><div class="direction-summary">${summaryTable(direction.summary)}</div>${teamTotals}${teamTotal(fmt(direction.team_annual_cost),totalLabel,true)}</div></section>`;
   }
   function renderLanes() {
     if (!model) return;
@@ -1250,7 +1260,8 @@ import {fillCenters} from "./center-select.js?v=1";
       const {detail} = await response.json();
       if (active.signal.aborted) return;
       if (!detail || !detail.people.length) {
-        status.textContent = detail ? "Нет списаний за месяц." : "Нет сохранённой расшифровки за месяц.";
+        status.textContent = detail ? "Нет списаний за месяц." :
+          "Нет сохранённой расшифровки за месяц. Проверьте импорт зарплат за этот месяц и нажмите «Заполнить модель года» в разделе «Зарплаты сотрудников».";
         return;
       }
       status.textContent = "Срез Redmine: "+detail.day.split("-").reverse().join(".");
