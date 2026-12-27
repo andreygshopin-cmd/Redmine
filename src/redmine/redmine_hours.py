@@ -535,7 +535,9 @@ def get_report(day=None):
             item["ambiguous"] = len(choices) > 1
         item["center_id"] = center_id
         item["center"] = options[center_id]["name"] if center_id else ""
-        if incomplete:
+        if cost_centers.normalized(item["center"]) == cost_centers.EMPLOYEE_CENTER:
+            item["reason"] = ""
+        elif incomplete:
             item["reason"] = "В срезе нет продуктов или помесячных часов. Нужен новый срез Redmine."
         elif center_id:
             item["reason"] = options[center_id]["reason"]

@@ -51,7 +51,7 @@ test("Redmine exclusion filter counts only hours not transferred, grouping month
   const project = {center:"B",user:"User",user_id:11,monthly_hours:{1:"8",2:"2",3:"3",4:"4.5",5:"1"}};
   const unknown = {...project,user:"Other",user_id:12,monthly_hours:{1:"5"}};
   const missing = {...project,center:"",reason:"Нет привязки"};
-  const ignored = {...project,user_id:13,center:"<центр затрат сотрудника>",reason:"По правилу"};
+  const ignored = {...project,user_id:13,center:"<центр затрат сотрудника>",reason:""};
   const report = {items:[project,unknown,missing,ignored],destinations:{a:"one",b:"two"}};
   const excluded = payrollExclusions(model,report);
   assert.equal(excluded.size,2);

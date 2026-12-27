@@ -93,7 +93,7 @@ def test_hours_exclusions_use_snapshot_year_and_match_transfer_mapping(environme
     data = client.get(api).json()
     b, c, other, special = data["items"]
     assert not b["reason"] and not c["reason"] and not other["reason"]
-    assert "по правилу" in special["reason"]
+    assert special["center"] == "<центр затрат сотрудника>" and not special["reason"]
     assert data["destinations"] == source["centers"]
     assert data["center_options"][b["center_id"]]["direction"] == "Beta"
     assert "rubles" not in str(data) and "transfer_refs" not in str(data)
@@ -107,6 +107,17 @@ def test_hours_exclusions_use_snapshot_year_and_match_transfer_mapping(environme
     assert client.get(api).json()["items"] == data["items"]
     assert client.put(api+"/centers", json=body).status_code == 422
     assert client.get(api).json()["items"] == data["items"]
+
+
+def test_employee_center_is_not_an_error_even_in_old_report(environment, source):
+    client, _, engine = environment
+    with engine.begin() as conn:
+        conn.execute(update(hours.reports).values(items=[
+            {"project": "Project", "product": product, "hours": "5"} for product in ("D", "B")
+        ]))
+    special, other = client.get("/api/year-model/redmine").json()["items"]
+    assert special["reason"] == ""
+    assert "Нужен новый срез" in other["reason"]
 
 
 def test_hours_missing_exact_pair_and_upgrading_legacy_mapping(environment, source):

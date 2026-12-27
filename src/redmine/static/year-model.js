@@ -1085,7 +1085,9 @@ import {fillCenters} from "./center-select.js?v=1";
   }
   function openEditor(kind, item=null, directionId="", defaults={}, costPeriod=null) {
     if (!model || costPeriod && costFormulas[item?.team_role]) return;
-    editing = {kind,item,costPeriod}; $("editError").textContent=""; $("history").hidden=true; $("history").innerHTML="";
+    const error = $("editError");
+    error.textContent = "";
+    editing = {kind,item,costPeriod}; $("history").hidden=true; $("history").innerHTML="";
     const d = item || defaults, historical = isHistorical();
     $("editorTitle").textContent = `${item ? '' : 'Новое: '}${kinds[kind]}${historical ? ' · просмотр' : ''}`;
     const chooseCenter = kind === "team" && !d.team_role && !costPeriod && !historical;
@@ -1150,7 +1152,10 @@ import {fillCenters} from "./center-select.js?v=1";
     }
     if (item) fields += `<p class="version-note">Версия ${item.revision} · ${timestamp(item.recorded_at)} (Самара)<br>${esc(item.actor)}</p>`;
     $("editFields").innerHTML=fields;
-    if (chooseCenter) fillCenters($("editForm").elements.center_id, d.center_id, $("editError"));
+    const note = $("editForm").elements.note?.closest(".topic-note-editor, label");
+    if (note) note.after(error);
+    else $("editFields").append(error);
+    if (chooseCenter) fillCenters($("editForm").elements.center_id, d.center_id, error);
     $("deleteItem").hidden=!item || d.company || historical || Boolean(d.team_role) || Boolean(costPeriod);
     $("historyButton").hidden=!item;
     $("saveItem").hidden=historical;

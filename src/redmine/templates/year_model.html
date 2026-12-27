@@ -6,8 +6,9 @@
   <title>Модель года · СМС</title>
   <link rel="icon" href="https://sms-it.ru/favicon.ico" sizes="any">
   <style></style>
-  <link rel="stylesheet" href="/static/year-model.css?v=55">
-  <script type="module" src="/static/year-model.js?v=67"></script>
+  <link rel="stylesheet" href="/static/year-model.css?v=56">
+  <script type="module" src="/static/form-errors.js?v=1"></script>
+  <script type="module" src="/static/year-model.js?v=68"></script>
 </head>
 <body>
   <header class="topbar model-topbar">
@@ -199,7 +200,7 @@
       <div class="dialog-heading"><h2 id="editorTitle">Запись</h2><button type="button" class="close" id="closeEditor" aria-label="Закрыть">×</button></div>
       <div id="editorBody">
         <div id="editFields" class="edit-fields"></div>
-        <p id="editError" class="error" role="alert"></p>
+        <p id="editError" class="full error" role="alert"></p>
         <section id="history" class="history" hidden></section>
       </div>
       <div class="dialog-actions"><button type="button" id="deleteItem" class="button danger">Удалить</button><button type="button" id="historyButton" class="button">История</button><span class="spacer"></span><button type="button" id="cancelEdit" class="button">Отмена</button><button type="submit" id="saveItem" class="button primary">Сохранить</button></div>
