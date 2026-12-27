@@ -132,21 +132,39 @@ export function planTeamCosts(model, year, teams, overheadTeam, source) {
     if (!index.has(team.name)) index.set(team.name,[]);
     index.get(team.name).push(team);
   }
+  // Calendar assignments carry forward into forecasts. Only imported rows identify source months.
+  const sourceMonths = new Map();
+  for (const {history} of model.people) {
+    history.forEach((row,month) => {
+      if (!row) return;
+      const center = (row.center ?? "").trim();
+      if (!sourceMonths.has(center)) sourceMonths.set(center,new Set());
+      sourceMonths.get(center).add(month);
+    });
+  }
   const changes = [], skipped = [];
   let unchanged = 0;
-  function propose(team,values) {
+  function skip(name,reason,center) {
+    const months = sourceMonths.get(center);
+    if (months) {
+      const labels = MONTHS.filter((_,i)=>months.has(i+1)).join(", ").toLowerCase();
+      reason += `. Источник: ${labels} ${year}.`;
+    }
+    skipped.push({name,reason});
+  }
+  function propose(team,values,center) {
     const {name} = team;
     const amounts = values.map(rubles);
     if (amounts.every(value => value === null)) {
-      skipped.push({name,reason:"Нет сумм за год"});
+      skip(name,"Нет сумм за год",center);
       return;
     }
     if (amounts.some(value => value !== null && (!Number.isSafeInteger(value) || Math.abs(value) > 1e15))) {
-      skipped.push({name,reason:"Сумма вне допустимого диапазона модели"});
+      skip(name,"Сумма вне допустимого диапазона модели",center);
       return;
     }
     if (amounts.slice(1,13).some(value => value > 0)) {
-      skipped.push({name,reason:"В одном из месяцев затраты положительные"});
+      skip(name,"В одном из месяцев затраты положительные",center);
       return;
     }
     const changed = amounts.map((value,j) => value === team.rubles[j] ? null : value);
@@ -161,11 +179,12 @@ export function planTeamCosts(model, year, teams, overheadTeam, source) {
     const name = centerNames[i];
     const candidates = index.get(name) ?? [];
     if (!name || candidates.length !== 1) {
-      skipped.push({name:row[0], reason:!name ? "Не указан центр затрат" :
-        candidates.length ? "Несколько команд с таким названием" : "Нет команды с таким названием"});
+      const reason = !name ? "Не указан центр затрат" :
+        candidates.length ? "Несколько команд с таким названием" : "Нет команды с таким названием";
+      skip(row[0],reason,name);
       continue;
     }
-    propose(candidates[0],[...row.slice(1,CENTER_COLUMNS.annual),row[CENTER_COLUMNS.next]]);
+    propose(candidates[0],[...row.slice(1,CENTER_COLUMNS.annual),row[CENTER_COLUMNS.next]],name);
   }
   const overhead = overheadPeriods(model.periods);
   if (overhead.some(value => value != null)) {

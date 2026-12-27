@@ -105,6 +105,16 @@ test("import periods come from valid, unique file names and are ordered numerica
   assert.throws(()=>payrollImportFiles([monthFile(1,null,2026)],2027),/2026.*2027/);
 });
 
+test("unmatched center in the team preview lists source months once in calendar order", browserTest, async t => {
+  const {page,server} = await payrollPage(t);
+  const workbook = filledTemplate(await downloadTemplate(page));
+  await page.route("**/api/year-model/team-costs?*",route=>route.fulfill({json:{owner:1,year:2027,teams:[]}}));
+  await page.setInputFiles("#file",[monthFile(11,workbook),monthFile(2,workbook)]);
+  await page.waitForSelector("#teamDialog[open]");
+  assert.equal(await page.innerText("#teamSkipped li"),"Demo — Нет команды с таким названием. Источник: февраль, ноябрь 2027.");
+  assert.equal(server.writes,0);
+});
+
 test("bulk import reads in month order, previews teams once and saves all months together", browserTest, async t => {
   const {page,server,state,key} = await payrollPage(t);
   const workbook = filledTemplate(await downloadTemplate(page));

@@ -244,11 +244,28 @@ test("a payroll center named Накладные cannot replace the overhead row"
   assert.equal(plan.changes[0].changed[1],-300);
 });
 
+test("center warnings use only exact imported months, not carried assignments or forecasts",()=>{
+  const staff = (name,center) => ({name,center,actual:-100,monthly:-100});
+  const slots = {
+    1:{rows:[staff("A","Энергетика - управление"),staff("B","Энергетика - управление")]},
+    11:{rows:[staff("A","Энергетика"),staff("B"," Энергетика ")]},
+    12:{rows:[staff("A","Энергетика")]},
+  };
+  const team = {name:"Энергетика - управление",rubles:Array(14).fill(0)};
+  const warnings = () => planTeamCosts(calculate(2026,slots),2026,[team]).skipped;
+  assert.deepEqual(warnings(),[{name:"Энергетика",reason:"Нет команды с таким названием. Источник: ноябрь, декабрь 2026."}]);
+  delete slots[12];
+  assert.equal(warnings()[0].reason,"Нет команды с таким названием. Источник: ноябрь 2026.");
+  delete slots[11];
+  assert.deepEqual(warnings(),[]);
+});
+
 test("blank centers, partial matches, duplicate teams and positive monthly costs are never published",()=>{
   const rows = ["","X","x","XX","Y","Z"].map((center,i)=>({name:"P"+i,center,actual:center==="Z"?5:-100}));
   const teams = ["Без центра","X","Y","Y","Z"].map((name,i)=>({id:String(i),revision:1,name,rubles:Array(14).fill(0)}));
   const plan = planTeamCosts(calculate(2027,{1:{rows}}),2027,teams);
   assert.equal(plan.skipped.length,5);
+  assert.ok(plan.skipped.every(item=>item.reason.endsWith("Источник: январь 2027.")));
   assert.equal(plan.changes.length,1);
   assert.equal(plan.changes[0].team.name,"X");
   assert.equal(plan.changes[0].changed[1],-100);
