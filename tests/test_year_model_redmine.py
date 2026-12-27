@@ -81,7 +81,7 @@ def make_legacy(engine):
             conn.execute(update(transfer_details).where(transfer_details.c.id == key).values(data=data))
 
 
-def test_legacy_projects_use_only_original_day_and_employee_choices_stay_monthly(environment, source):
+def test_legacy_projects_use_original_day_and_employee_centers_require_payroll(environment, source):
     client, _, engine = environment
     assert client.put(PATH, json=transfer_payload(source)).json() == {"updated": 2}
     make_legacy(engine)
@@ -100,7 +100,7 @@ def test_legacy_projects_use_only_original_day_and_employee_choices_stay_monthly
     for person in received["people"]:
         assert not person["center"]
         assert person["periods"][0]["month"] == 1
-        assert set(person["periods"][0]["choices"]) == {"Team 0", "Team 1"}
+        assert "choices" not in person["periods"][0]
     hours.save_centers([{"product": "B", "project": "Project", "center": "Team 0"}])
     changed = client.get(urls["staff_given"]).json()["detail"]
     assert changed["rubles"] == 3900 and not any(p["center"] for p in changed["people"])
@@ -143,9 +143,32 @@ def test_given_by_project_center_preserves_rounded_cost_and_annual_totals(enviro
         if role not in ("staff_given", "staff_received") or not float(team["monthly_costs"][0]):
             continue
         annual = client.get("/api/year-model/transfer-details/"+team["id"]).json()["detail"]
-        assert annual["restored"]
-        expected = [("Team 0", 13), ("Team 1", 2)] if role == "staff_given" else [("Team 2", -15)]
+        if role == "staff_given":
+            assert annual["restored"]
+        expected = [("Team 0", 13), ("Team 1", 2)] if role == "staff_given" else [("", -15)]
         assert [(p["center"], p["rubles"]) for p in annual["people"]] == expected
+
+
+def test_received_employee_center_changes_each_month_before_year_sum(environment, source):
+    client, _, engine = environment
+    entries = [{"user": "First", "user_id": 1, "project": "Project", "product": "B",
+                "monthly_hours": {"1": "2", "2": "1.5", "3": "3"}, "hours": "6.5"}]
+    with engine.begin() as conn:
+        conn.execute(update(hours.reports).values(day=date(2027, 3, 31), items=entries))
+    report = client.get(PATH).json()["transfers"]
+    lines = [{"row": index, "origin": report["centers"][center], "origin_center": center, "rubles": amount}
+             for index, (center, amount) in enumerate([("team 1", 10), ("team 0", 25), ("team 1", 40)])]
+    payload = {"owner": 7, "teams": [], "transfers": {"token": report["token"], "months": [1, 2, 3], "lines": lines}}
+    assert client.put(PATH, json=payload).is_success
+    received = next(t for t in snapshot(client)["items"]
+                    if t.get("team_role") == "staff_received" and float(t["monthly_costs"][0]))
+    url = "/api/year-model/transfer-details/"+received["id"]
+    assert client.get(url+"?month=1").json()["detail"]["people"][0]["center"] == "Team 1"
+    assert client.get(url+"?month=2").json()["detail"]["people"][0]["center"] == "Team 0"
+    detail = client.get(url).json()["detail"]
+    assert detail["rubles"] == -75
+    assert [(p["name"], p["center"], p["hours"], p["rubles"]) for p in detail["people"]] == [
+        ("First", "Team 0", "1.5", -25), ("First", "Team 1", "5", -50)]
 
 
 def test_year_separates_changed_centers_and_legacy_details():

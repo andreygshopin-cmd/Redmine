@@ -101,15 +101,13 @@ def _match_projects(person, rows, pairs):
     return list(parts.values())
 
 
-def _restore_centers(conn, team, details, cutoff):
-    """Reconstruct legacy display rows only; never modify a saved payroll calculation."""
+def _restore_project_centers(conn, team, details, cutoff):
+    """Only projects can be reconciled here. Employee centers come from monthly payroll."""
     legacy = {m: d for m, d in details.items() if any(not p.get("center") for p in d["people"])}
     if not legacy:
         return
-    given = team["team_role"] == "staff_given"
     teams = store.snapshot(conn, team["year"], cutoff, kind="team")
-    other_role = "staff_received" if given else "staff_given"
-    partners = {t["id"]: t for t in teams if t.get("team_role") == other_role
+    partners = {t["id"]: t for t in teams if t.get("team_role") == "staff_received"
                 and t["direction_id"] != team["direction_id"]}
     opposite = defaultdict(list)
     for tid, month, detail in store.transfer_rows(conn, partners.values(), legacy):
@@ -117,11 +115,7 @@ def _restore_centers(conn, team, details, cutoff):
             continue
         for person in detail["people"]:
             opposite[month, person["name"]].append((partners[tid]["direction_id"], person))
-    centers = defaultdict(list)
-    for t in teams:
-        if t.get("team_role") in (None, "company_achh"):
-            centers[t["direction_id"]].append(t["name"])
-    projects = _legacy_projects(conn, team, teams, legacy) if given else {}
+    projects = _legacy_projects(conn, team, teams, legacy)
     for month, detail in legacy.items():
         restored = []
         for person in detail["people"]:
@@ -130,19 +124,8 @@ def _restore_centers(conn, team, details, cutoff):
             if person.get("center") or not pairs:
                 restored.append(person)
                 continue
-            if given:
-                rows = projects[detail["day"], month, name]
-                restored.extend(_match_projects(person, rows, pairs) or [person])
-                continue
-            origins = {dest for dest, _ in pairs}
-            if len(origins) == 1:
-                choices = centers[next(iter(origins))]
-                if (len(choices) == 1 and sum(Decimal(p["hours"]) for _, p in pairs) >= Decimal(person["hours"])
-                        and sum(p["rubles"] for _, p in pairs) >= -person["rubles"]):
-                    person = dict(person, center=choices[0])
-                elif choices:
-                    person = dict(person, choices=choices)
-            restored.append(person)
+            rows = projects[detail["day"], month, name]
+            restored.extend(_match_projects(person, rows, pairs) or [person])
         detail["people"] = sorted(restored, key=lambda p: (p.get("center", "").casefold(), p["name"].casefold()))
         detail["restored"] = any(p.get("center") for p in restored)
 
@@ -154,8 +137,8 @@ def read_detail(team_id, month, as_of, revision):
         team = store.transfer_team(conn, team_id, cutoff, revision)
         months = [month] if month else range(1, 13)
         details = {m: d for _, m, d in store.transfer_rows(conn, [team], months)}
-        if details:
-            _restore_centers(conn, team, details, cutoff)
+        if details and team.get("team_role") == "staff_given":
+            _restore_project_centers(conn, team, details, cutoff)
     if month:
         return details.get(month)
     result = annual_detail(details)

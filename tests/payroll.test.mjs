@@ -217,6 +217,15 @@ test("publish salary totals and separate overhead, including signed transfers an
   assert.deepEqual(planTeamCosts(model,2027,[{...team,rubles:expected}],updated),{changes:[],skipped:[],unchanged:2});
 });
 
+test("company totals publish alone when supplements change, preserving missing and zero",()=>{
+  const company = {id:"company",revision:2,duty:-10,bonuses:0,premium:-15};
+  const model = calculate(2027,{1:{rows:[{name:"Private",extraYtd:-10,bonusYtd:0,monthly:-100}]}});
+  const plan = planTeamCosts(model,2027,[],null,null,company);
+  const totals = {id:"company",revision:2,duty:-120,bonuses:0,premium:null};
+  assert.deepEqual(teamCostPayload(7,plan),{owner:7,teams:[],company_costs:totals});
+  assert.equal(planTeamCosts(model,2027,[],null,null,totals).companyCosts,undefined);
+});
+
 test("overhead alone uses the built-in company team, preserves blanks and transfers zero",()=>{
   const model = calculate(2027,{
     1:{previousOverhead:100.5,overhead:-1234.56},2:{overhead:0},12:{overhead:-10,nextOverhead:-25.5},

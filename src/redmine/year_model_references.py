@@ -9,6 +9,8 @@ import re
 NOTE_COMMENTS = re.compile(r"^[^\S\n]*(?://|(?P<todo>TODO[^\S\n]*:))[^\n]*|/\*.*?(?:\*/|\Z)", re.M | re.S | re.I)
 NOTE_LIMITS = {"topic": 12001, "decision": 10000}
 DECISION_LINE = re.compile(r"\s*Minus\s+decision\s*:\s*(.*?)\s*$", re.I)
+COST_LINE = re.compile(r"\s*[CС]ost\s*:\s*(.*?)\s*$", re.I)
+COST_TYPES = ("duty", "bonuses", "premium")
 DEAL_LINE = re.compile(r"\s*(?:-\s*)?Deal\s*:\s*(.*?)\s*$", re.I)
 
 
@@ -32,6 +34,7 @@ def active_note(note):
 
 def check_decisions(items):
     directions = {d["id"]: d["name"] for d in items if d["kind"] == "direction"}
+    totals = next((d.get("cost_totals", {}) for d in items if d.get("company")), {})
     decisions = [d for d in items if d["kind"] == "decision"]
     index = defaultdict(list)
     for item in decisions:
@@ -42,15 +45,42 @@ def check_decisions(items):
     errors = []
     checked = 0
     for item in decisions:
-        refs = [(number, match[1]) for number, line in enumerate(active_note(item.get("note")).split("\n"), 1)
-                if (match := DECISION_LINE.fullmatch(line))]
-        if not refs:
+        lines = list(enumerate(active_note(item.get("note")).split("\n"), 1))
+        refs = [(n, match[1]) for n, line in lines if (match := DECISION_LINE.fullmatch(line))]
+        costs = [(n, match[1].lower()) for n, line in lines if (match := COST_LINE.fullmatch(line))]
+        if not refs and not costs:
             continue
         checked += 1
+        row = {"id": item["id"], "name": item["name"], "direction": directions.get(item.get("direction_id"), ""),
+               "amount": item["amount"]}
+        if costs:
+            row.update(line=costs[0][0], reference=" + ".join(f"Cost: {key}" for _, key in costs))
+            seen = set()
+            if refs:
+                row["message"] = "Нельзя совмещать Cost и Minus decision в одном решении."
+            else:
+                for number, key in costs:
+                    if key not in COST_TYPES:
+                        row.update(line=number, message="После Cost: укажите duty, bonuses или premium.")
+                    elif key in seen:
+                        row.update(line=number, message=f"Повторяется Cost: {key}.")
+                    elif totals.get(key) is None:
+                        row.update(line=number, message=f"Нет годового итога Cost: {key}. Заполните модель из зарплат.")
+                    if "message" in row:
+                        break
+                    seen.add(key)
+            if "message" not in row:
+                expected = Decimal(sum(totals[key] for key in seen)).scaleb(-6)
+                difference = Decimal(item["amount"]) - expected
+                if not difference:
+                    continue
+                row.update(expected=format(expected, "f"), difference=format(difference, "f"),
+                           message="Сумма не совпадает с «Итого по году» в зарплатах.")
+            errors.append(row)
+            continue
         line, name = refs[0]
         targets = index.get(reference_key(name), [])
-        row = {"id": item["id"], "name": item["name"], "direction": directions.get(item.get("direction_id"), ""),
-               "line": line, "reference": name, "amount": item["amount"]}
+        row.update(line=line, reference=name)
         if len(refs) > 1:
             row["message"] = "Оставьте одну ссылку Minus decision."
         elif not all(name.partition(".")):

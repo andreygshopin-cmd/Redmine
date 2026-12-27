@@ -337,7 +337,7 @@ async function unlock() {
 function closeTeamPlan() {
   teamPlan = null;
   if ($("teamDialog").open) $("teamDialog").close();
-  for (const id of ["teamPreview","teamSkipped","teamTitle","teamSummary","transferSummary"]) $(id).replaceChildren();
+  for (const id of ["teamPreview","teamSkipped","teamTitle","teamSummary","transferSummary","companyCostSummary"]) $(id).replaceChildren();
 }
 
 function finishTeamPlan(context = "") {
@@ -354,7 +354,7 @@ async function offerTeamUpdate() {
     const data = await request(teamEndpoint,{signal:AbortSignal.timeout(20000)});
     if (ticket !== generation || !master) return;
     if (data.owner !== snapshot.owner || data.year !== year || Date.now() - lastAction >= TIMEOUT) return lock();
-    teamPlan = planTeamCosts(model,year,data.teams,data.overhead_team,data.transfers);
+    teamPlan = planTeamCosts(model,year,data.teams,data.overhead_team,data.transfers,data.company_costs);
   } catch {
     if (ticket !== generation) return;
     message("Не удалось получить команды. Данные остались в форме. Повторите перенос.",true);
@@ -367,7 +367,7 @@ async function offerTeamUpdate() {
 }
 
 async function publishTeams() {
-  if (!master || busy || !teamPlan || (!teamPlan.changes.length && !teamPlan.transfers)) return;
+  if (!master || busy || !teamPlan || (!teamPlan.changes.length && !teamPlan.transfers && !teamPlan.companyCosts)) return;
   const incomplete = teamPlan.incompleteReplacement;
   if (incomplete?.length && !confirm(`Не все списания Redmine удалось учесть за месяцы: ${incomplete.join(", ")}. Заменить ранее сохранённые суммы и расшифровки неполным расчётом? Отмена вернёт к проверке.`)) return;
   if (Date.now() - lastAction >= TIMEOUT) return lock();
@@ -379,7 +379,8 @@ async function publishTeams() {
       method:"PUT", headers:{"Content-Type":"application/json"}, body, signal:AbortSignal.timeout(30000),
     });
     if (ticket !== generation) return;
-    message(`Модель ${year} года обновлена. Команд — ${result.updated}.`);
+    message(`Модель ${year} года обновлена. Команд — ${result.updated}.`+
+      (teamPlan.companyCosts ? " Итоги по выплатам для решений обновлены." : ""));
   } catch (error) {
     if (ticket !== generation) return;
     const reason = error.status === 409 ? "Команды, срез Redmine или привязки изменились после проверки. Затраты не записаны."

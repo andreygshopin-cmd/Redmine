@@ -79,6 +79,53 @@ def test_decision_control_is_exact_and_independent_of_crm_filters(environment, c
     assert items(client)[source]["note"] == note
 
 
+def test_cost_decisions_follow_published_company_totals_and_plan_date(environment, crm):
+    client, user, engine = environment
+    user.update(id=7, roles=["CFO"])
+    path = "/api/year-model/team-costs?year=2027"
+    direction = snapshot(client)["directions"][0]["id"]
+    create(client, direction, "Дежурства", "Сost: duty", "-0.123456")
+    create(client, direction, "Бонусы", "Cost: bonuses", "0")
+    create(client, direction, "Премии", "Cost: premium", "-1")
+    create(client, direction, "Все", "Cost: duty\nCost: bonuses\nCost: premium", "-1.123457")
+    create(client, direction, "Пропуск", "// Cost: bonuses\nTODO: Cost: duty\n/* Cost: premium */")
+    before = snapshot(client)
+    assert before["decision_check"]["checked"] == 4
+    assert all("Нет годового итога" in e["message"] for e in before["decision_check"]["errors"])
+    company = client.get(path).json()["company_costs"]
+    totals = dict(duty=-123456, bonuses=0, premium=-1000001)
+    payload = {"owner": 7, "teams": [], "company_costs": {**company, **totals}}
+    assert client.put(path, json=payload).json() == {"updated": 0}
+    assert client.put(path, json=payload).status_code == 409
+    assert client.get(path).json()["company_costs"]["bonuses"] == 0
+    current = snapshot(client)
+    assert current["directions"][-1]["summary"] == before["directions"][-1]["summary"]
+    report = client.get("/api/year-model/crm-check?year=2027").json()["decision_check"]
+    assert report["checked"] == 4
+    mismatch, = report["errors"]
+    assert (mismatch["name"], mismatch["expected"], mismatch["difference"]) == ("Премии", "-1.000001", "0.000001")
+    with engine.begin() as conn:
+        conn.execute(update(store.versions).values(recorded_at=datetime(2020, 1, 1, tzinfo=UTC)))
+    newer = client.get(path).json()["company_costs"]
+    assert client.put(path, json={**payload, "company_costs": {**newer, "premium": None}}).is_success
+    assert snapshot(client, as_of="2020-01-02")["decision_check"] == report
+    user["roles"] = ["Finance"]
+    assert client.put(path, json=payload).status_code == 403
+    company = items(client)[company["id"]]
+    assert company["cost_totals"]["premium"] is None
+    edit(client, company, note="Компания", cost_totals=totals)
+    assert items(client)[company["id"]]["cost_totals"]["premium"] is None
+    assert len(snapshot(client)["decision_check"]["errors"]) == 2
+    assert snapshot(client, year=2028)["decision_check"]["checked"] == 0
+
+
+def test_cost_decisions_reject_duplicates_mixed_and_unknown_sources():
+    rows = [{"kind": "decision", "id": i, "name": str(i), "note": note, "amount": "0"}
+            for i, note in enumerate(["Cost: duty\nCost: DUTY", "Cost: bad", "Cost: duty\nMinus decision: A.B"])]
+    company = {"kind": "direction", "name": "Компания", "id": 8, "company": True, "cost_totals": {"duty": 0}}
+    assert len(check_decisions([company, *rows])["errors"]) == 3
+
+
 def test_invalid_or_ambiguous_decisions_are_not_treated_as_zero():
     direction = {"kind": "direction", "id": "d", "name": "А"}
 

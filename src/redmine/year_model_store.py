@@ -587,7 +587,7 @@ def update_team_costs(year, actor, prepare, *, transfers=False):
                  "recorded_at": now, "actor": actor, "data": data}
                 for team, data in changes
             ])
-        return len(changes)
+        return sum(item["kind"] == "team" for item, _ in changes)
 
 
 def save(year, kind, data, actor, validate, entity_id=None, revision=None, delete=False):

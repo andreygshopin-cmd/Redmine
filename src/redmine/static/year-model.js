@@ -1,4 +1,4 @@
-import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, dealTopicName, decisionReference, linkedDeals, matchesDealChanges, newDealTopic, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=13";
+import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, dealTopicName, decisionReference, linkedDeals, matchesDealChanges, newDealTopic, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=14";
 
 import {fillCenters} from "./center-select.js?v=1";
 
@@ -142,8 +142,8 @@ import {fillCenters} from "./center-select.js?v=1";
       : esc(name);
     const amount = value => value == null ? "—" : esc(editAmount(value));
     panel.innerHTML = errors.length ? `<h3>Расхождения по решениям: ${errors.length}</h3>
-      <p>Проверено решений со ссылкой: ${check.checked}. Суммы в млн ₽. Нажмите на название, чтобы открыть решение.</p>
-      <table><thead><tr><th>Решение</th><th>Ссылка Minus decision</th><th class="number">В плане</th>
+      <p>Проверено решений: ${check.checked}. Суммы в млн ₽. Нажмите на название, чтобы открыть решение.</p>
+      <table><thead><tr><th>Решение</th><th>Источник суммы</th><th class="number">В плане</th>
         <th class="number">Ожидается</th><th class="number">Разница</th></tr></thead>
       <tbody>${errors.map(row=>`<tr>
         <td>${link(row.id, row.name)}<small>${esc(row.direction)}</small></td>
@@ -545,8 +545,13 @@ import {fillCenters} from "./center-select.js?v=1";
     return `<section class="crm-note-help full" aria-label="Ссылка на решение"><strong>Ссылка на другое решение</strong>
       <p>Нажмите на формат, выберите направление и решение. Ссылка добавится в конец примечания.</p>
       <button type="button" class="crm-note-template" id="chooseDecision">Minus decision: Направление.Решение</button>
-      ${todoTemplate}
-      <p>Укажите одну ссылку. «Скопировать из Решения» подставит сумму с противоположным знаком. Например, из 5 получится −5, а из −5 получится 5. Сумма не обновляется автоматически. «Контроль изменений CRM» покажет расхождение, если решение не найдено или сумма двух решений не равна нулю.</p></section>`;
+      <p>«Скопировать из Решения» подставит сумму другого решения с противоположным знаком.</p>
+      <strong>Итоги по зарплатам компании</strong>
+      <div><button type="button" class="crm-note-template" data-cost-rule>Cost: duty</button><small>Дежурства и переработки</small></div>
+      <div><button type="button" class="crm-note-template" data-cost-rule>Cost: bonuses</button><small>Бонусы</small></div>
+      <div><button type="button" class="crm-note-template" data-cost-rule>Cost: premium</button><small>Премии</small></div>
+      <p>Вместо Minus decision выберите один или несколько разных Cost, по одному на строку. «Скопировать из Решения» сложит годовые итоги с исходными знаками. «Контроль изменений CRM» покажет расхождения. Сама сумма решения не меняется.</p>
+      ${todoTemplate}</section>`;
   }
   function setupDecisionCopy() {
     const {note, amount} = $("editForm").elements;
@@ -554,7 +559,7 @@ import {fillCenters} from "./center-select.js?v=1";
     function checkReference() {
       const result = decisionReference(note.value, model.items, editing.item?.id);
       button.disabled = result.amount == null;
-      status.textContent = result.error || "";
+      status.textContent = result.error || (result.cost ? "Итого по году: "+editAmount(result.amount)+" млн ₽." : "");
       status.classList.toggle("crm-invalid", Boolean(result.error));
       return result;
     }
@@ -564,7 +569,8 @@ import {fillCenters} from "./center-select.js?v=1";
       const result = checkReference();
       if (result.amount == null) return;
       amount.value = editAmount(result.amount);
-      status.textContent = "Сумма подставлена с противоположным знаком. Чтобы записать её в план, нажмите «Сохранить».";
+      status.textContent = (result.cost ? "Скопирован итог из зарплат." : "Сумма подставлена с противоположным знаком.")+
+        " Чтобы записать её в план, нажмите «Сохранить».";
     };
     checkReference();
   }
@@ -1299,7 +1305,7 @@ import {fillCenters} from "./center-select.js?v=1";
         if (missing.length) notes.push("В итог не вошли месяцы без расшифровки: "+missing.join(", ")+".");
       }
       const given = team.team_role === "staff_given";
-      if (detail.restored) notes.push(given ? "Центры проектов восстановлены по часам среза и текущим привязкам." : "Центры уточнены по встречным списаниям.");
+      if (given && detail.restored) notes.push("Центры проектов восстановлены по часам среза и текущим привязкам.");
       if (missing.length) notes.push(refresh);
       if (!detail.people.length) notes.push("Нет списаний за выбранный период.");
       const renderRows = (people, matched=false) => {
@@ -1307,7 +1313,7 @@ import {fillCenters} from "./center-select.js?v=1";
         const extra = [];
         if (matched) extra.push("Центры сверены с сохранёнными зарплатами. План не изменён.");
         if (unresolved && given) extra.push("Часть списаний не удалось сопоставить с проектами. "+refresh);
-        if (unresolved && matched) extra.push("Для части сотрудников нет однозначной привязки за соответствующий месяц.");
+        if (unresolved && matched) extra.push("Не для всех сотрудников найден центр в зарплатах. Проверьте указанные месяцы.");
         status.textContent = [...notes,...extra].join(" ");
         $("transferLookup").hidden = given || !unresolved;
         if (people.length) renderTransferTable(people, given, detail.rubles, missing.length);
@@ -1317,7 +1323,7 @@ import {fillCenters} from "./center-select.js?v=1";
         const year = model.year;
         const button = $("lookupEmployeeCenters");
         button.disabled = false;
-        $("lookupHint").textContent = "Для старых списаний выберите файл-ключ CFO. Он останется в браузере.";
+        $("lookupHint").textContent = "В старом расчёте нет центров. Выберите ключ CFO или повторите «Заполнить модель года» в зарплатах.";
         $("transferKey").onchange = async event => {
           const file = event.target.files[0];
           event.target.value = "";
@@ -1355,16 +1361,20 @@ import {fillCenters} from "./center-select.js?v=1";
         const name = normalize(row.redmine);
         if (!name) continue;
         const id = m+":"+name;
-        index.set(id,index.has(id) ? null : row.center?.trim());
+        const center = row.center?.trim();
+        if (!center) continue;
+        if (!index.has(id)) index.set(id,center);
+        else if (normalize(index.get(id)) !== normalize(center)) index.set(id,null);
       }
     }
     return people.flatMap(person=>{
       if (person.center) return person;
       return (person.periods || [person]).map(part=>{
-        const center = index.get((part.month || month)+":"+normalize(part.name));
-        if (!center) return part;
-        const match = part.choices ? part.choices.find(c=>normalize(c)===normalize(center)) : center;
-        return {...part,center:match};
+        const m = part.month || month;
+        const center = index.get(m+":"+normalize(part.name));
+        if (center) return {...part,center};
+        const reason = center === null ? "разные центры для одного ФИО" : "не найден центр в зарплатах";
+        return {...part,reason:months[m-1]+": "+reason};
       });
     });
   }
@@ -1373,10 +1383,12 @@ import {fillCenters} from "./center-select.js?v=1";
     let totalHours = 0;
     for (const person of people) {
       const center = person.center || "";
-      if (!groups.has(center)) groups.set(center,{center,name:center || "Без однозначной привязки",hours:0,rubles:0,people:new Map()});
+      const missing = given ? "Не найдены проекты" : "Нужны данные зарплат";
+      if (!groups.has(center)) groups.set(center,{center,name:center || missing,hours:0,rubles:0,people:new Map()});
       const group = groups.get(center);
-      const id = person.user_id ?? person.name;
-      if (!group.people.has(id)) group.people.set(id,{name:person.name,hours:0,rubles:0});
+      const id = person.reason ? [person.name,person.reason].join(":") : person.user_id ?? person.name;
+      const name = person.reason ? person.name+" · "+person.reason : person.name;
+      if (!group.people.has(id)) group.people.set(id,{name,hours:0,rubles:0});
       const row = group.people.get(id);
       row.hours += Number(person.hours);
       row.rubles += person.rubles;
@@ -1422,8 +1434,8 @@ import {fillCenters} from "./center-select.js?v=1";
   $("deviationPercent").addEventListener("blur",saveDeviation);
   function syncCrm() {
     if (busy || $("apply").disabled) return;
-    if (crmDirty) load({afterWrite:true, sync:true});
-    else loadCrmCheck();
+    // Payroll may have been published in another tab since this plan was opened.
+    load({afterWrite:true, sync:true});
   }
   $("refreshCrm").addEventListener("click",syncCrm);
   $("syncCrm").addEventListener("click",syncCrm);
@@ -1441,6 +1453,11 @@ import {fillCenters} from "./center-select.js?v=1";
     }
     if (event.target.closest("#chooseDecision") && editing?.kind === "decision" && !isHistorical()) {
       chooseReference();
+      return;
+    }
+    const costRule = event.target.closest("[data-cost-rule]");
+    if (costRule && editing?.kind === "decision" && !isHistorical()) {
+      insertRule(costRule.textContent);
       return;
     }
     if (event.target.closest("#copyCrmAmount")) { copyCrmAmount(); return; }

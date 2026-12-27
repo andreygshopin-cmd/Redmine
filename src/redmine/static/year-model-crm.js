@@ -149,7 +149,24 @@ export function referenceChoices(items, currentId, kind = "topic") {
 }
 
 export function decisionReference(note, items, currentId) {
-  const lines = activeNote(note).split("\n").filter(line => /^\s*Minus\s+decision\s*:/i.test(line));
+  const active = activeNote(note).split("\n");
+  const lines = active.filter(line => /^\s*Minus\s+decision\s*:/i.test(line));
+  const costs = active.flatMap(line=>{
+    const match = line.match(/^\s*[CС]ost\s*:\s*(.*?)\s*$/i);
+    return match ? [match[1].toLowerCase()] : [];
+  });
+  if (costs.length) {
+    if (lines.length) return {error:"Нельзя совмещать Cost и Minus decision в одном решении."};
+    const totals = items.find(item=>item.company)?.cost_totals;
+    let rubles = 0;
+    for (const [i,key] of costs.entries()) {
+      if (!["duty","bonuses","premium"].includes(key)) return {error:"После Cost: укажите duty, bonuses или premium."};
+      if (costs.indexOf(key) !== i) return {error:"Повторяется Cost: "+key+"."};
+      if (totals?.[key] == null) return {error:"Нет годового итога Cost: "+key+". Заполните модель из зарплат."};
+      rubles += totals[key];
+    }
+    return {amount:(rubles/1e6).toFixed(6),cost:true};
+  }
   if (!lines.length) return {};
   if (lines.length > 1) return {error:"Для копирования оставьте одну ссылку Minus decision."};
   const name = lines[0].split(":").slice(1).join(":").trim();

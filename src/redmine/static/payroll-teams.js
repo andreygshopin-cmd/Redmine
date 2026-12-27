@@ -1,5 +1,5 @@
 import {MONTHS, normalize} from "./payroll-model.js";
-import {CENTER_COLUMNS, centerReport, overheadPeriods} from "./payroll-report.js";
+import {CENTER_COLUMNS, centerReport, overheadPeriods, overviewReport} from "./payroll-report.js";
 
 // Model costs have six decimal places in millions of rubles. Round only
 // after summing each center and period, to the nearest whole ruble.
@@ -127,7 +127,9 @@ export function planTransfers(model, source, plan) {
     warnings.size ? " Внимание: расчёт неполный. Проверьте пропуски ниже." : ""}${notice}`;
 }
 
-export function planTeamCosts(model, year, teams, overheadTeam, source) {
+const costKeys = {duty:"extraCost",bonuses:"bonusCost",premium:"premiumCost"};
+
+export function planTeamCosts(model, year, teams, overheadTeam, source, company) {
   const index = new Map();
   for (const team of teams) {
     if (!index.has(team.name)) index.set(team.name,[]);
@@ -202,6 +204,14 @@ export function planTeamCosts(model, year, teams, overheadTeam, source) {
     else skipped.push({name:"Накладные",reason:"В «Компании» нет команды «Накладные» за выбранный год"});
   }
   const plan = {changes,skipped,unchanged};
+  if (company && model.periods.some(p=>p.imported)) {
+    const annual = overviewReport(model,year).rows;
+    const totals = {id:company.id,revision:company.revision};
+    for (const [key,field] of Object.entries(costKeys)) {
+      totals[key] = rubles(annual.find(row=>row.key===field).values.at(-1));
+    }
+    if (Object.keys(costKeys).some(key=>totals[key] !== (company[key] ?? null))) plan.companyCosts = totals;
+  }
   if (source) planTransfers(model,source,plan);
   return plan;
 }
@@ -209,6 +219,7 @@ export function planTeamCosts(model, year, teams, overheadTeam, source) {
 // Do not send employee records, unmatched center names or the source workbook.
 export function teamCostPayload(owner, plan) {
   return {owner, ...(plan.transfers ? {transfers:plan.transfers} : {}),
+    ...(plan.companyCosts ? {company_costs:plan.companyCosts} : {}),
     teams:plan.changes.filter(c=>!c.transfer).map(({team,changed}) => ({
     id:team.id, revision:team.revision, rubles:changed,
   }))};
@@ -247,7 +258,13 @@ export function showTeamPlan(plan,year) {
   const {changes,skipped,unchanged} = plan;
   const $ = id => document.getElementById(id);
   const labels = [String(year-1),...MONTHS,String(year+1)];
-  const publish = changes.length || plan.transfers;
+  const publish = changes.length || plan.transfers || plan.companyCosts;
+  $("companyCostSummary").hidden = !plan.companyCosts;
+  if (plan.companyCosts) {
+    const show = key => plan.companyCosts[key] == null ? "нет данных" : money.format(plan.companyCosts[key])+" ₽";
+    $("companyCostSummary").textContent = "Итого по году для решений: дежурства и переработки — "+show("duty")+
+      ", бонусы — "+show("bonuses")+", премии — "+show("premium")+".";
+  }
   $("transferSummary").hidden = !plan.transferSummary;
   $("transferSummary").textContent = plan.transferSummary || "";
   $("teamTitle").textContent = publish

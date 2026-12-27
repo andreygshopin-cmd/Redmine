@@ -267,3 +267,13 @@ test("refilter retained results and update labels in both variance and duplicate
   assert.equal(all.pairs[0].topics[0].direction_id,"d2");
   assert.equal(all.pairs[0].deals[0].id,10);
 });
+test("Cost copies signed year totals in millions to the ruble, with comments and Cyrillic C",()=>{
+  const items = [{company:true,cost_totals:{duty:-1234567,bonuses:0,premium:-2}}];
+  assert.equal(decisionReference("Сost: duty\n// Cost: premium",items).amount,"-1.234567");
+  assert.equal(decisionReference("Cost: bonuses",items).amount,"0.000000");
+  assert.equal(decisionReference("Cost: duty\nCost: premium\n/* Cost: duty */",items).amount,"-1.234569");
+  assert.ok(decisionReference("Cost: duty\nCost: duty",items).error);
+  assert.ok(decisionReference("Cost: bonuses\nMinus decision: A.B",items).error);
+  assert.ok(decisionReference("Cost: premium",[]).error);
+  assert.ok(decisionReference("Cost: anything",items).error);
+});

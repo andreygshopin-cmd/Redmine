@@ -77,7 +77,7 @@ async function payrollPage(t) {
     }
     if (pathname === "/api/year-model/team-costs") {
       if (request.method() === "PUT") server.published = request.postDataJSON();
-      return route.fulfill({status:server.teamStatus,json:{owner:1,year:2027,teams:[team],transfers:server.transfers,updated:1}});
+      return route.fulfill({status:server.teamStatus,json:{owner:1,year:2027,teams:[team],transfers:server.transfers,company_costs:server.company,updated:1}});
     }
     return route.abort();
   });
@@ -91,9 +91,9 @@ async function payrollPage(t) {
 
 const browserTest = {skip: !chromium && "Requires Playwright and Chrome"};
 
-async function transferPage(t) {
+async function transferPage(t,companyCosts) {
   const {html,model,details} = JSON.parse(execFileSync("python",["-c",`
-import json, pytest
+import json, pytest, sys
 from tests.test_year_model_redmine import environment, source, transfer_payload, snapshot, PATH
 with pytest.MonkeyPatch.context() as patch:
     fixture = environment.__wrapped__(patch)
@@ -101,6 +101,10 @@ with pytest.MonkeyPatch.context() as patch:
     client = env[0]
     report = source.__wrapped__(env)
     assert client.put(PATH, json=transfer_payload(report)).is_success
+    totals = json.loads(sys.argv[1])
+    if totals:
+        company = client.get(PATH).json()["company_costs"]
+        assert client.put(PATH, json={"owner":7,"teams":[],"company_costs":{**company,**totals}}).is_success
     data = snapshot(client)
     details = {}
     for team in data["items"]:
@@ -110,7 +114,7 @@ with pytest.MonkeyPatch.context() as patch:
                 details[path+suffix] = client.get(path+suffix).json()
     print(json.dumps(dict(html=client.get("/year-model").text, model=data, details=details)))
     fixture.close()
-`],{encoding:"utf8"}));
+`,JSON.stringify(companyCosts ?? null)],{encoding:"utf8"}));
   const browser = await chromium.launch({channel:"chrome"});
   t.after(() => browser.close());
   const page = await browser.newPage({offline:true});
@@ -167,9 +171,10 @@ test("legacy transfer centers use monthly payroll locally and totals stay outsid
     const name = "Person "+i;
     slots[1].rows.push({redmine:name,center:"Team 0"});
     slots[2].rows.push({redmine:name,center:"Team 1"});
-    const periods = [1,2].map(month=>({month,name,hours:"1",rubles:-10,choices:["Team 0","Team 1"]}));
+    const periods = [1,2].map(month=>({month,name,hours:"1",rubles:month===1 ? -5 : -15,choices:["Old team"]}));
     return {name,hours:"2",rubles:-20,periods};
   });
+  slots[1].rows.push({redmine:"  Person 0 ",center:"Team 0"});
   const snapshot = {months:await protect(slots,master,7,2027,1),owner:7,year:2027,revision:1,keyId:master.id};
   await page.route("**/api/salaries/years/2027",r=>r.fulfill({json:snapshot}));
   await page.route("**/api/salaries/access",r=>r.fulfill({json:{owner:7}}));
@@ -179,7 +184,7 @@ test("legacy transfer centers use monthly payroll locally and totals stay outsid
   await page.setInputFiles("#transferKey",{name:"test.key",mimeType:"application/octet-stream",buffer:Buffer.from(key)});
   await page.waitForSelector("#transferLookup",{state:"hidden"});
   assert.deepEqual(await page.locator("#transferBody .transfer-center td:first-child").allTextContents(),["Team 0","Team 1"]);
-  assert.deepEqual(await page.locator("#transferBody .transfer-center td:last-child").allTextContents(),["-500","-500"]);
+  assert.deepEqual(await page.locator("#transferBody .transfer-center td:last-child").allTextContents(),["-250","-750"]);
   for (const [width,height] of [[1280,720],[375,667]]) {
     await page.setViewportSize({width,height});
     const scroll = page.locator("#transferBody .transfer-scroll");
@@ -291,6 +296,7 @@ test("a single month mismatch can be cancelled or resolved using either month", 
 
 test("CFO previews and publishes Redmine hours without transmitting employee names or rates", browserTest, async t => {
   const {page,server} = await payrollPage(t);
+  server.company = {id:"company",revision:1};
   server.transfers = {day:"2027-01-31",centers:{demo:"one"},token:"test",rows:[
     {month:1,user_id:100,user:"Redmine Fiction",hours:"14",destination:"two"},
   ],teams:[{direction_id:"one",direction:"A",name:"Отдали другим направлениям",role:"staff_given",rubles:Array(14).fill(0)},
@@ -299,12 +305,37 @@ test("CFO previews and publishes Redmine hours without transmitting employee nam
   await page.setInputFiles("#file",monthFile(1,buffer));
   await page.waitForSelector("#teamDialog[open]");
   assert.match(await page.innerText("#transferSummary"),/31.01.2027/);
+  assert.match(await page.innerText("#companyCostSummary"),/дежурства и переработки/);
+  const expected = {};
+  for (const [key,field] of Object.entries({duty:"extraCost",bonuses:"bonusCost",premium:"premiumCost"})) {
+    expected[key] = Number((await page.innerText("#overview ."+field+" td:last-child")).replace(/\s/g,""));
+  }
   const rows = await page.locator("#teamPreview tr:visible .difference").allTextContents();
   assert.deepEqual(rows.slice(-2),["+10","-10"]);
   await page.click("#teamPublish");
   await page.waitForSelector("#saveDialog[open]");
   assert.deepEqual(server.published.transfers,{token:"test",months:[1],lines:[{row:0,origin:"one",origin_center:"demo",rubles:10}]});
+  assert.deepEqual(server.published.company_costs,{...server.company,...expected});
   assert.doesNotMatch(JSON.stringify(server.published),/Fiction|hourly|salary/);
+});
+
+test("decision legend inserts payroll rules and copies signed company totals",browserTest,async t=>{
+  const {page} = await transferPage(t,{duty:-1234567,bonuses:0,premium:-2});
+  await page.locator('[data-add="decision"]').first().click();
+  const copy = page.locator("#copyDecisionAmount");
+  assert.ok(await copy.isDisabled());
+  await page.getByRole("button",{name:"Cost: duty",exact:true}).click();
+  await copy.click();
+  assert.equal(await page.inputValue('#editForm [name="amount"]'),"-1,234567");
+  await page.getByRole("button",{name:"Cost: premium",exact:true}).click();
+  await copy.click();
+  assert.equal(await page.inputValue("#topicNote"),"Cost: duty\nCost: premium");
+  assert.equal(await page.inputValue('#editForm [name="amount"]'),"-1,234569");
+  await page.fill("#topicNote","Сost: bonuses");
+  await copy.click();
+  assert.equal(await page.inputValue('#editForm [name="amount"]'),"0,000000");
+  await page.fill("#topicNote","Cost: unknown");
+  assert.ok(await copy.isDisabled());
 });
 
 test("offer to save salary edits separately from publishing team costs", browserTest, async t => {

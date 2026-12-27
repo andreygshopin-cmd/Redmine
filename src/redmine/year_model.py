@@ -132,6 +132,8 @@ def validate_item(kind, year, data, items, old, delete):
         if target < 0:
             raise ValueError("Целевая выручка не может быть отрицательной")
         clean.update(target=str(target), company=company, order=(old or {}).get("order", len(items)))
+        if company and "cost_totals" in old:
+            clean["cost_totals"] = old["cost_totals"]
         return clean
     direction = next((item for item in items if item["kind"] == "direction"
                       and item["id"] == data.get("direction_id")), None)
@@ -373,11 +375,21 @@ class TeamCosts(BaseModel):
     rubles: list[StrictInt | None] = Field(min_length=14, max_length=14)
 
 
+class CompanyCosts(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=36)
+    revision: StrictInt = Field(ge=1)
+    duty: StrictInt | None = Field(ge=-(10**15), le=10**15)
+    bonuses: StrictInt | None = Field(ge=-(10**15), le=10**15)
+    premium: StrictInt | None = Field(ge=-(10**15), le=10**15)
+
+
 class TeamCostBatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     owner: StrictInt
     teams: list[TeamCosts] = Field(max_length=5000)
     transfers: year_model_transfers.AllocationBatch | None = None
+    company_costs: CompanyCosts | None = None
 
 
 def payroll_teams(items):
@@ -850,6 +862,10 @@ def register_year_model(app, require_user, has_roles, render_html):
                     "rubles": [int(amount * 1_000_000) for amount in team_period_costs(team)]}
 
         result = {"owner": user["id"], "year": year, "teams": [preview(team) for team in by_name]}
+        company = next((i for i in items if i.get("company")), None)
+        if company:
+            result["company_costs"] = {"id": company["id"], "revision": company["revision"],
+                                       **company.get("cost_totals", {})}
         if overhead:
             result["overhead_team"] = preview(overhead)
         if with_transfers:
@@ -874,7 +890,7 @@ def register_year_model(app, require_user, has_roles, render_html):
     def publish_team_costs(payload: TeamCostBatch, year: int = Query(ge=2000, le=2100), user=Depends(cfo_access)):
         if payload.owner != user["id"]:
             raise HTTPException(403, "Учётная запись изменилась.")
-        if not payload.teams and not payload.transfers:
+        if not payload.teams and not payload.transfers and not payload.company_costs:
             raise HTTPException(422, "Нет изменений для переноса.")
         if payload.transfers:
             redmine_hours.storage()
@@ -884,6 +900,15 @@ def register_year_model(app, require_user, has_roles, render_html):
             if payload.transfers:
                 changes.extend(year_model_transfers.prepare(conn, year, items, payload.transfers,
                                                            validate_item, team_costs))
+            if payload.company_costs:
+                costs = payload.company_costs
+                company = next((i for i in items if i.get("company")), None)
+                if not company or company["id"] != costs.id or company["revision"] != costs.revision:
+                    raise FileExistsError("Данные компании изменились. Повторите проверку.")
+                totals = costs.model_dump(exclude={"id", "revision"})
+                if company.get("cost_totals") != totals:
+                    data = validate_item("direction", year, company, items, company, False)
+                    changes.append((company, {**data, "cost_totals": totals}))
             return changes
 
         try:
