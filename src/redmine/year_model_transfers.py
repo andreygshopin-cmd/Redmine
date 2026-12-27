@@ -62,29 +62,39 @@ def _project_list(totals):
             for (product, project), hours in sorted(totals.items()) if hours]
 
 
-def _add_person(people, center, uid, name, hours, rubles, projects):
+def _add_person(people, center, uid, name, hours, rubles, projects, *, employee_center=None):
     person = people.setdefault((center, uid), {"center": center, "user_id": uid, "hours": "0", "rubles": 0})
+    if employee_center:
+        person["employee_center"] = employee_center
     person["name"] = name
     person["hours"] = str(Decimal(person["hours"]) + Decimal(hours))
     person["rubles"] += rubles
     for project in projects:
-        key = project["product"], project["project"]
-        person.setdefault("projects", defaultdict(Decimal))[key] += Decimal(project["hours"])
+        key = project["product"], project["project"], project.get("project_center", "")
+        totals = person.setdefault("projects", {})
+        if key not in totals:
+            totals[key] = dict(project)
+        else:
+            entry = totals[key]
+            entry["hours"] = str(Decimal(entry["hours"]) + Decimal(project["hours"]))
+            if "rubles" in project:
+                entry["rubles"] += project["rubles"]
 
 
 def _sorted_people(people):
     for person in people.values():
         if "projects" in person:
-            person["projects"] = _project_list(person["projects"])
+            person["projects"] = [p for _, p in sorted(person["projects"].items())]
     return sorted(people.values(), key=lambda p: (p["center"].casefold(), p["name"].casefold()))
 
 
-def _project_shares(people, row, rubles):
+def _project_shares(people, row, rubles, employee_center=None):
     # Keep the original per-destination rounding, even across several project centers.
     project_hours = row["project_hours"]
     shares = split_rubles(rubles, [Decimal(h) for h in project_hours.values()])
     for (center, hours), share in zip(project_hours.items(), shares):
-        _add_person(people, center, row["user_id"], row["user"], hours, share, row["projects"][center])
+        _add_person(people, center, row["user_id"], row["user"], hours, share, row["projects"][center],
+                    employee_center=employee_center)
 
 
 def _legacy_projects(conn, team, teams, legacy):
@@ -125,21 +135,11 @@ def _match_projects(person, rows, pairs):
     return _sorted_people(parts)
 
 
-def _restore_projects(conn, team, details, cutoff):
-    """Reconcile old rows against the original capture without changing the saved plan."""
+def _restore_projects(conn, team, teams, details, opposite):
     legacy = {m: d for m, d in details.items() if any("projects" not in p for p in d["people"])}
     if not legacy:
         return
     given = team["team_role"] == "staff_given"
-    teams = store.snapshot(conn, team["year"], cutoff, kind="team")
-    opposite = defaultdict(list)
-    if given and any(not p.get("center") for d in legacy.values() for p in d["people"]):
-        partners = {t["id"]: t for t in teams if t.get("team_role") == "staff_received"
-                    and t["direction_id"] != team["direction_id"]}
-        for tid, month, detail in store.transfer_rows(conn, partners.values(), legacy):
-            if detail["day"] == legacy[month]["day"]:
-                for person in detail["people"]:
-                    opposite[month, person["name"]].append((partners[tid]["direction_id"], person))
     projects = _legacy_projects(conn, team, teams, legacy)
     for month, detail in legacy.items():
         restored = []
@@ -154,7 +154,7 @@ def _restore_projects(conn, team, details, cutoff):
                     detail["restored"] = True
                 restored.extend(parts or [person])
                 continue
-            matches = [p for row in rows
+            matches = [dict(p, project_center=center) for row in rows
                        for center, entries in row["projects"].items() if not given or center == person["center"]
                        for p in entries]
             if (matches and len({row["user_id"] for row in rows}) == 1
@@ -165,6 +165,84 @@ def _restore_projects(conn, team, details, cutoff):
         detail["people"] = sorted(restored, key=lambda p: (p.get("center", "").casefold(), p["name"].casefold()))
 
 
+def _restore_centers(people, opposite, month, given):
+    """Use only matching paired transfers from the same month and capture."""
+    grouped = defaultdict(list)
+    for person in people:
+        grouped[person.get("user_id", person["name"])].append(person)
+    for uid, parts in grouped.items():
+        pairs = [p for _, p in opposite[month, uid]]
+        if (not pairs or sum(Decimal(p["hours"]) for p in pairs) != sum(Decimal(p["hours"]) for p in parts)
+                or sum(p["rubles"] for p in pairs) != -sum(p["rubles"] for p in parts)):
+            continue
+        if given:
+            centers = {p.get("center") for p in pairs}
+            if len(centers) == 1 and all(centers):
+                for part in parts:
+                    part.setdefault("employee_center", pairs[0]["center"])
+        else:
+            # Older incoming rows had no project centers. Recover the rounding groups
+            # only if the saved project hours also agree on both sides.
+            lookup = {(p["product"], p["project"]): (row["center"], p["hours"])
+                      for row in pairs if row.get("center") for p in row.get("projects", [])}
+            for part in parts:
+                for project in part.get("projects", []):
+                    match = lookup.get((project["product"], project["project"]))
+                    if match and Decimal(match[1]) == Decimal(project["hours"]):
+                        project.setdefault("project_center", match[0])
+
+
+def _allocate_projects(person, given):
+    # Split the saved amount before aggregating months: rates can change during the year.
+    by_center = defaultdict(list)
+    for project in person.get("projects", []):
+        if given:
+            project["project_center"] = person.get("center", "")
+        by_center[project.get("project_center", "")].append(project)
+    if given:
+        person["center"] = person.pop("employee_center", "")
+    if not by_center:
+        return
+    groups = [by_center[c] for c in sorted(by_center)]
+    weights = [sum(Decimal(p["hours"]) for p in group) for group in groups]
+    sign = -1 if person["rubles"] < 0 else 1
+    for group, amount in zip(groups, split_rubles(abs(person["rubles"]), weights)):
+        group.sort(key=lambda p: (p["product"], p["project"]))
+        shares = split_rubles(amount, [Decimal(p["hours"]) for p in group])
+        for project, share in zip(group, shares):
+            project["rubles"] = sign * share
+
+
+def _employee_details(conn, team, details, cutoff):
+    """Normalize CFO-only responses without rewriting earlier plan revisions."""
+    given = team["team_role"] == "staff_given"
+    def incomplete(person):
+        return (not person.get("projects") or (given and not person.get("employee_center"))
+                or (not given and any(not p.get("project_center") for p in person["projects"])))
+
+    legacy = {m: d for m, d in details.items() if any(incomplete(p) for p in d["people"])}
+    if legacy:
+        teams = store.snapshot(conn, team["year"], cutoff, kind="team")
+        role = "staff_received" if given else "staff_given"
+        partners = {t["id"]: t for t in teams if t.get("team_role") == role
+                    and t["direction_id"] != team["direction_id"]}
+        opposite = defaultdict(list)
+        for tid, month, detail in store.transfer_rows(conn, partners.values(), legacy):
+            if detail["day"] == legacy[month]["day"]:
+                for person in detail["people"]:
+                    pair = (partners[tid]["direction_id"], person)
+                    opposite[month, person["name"]].append(pair)
+                    if "user_id" in person:
+                        opposite[month, person["user_id"]].append(pair)
+        _restore_projects(conn, team, teams, legacy, opposite)
+        for month, detail in legacy.items():
+            _restore_centers(detail["people"], opposite, month, given)
+    for detail in details.values():
+        for person in detail["people"]:
+            _allocate_projects(person, given)
+        detail["people"].sort(key=lambda p: (p.get("center", "").casefold(), p["name"].casefold()))
+
+
 def read_detail(team_id, month, as_of, revision):
     store.ensure_storage()
     cutoff = store.cutoff_for(as_of)
@@ -173,7 +251,7 @@ def read_detail(team_id, month, as_of, revision):
         months = [month] if month else range(1, 13)
         details = {m: d for _, m, d in store.transfer_rows(conn, [team], months)}
         if details:
-            _restore_projects(conn, team, details, cutoff)
+            _employee_details(conn, team, details, cutoff)
     if month:
         return details.get(month)
     result = annual_detail(details)
@@ -225,10 +303,11 @@ def prepare(conn, year, items, batch, validate, team_costs):
             raise ValueError("Некорректная пара направлений или часы.")
         if (line.origin, "staff_given") not in team_index or (dest, "staff_received") not in team_index:
             raise ValueError("Не найдено направление для списания.")
-        _add_person(details[dest, "staff_received", month], center_names[center], uid,
+        employee_center = center_names[center]
+        _add_person(details[dest, "staff_received", month], employee_center, uid,
                     row["user"], row["hours"], -line.rubles,
-                    (p for entries in row["projects"].values() for p in entries))
-        _project_shares(details[line.origin, "staff_given", month], row, line.rubles)
+                    (dict(p, project_center=c) for c, entries in row["projects"].items() for p in entries))
+        _project_shares(details[line.origin, "staff_given", month], row, line.rubles, employee_center)
 
     changes = []
     for (direction, role), team in team_index.items():

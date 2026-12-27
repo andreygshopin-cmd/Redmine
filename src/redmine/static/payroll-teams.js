@@ -177,10 +177,6 @@ export function planTeamCosts(model, year, teams, overheadTeam, source, company)
       skip(name,"Сумма вне допустимого диапазона модели",months);
       return;
     }
-    if (amounts.slice(1,13).some(value => value > 0)) {
-      skip(name,"В одном из месяцев затраты положительные",months);
-      return;
-    }
     const changed = amounts.map((value,j) => value === team.rubles[j] ? null : value);
     if (changed.every(value => value === null)) {
       unchanged++;
@@ -250,9 +246,11 @@ function append(parent,tag,text) {
   return node;
 }
 
-function appendAmounts(tr,{before,after,difference}) {
-  append(tr,"td",money.format(before));
-  append(tr,"td",money.format(after));
+function appendAmounts(tr,{before,after,difference},highlight=false) {
+  for (const value of [before,after]) {
+    const cell = append(tr,"td",money.format(value));
+    if (highlight && value > 0) cell.classList.add("positive-cost");
+  }
   append(tr,"td",signedMoney.format(difference)).className = "difference";
 }
 
@@ -278,18 +276,20 @@ export function showTeamPlan(plan,year) {
   for (const change of changes) {
     const {team} = change;
     const preview = teamCostPreview(change);
+    const salaryMonth = period => !change.transfer && period.index >= 1 && period.index <= 12;
+    const expanded = preview.periods.some(period => salaryMonth(period) && period.after > 0);
     const tr = body.insertRow();
     const toggle = append(append(tr,"th"),"button",team.name);
     toggle.type = "button";
-    toggle.setAttribute("aria-expanded","false");
+    toggle.setAttribute("aria-expanded",String(expanded));
     append(tr,"td",team.direction);
     appendAmounts(tr,preview);
     const rows = preview.periods.map(period => {
       const row = body.insertRow();
       row.className = "team-period";
-      row.hidden = true;
+      row.hidden = !expanded;
       append(row,"th",labels[period.index]).colSpan = 2;
-      appendAmounts(row,period);
+      appendAmounts(row,period,salaryMonth(period));
       return row;
     });
     toggle.onclick = () => {

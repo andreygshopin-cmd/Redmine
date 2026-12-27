@@ -23,7 +23,7 @@ async function downloadTemplate(page) {
   return readFileSync(await file.path());
 }
 
-function filledTemplate(template) {
+function filledTemplate(template,ytd=-120) {
   return execFileSync("python",["-c",`
 from io import BytesIO
 import sys
@@ -36,13 +36,13 @@ assert sheet.max_column == 23 and sheet["A2"].value == "#" and sheet["B2"].value
 assert {str(r) for r in sheet.merged_cells.ranges} == {"I1:K1","O1:Q1","R1:T1","U1:W1"}
 assert all("начислено в текущем году" in sheet[col+"2"].value for col in "JPSV")
 assert all(cell.value is None for row in sheet.iter_rows(min_row=3) for cell in row)
-for col,value in dict(B="Fiction",C="Redmine Fiction",G=1,H=-120,I=-120,J=-95,K=-5,M="Demo",
+for col,value in dict(B="Fiction",C="Redmine Fiction",G=1,H=-120,I=int(sys.argv[1]),J=-95,K=-5,M="Demo",
                       O=-20,P=-15,R=-30,S=-25,U=-40,V=-35).items():
     sheet[col+"3"] = value
 data = BytesIO()
 book.save(data)
 sys.stdout.buffer.write(data.getvalue())
-`],{input:template});
+`,String(ytd)],{input:template});
 }
 
 async function payrollPage(t) {
@@ -101,6 +101,9 @@ with pytest.MonkeyPatch.context() as patch:
     client = env[0]
     report = source.__wrapped__(env)
     assert client.put(PATH, json=transfer_payload(report)).is_success
+    team = next(t for t in client.get(PATH).json()["teams"] if t["name"]=="Team 0")
+    change = dict(id=team["id"],revision=team["revision"],rubles=[None]*11+[9651032,None,None])
+    assert client.put(PATH, json={"owner":7,"teams":[change]}).is_success
     totals = json.loads(sys.argv[1])
     if totals:
         company = client.get(PATH).json()["company_costs"]
@@ -135,8 +138,12 @@ with pytest.MonkeyPatch.context() as patch:
   return {page,model,details};
 }
 
-test("CFO can open both monthly and annual transfers grouped by the other side's center", browserTest, async t => {
+test("CFO can open both monthly and annual transfers by employee center and product/project", browserTest, async t => {
   const {page,model,details} = await transferPage(t);
+  const positive = page.locator(".team-cost.positive-cost");
+  await positive.waitFor();
+  assert.equal(await positive.getAttribute("data-period"),"11");
+  assert.equal(await positive.evaluate(td=>getComputedStyle(td).color),"rgb(179, 30, 33)");
   for (const team of model.items.filter(t=>details["/api/year-model/transfer-details/"+t.id])) {
     const given = team.team_role === "staff_given";
     for (const period of [1,0]) {
@@ -145,21 +152,36 @@ test("CFO can open both monthly and annual transfers grouped by the other side's
         throw new Error(`${team.name} / ${period}: ${await page.locator("#transferDialog").textContent()}`,{cause:error});
       });
       assert.match(await page.innerText("#transferTitle"),period ? /Январь 2027/ : /2027 год/);
-      assert.deepEqual(await page.locator("#transferBody .transfer-center td:first-child").allTextContents(),
-        given ? ["Team 2"] : ["Team 0","Team 1"]);
+      const groups = page.locator("#transferBody .transfer-center td:first-child");
+      assert.deepEqual(await groups.allTextContents(),["Team 0","Team 1"]);
       assert.equal(await page.locator("#transferBody .transfer-person").count(),2);
       const toggle = page.locator("#transferBody .transfer-hours").first();
       const rows = page.locator("#transferBody .transfer-projects:visible tbody tr");
       assert.equal(await rows.count(),0);
       await toggle.click();
       assert.equal(await toggle.getAttribute("aria-expanded"),"true");
-      assert.deepEqual(await rows.evaluateAll(rows=>rows.map(tr=>Array.from(tr.cells,td=>td.textContent))),
-        [["B","Project","2"],["C","Project","1,5"]]);
+      const cells = () => rows.evaluateAll(rows=>rows.map(tr=>Array.from(tr.cells,td=>td.textContent.replace(/\s/g,""))));
+      const sign = given ? "" : "-";
+      const project = given ? "ProjectЦентрпроекта:Team2" : "Project";
+      assert.deepEqual(await cells(),[["B",project,"2",sign+"2000"],["C",project,"1,5",sign+"1500"]]);
       assert.equal(await page.innerText("#transferBody tfoot td:nth-child(2)"),"5,5");
       assert.equal((await page.innerText("#transferBody tfoot td:last-child")).replace(/\s/g,""),given ? "3900" : "-3900");
       await toggle.click();
       assert.equal(await toggle.getAttribute("aria-expanded"),"false");
       assert.equal(await rows.count(),0);
+      const total = await page.innerText("#transferBody tfoot");
+      await page.click('#transferGrouping [value="project"]');
+      assert.deepEqual(await groups.allTextContents(),["B / Project","C / Project"]);
+      assert.deepEqual(await page.locator("#transferBody .transfer-center td:nth-child(2)").allTextContents(),["4","1,5"]);
+      assert.deepEqual((await page.locator("#transferBody .transfer-center td:last-child").allTextContents())
+        .map(s=>s.replace(/\s/g,"")),[sign+"2400",sign+"1500"]);
+      await toggle.click();
+      assert.equal(await page.innerText("#transferBody .transfer-projects:visible th:first-child"),"Центр затрат сотрудника");
+      assert.deepEqual(await cells(),[["Team0","2",sign+"2000"]]);
+      assert.equal(await page.innerText("#transferBody tfoot"),total);
+      await page.click('#transferGrouping [value="center"]');
+      assert.deepEqual(await groups.allTextContents(),["Team 0","Team 1"]);
+      assert.equal(await page.innerText("#transferBody tfoot"),total);
       await page.click("#transferDialog .close");
     }
   }
@@ -183,7 +205,7 @@ test("legacy transfer centers use monthly payroll locally and totals stay outsid
     slots[1].rows.push({redmine:name,center:"Team 0"});
     slots[2].rows.push({redmine:name,center:"Team 1"});
     const periods = [1,2].map(month=>({month,name,hours:"1",rubles:month===1 ? -5 : -15,choices:["Old team"],
-      projects:[{product:"P",project:"Work "+month,hours:"1"}]}));
+      projects:[{product:"P",project:i===0 ? "Both months" : "Work "+month,hours:"1",rubles:month===1 ? -5 : -15}]}));
     return {name,hours:"2",rubles:-20,periods};
   });
   slots[1].rows.push({redmine:"  Person 0 ",center:"Team 0"});
@@ -197,6 +219,11 @@ test("legacy transfer centers use monthly payroll locally and totals stay outsid
   await page.waitForSelector("#transferLookup",{state:"hidden"});
   assert.deepEqual(await page.locator("#transferBody .transfer-center td:first-child").allTextContents(),["Team 0","Team 1"]);
   assert.deepEqual(await page.locator("#transferBody .transfer-center td:last-child").allTextContents(),["-250","-750"]);
+  await page.click('#transferGrouping [value="project"]');
+  await page.locator("#transferBody .transfer-hours").first().click();
+  assert.deepEqual(await page.locator("#transferBody .transfer-projects:visible tbody tr")
+    .evaluateAll(rows=>rows.map(tr=>Array.from(tr.cells,td=>td.textContent))),[["Team 0","1","-5"],["Team 1","1","-15"]]);
+  await page.click('#transferGrouping [value="center"]');
   for (const [width,height] of [[1280,720],[375,667]]) {
     await page.setViewportSize({width,height});
     const scroll = page.locator("#transferBody .transfer-scroll");
@@ -312,6 +339,22 @@ test("a single month mismatch can be cancelled or resolved using either month", 
     await page.waitForSelector("#state:not(.dirty)");
   }
   assert.deepEqual(Object.keys(await reveal(state,await readKeyFile(key))),["1","2"]);
+});
+
+test("positive monthly correction appears in red before publishing the complete payroll",browserTest, async t=>{
+  const {page,server} = await payrollPage(t);
+  const template = await downloadTemplate(page);
+  await page.setInputFiles("#file",[monthFile(1,filledTemplate(template)),monthFile(2,filledTemplate(template,-90))]);
+  await page.waitForSelector("#teamDialog[open]");
+  for (const selector of ["#centers tbody td.positive-cost","#teamPreview td.positive-cost"]) {
+    const cell = page.locator(selector);
+    assert.ok(await cell.isVisible());
+    assert.equal(await cell.innerText(),"30");
+    assert.equal(await cell.evaluate(td=>getComputedStyle(td).color),"rgb(179, 30, 33)");
+  }
+  await page.click("#teamPublish");
+  await page.waitForSelector("#saveDialog[open]");
+  assert.deepEqual(server.published.teams[0].rubles.slice(1,3),[-115,30]);
 });
 
 test("CFO previews and publishes Redmine hours without transmitting employee names or rates", browserTest, async t => {

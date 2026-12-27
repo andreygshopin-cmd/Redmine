@@ -63,6 +63,26 @@ def test_bulk_team_costs_convert_rubles_keep_metadata_and_record_one_version_per
     assert client.get("/api/year-model/team-costs?year=2028").json()["teams"] == []
 
 
+def test_payroll_monthly_correction_survives_reads_and_edits_of_other_months(environment):
+    client, user, _ = environment
+    user.update(roles=["CFO"], id=7)
+    path = "/api/year-model/team-costs?year=2027"
+    team = next(t for t in client.get(path).json()["teams"] if t["name"] == "Team 0")
+    costs = [3268716] + [-11338075]*10 + [9651032, -11338075, 0]
+    edit = {"id": team["id"], "revision": team["revision"], "rubles": costs}
+    assert client.put(path, json={"owner": 7, "teams": [edit]}).json() == {"updated": 1}
+    saved = next(t for t in client.get(path).json()["teams"] if t["id"] == team["id"])
+    assert saved["rubles"] == costs
+    direction = snapshot(client)["directions"][0]
+    row = next(t for t in direction["teams"] if t["id"] == team["id"])
+    assert row["monthly_costs"] == [-11.338075]*10 + [9.651032, -11.338075]
+    assert allocated(direction)["overhead_percent"][10] == 0
+    assert edit_cost(client, direction["id"], "Team 0", "-2", month=1, copy_forward=False).is_success
+    assert edit_cost(client, direction["id"], "Team 0", "2", month=1, copy_forward=False).status_code == 422
+    saved = next(t for t in client.get(path).json()["teams"] if t["id"] == team["id"])
+    assert saved["rubles"][11] == 9651032
+
+
 def test_company_office_and_overhead_transfer_recalculates_distribution(environment):
     client, user, _ = environment
     user.update(roles=["CFO"], id=7)
@@ -131,7 +151,7 @@ def test_team_cost_batch_rejects_stale_ambiguous_and_invalid_edits_atomically(en
         assert write(row(built_in)).status_code == 409
         assert snapshot(client) == before
     for edit, expected in [(row(first), 409), (dict(row(second), revision=99), 409),
-                           (dict(row(second), rubles=[0] * 13), 422), (dict(row(second), rubles=[1] * 14), 422),
+                           (dict(row(second), rubles=[0] * 13), 422), (dict(row(second), rubles=[10**16] * 14), 422),
                            (dict(row(second), rubles=[-0.1] * 14), 422), (dict(row(second), name="unexpected"), 422)]:
         assert write(edit).status_code == expected
         assert snapshot(client) == before

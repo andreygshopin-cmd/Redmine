@@ -56,10 +56,7 @@ def team_costs(item):
     values = item.get("monthly_costs", [item.get("monthly_cost", 0)] * 12)
     if not isinstance(values, list) or len(values) != 12:
         raise ValueError("Укажите затраты для всех 12 месяцев")
-    costs = [money(value) for value in values]
-    if item.get("team_role") not in SIGNED_ROLES and any(value > 0 for value in costs):
-        raise ValueError("Затраты команды указываются отрицательным числом или нулем")
-    return costs
+    return [money(value) for value in values]
 
 
 def team_period_costs(item, *, include_legacy=False):
@@ -994,7 +991,13 @@ def register_year_model(app, require_user, has_roles, render_html):
             if (old and old.get("team_role") in TRANSFER_ROLES and not deleted
                     and any(k in data for k in ("cost_month", "monthly_cost", "monthly_costs", *YEAR_COST_KEYS))):
                 raise ValueError("Списания между направлениями рассчитываются по данным Redmine. Ручной ввод запрещён.")
-            return validate_item(payload.kind, payload.year, data, items, old, deleted)
+            clean = validate_item(payload.kind, payload.year, data, items, old, deleted)
+            # A manual edit of another month must preserve existing payroll adjustments.
+            if payload.kind == "team" and not deleted and clean.get("team_role") not in SIGNED_ROLES:
+                previous = team_costs(old or {})
+                if any(value > 0 and value != before for value, before in zip(team_costs(clean), previous)):
+                    raise ValueError("Затраты команды указываются отрицательным числом или нулем")
+            return clean
 
         try:
             item_id = store.save(payload.year, payload.kind, payload.data, str(user["login"]), validate,

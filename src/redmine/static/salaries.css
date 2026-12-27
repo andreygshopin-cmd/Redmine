@@ -120,6 +120,7 @@ table button:hover{text-decoration:underline}
 #teamTable button[aria-expanded=true]::before{content:"▾"}
 #teamTable .team-period>*{background:#f7fafc;font-weight:400}
 #teamTable .team-period th{padding-left:26px}
+#centers td.positive-cost,#teamTable tbody .team-period td.positive-cost{color:#b31e21;background:#ffe7e5;font-weight:600}
 #teamSkipped{padding-left:20px;color:#77470b;line-height:1.55;overflow-wrap:anywhere}
 #teamDisclosure{background:#fff4e5;color:#754411;padding:10px 12px;border-radius:6px;margin:0 22px 12px;font-size:13px;overflow:auto;flex-shrink:0;max-height:24dvh}
 #teamDialog .dialog-heading{max-height:24dvh;overflow:auto}

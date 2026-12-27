@@ -212,6 +212,8 @@ main{padding:22px 24px 36px}
 button.team-cost{padding:0;border:0;border-right:1px solid #e7edf2;border-radius:0;background:transparent;min-width:0}
 .team-cost:first-child,.team-cost:last-child{background-color:#375d770b}
 button.team-cost:hover{background:#eaf3f8;color:var(--blue)}
+button.team-cost.positive-cost{color:#b31e21;background:#ffe7e5;font-weight:600}
+button.team-cost.positive-cost:hover{background:#ffd6d2}
 button[data-transfer]{color:var(--blue);text-decoration:underline;text-underline-offset:3px}
 .team-cost.transfer-precise{font-size:11px;white-space:nowrap;letter-spacing:-.02em}
 @media(max-width:1160px){.team-cost.transfer-precise{font-size:10px}}
@@ -340,6 +342,10 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 .note-actions{display:flex;flex-wrap:wrap;gap:6px 14px}
 #invoiceChangesDialog{width:1350px}
 #transferStatus{margin:0 22px 12px;color:var(--muted);font-size:14px;max-height:18dvh;overflow:auto;flex:none}
+#transferGrouping{display:flex;flex:none;align-self:flex-start;margin:0 16px 10px;padding:3px;border-radius:8px;background:#edf3f7}
+#transferGrouping button{border:0;border-radius:6px;padding:6px 12px;font-size:14px;font-weight:500;line-height:1.25;color:var(--blue);background:transparent}
+#transferGrouping button[aria-pressed=true]{background:var(--blue);color:#fff}
+#transferGrouping button[aria-pressed=false]:hover{background:#deebf3}
 #transferLookup{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 16px 10px;color:var(--muted);max-height:18dvh;overflow:auto;flex:none}
 #transferLookup small{flex:1 1 160px;font-size:12px}
 #lookupEmployeeCenters{font-size:13px;padding:6px 10px;white-space:normal}
@@ -360,13 +366,19 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 #transferBody .transfer-projects table{font-size:13px}
 #transferBody .transfer-projects table :is(th,td){padding:6px 8px;width:auto}
 #transferBody .transfer-projects th{color:var(--blue);font-weight:500}
-#transferBody .transfer-projects th:first-child{width:30%}
-#transferBody .transfer-projects th:last-child{width:min(10ch,22vw)}
+#transferBody .transfer-projects .project-product{width:26%}
+#transferBody .transfer-projects .project-hours{width:min(9ch,17vw)}
+#transferBody .transfer-projects th:last-child{width:min(13ch,24vw)}
+#transferBody .transfer-projects small{display:block;color:var(--muted)}
 #transferTitle{overflow-wrap:anywhere}
 @media(max-width:640px),(max-height:520px){
   #transferDialog .dialog-heading{padding:10px 12px}
   #transferTitle{font-size:16px}
   #transferStatus{margin:0 12px 8px;font-size:12px}
+  #transferGrouping{margin:0 6px 8px}
+  #transferGrouping button{font-size:12px;padding:6px}
+  #transferBody .transfer-projects>td{padding-left:2px}
+  #transferBody .transfer-projects table :is(th,td){padding:5px 3px}
   #transferBody{padding:0 6px}
   #transferBody table{font-size:12px}
 }

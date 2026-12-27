@@ -165,6 +165,7 @@ export function centers(model, year, {overheadOnly=false} = {}) {
       const count = i >= titles.length && (i-titles.length)%ROLE_LABELS.length === 2;
       const label = !i ? value : count && value != null ? headcount.format(value) : compactRubles(value);
       const td = cell(row,i ? "td" : "th",label,style(i));
+      if (i >= 2 && i < annual && value >= 0.5) td.classList.add("positive-cost");
       if (i > 0 && i < titles.length) fitAmount(td,value);
     });
   }

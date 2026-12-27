@@ -9,9 +9,9 @@ import {fillCenters} from "./center-select.js?v=1";
   const fmt = value => new Intl.NumberFormat("ru-RU", {maximumFractionDigits:1}).format(Number(value) || 0);
   const transferRubles = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:0});
   const isTransfer = team => team.team_role === "staff_given" || team.team_role === "staff_received";
-  function teamAmount(team, value) {
+  function teamAmount(team, value, precise=false) {
     const amount = Number(value) || 0;
-    if (!isTransfer(team) || !amount || Math.abs(amount) >= .05) return fmt(amount);
+    if ((!precise && !isTransfer(team)) || !amount || Math.abs(amount) >= .05) return fmt(amount);
     if (Math.abs(amount) < .0005) return amount < 0 ? ">−0,001" : "<0,001";
     return amount.toLocaleString("ru-RU", {maximumFractionDigits:Math.abs(amount) < .005 ? 3 : 2});
   }
@@ -398,7 +398,8 @@ import {fillCenters} from "./center-select.js?v=1";
       const amount = periodCost(team,period);
       const label = `${esc(totalLabel || team.name)}, ${periodLabel(period)}`;
       if (isTransfer(team) && !totalLabel) return transferAmount(team,period.month,amount,label,"team-cost");
-      const value = esc(teamAmount(team,amount));
+      const correction = !team.calculated && !totalLabel && period.month && Number(amount) > 0;
+      const value = esc(teamAmount(team,amount,correction));
       if (totalLabel) return `<span class="team-cost" title="${label} · ${value} млн ₽">${value}</span>`;
       if (team.calculated) {
         let formula = "Сумма всех остальных команд «Компании» с обратным знаком";
@@ -409,7 +410,8 @@ import {fillCenters} from "./center-select.js?v=1";
         const detail = `${label} · ${value} млн ₽ · ${formula}`;
         return `<span class="team-cost" aria-label="${detail}" title="${detail}">${value}</span>`;
       }
-      return `<button type="button" class="team-cost" data-team-cost="${esc(team.id)}" data-period="${index}" aria-label="Затраты: ${label}" title="${label} · ${value} млн ₽">${value}</button>`;
+      const hint = correction ? "+" + transferRubles.format(Number(amount)*1e6) + " ₽ · Уменьшает затраты" : value + " млн ₽";
+      return `<button type="button" class="team-cost${correction ? " positive-cost" : ""}" data-team-cost="${esc(team.id)}" data-period="${index}" aria-label="Затраты: ${label}" title="${label} · ${hint}">${value}</button>`;
     });
     return `<div class="team-costs ${totalLabel ? 'lane-total' : team.calculated ? 'calculated-costs' : ''}">${cells.join("")}</div>`;
   }
@@ -1266,6 +1268,8 @@ import {fillCenters} from "./center-select.js?v=1";
   let transferRequest;
   $("lookupEmployeeCenters").onclick = () => $("transferKey").click();
   function clearTransfer() {
+    $("transferGrouping").hidden = true;
+    $("transferGrouping").onclick = null;
     $("transferKey").value = "";
     $("transferKey").onchange = null;
     $("transferLookup").hidden = true;
@@ -1312,11 +1316,23 @@ import {fillCenters} from "./center-select.js?v=1";
         const unresolved = people.some(p=>!p.center);
         const extra = [];
         if (matched) extra.push("Центры сверены с сохранёнными зарплатами. План не изменён.");
-        if (unresolved && given) extra.push("Часть списаний не удалось сопоставить с проектами. "+refresh);
         if (unresolved && matched) extra.push("Не для всех сотрудников найден центр в зарплатах. Проверьте указанные месяцы.");
         status.textContent = [...notes,...extra].join(" ");
-        $("transferLookup").hidden = given || !unresolved;
-        if (people.length) renderTransferTable(people, given, detail.rubles, missing.length);
+        $("transferLookup").hidden = !unresolved;
+        if (!people.length) return;
+        const grouping = $("transferGrouping");
+        grouping.hidden = false;
+        const draw = value => {
+          for (const button of grouping.querySelectorAll("button")) {
+            button.setAttribute("aria-pressed",String(button.value === value));
+          }
+          renderTransferTable(people, value === "project", given, detail.rubles, missing.length);
+        };
+        grouping.onclick = event => {
+          const button = event.target.closest("button");
+          if (button && button.getAttribute("aria-pressed") !== "true") draw(button.value);
+        };
+        draw(matched ? grouping.querySelector('[aria-pressed="true"]').value : "center");
       };
       renderRows(detail.people);
       if (!$("transferLookup").hidden) {
@@ -1378,51 +1394,66 @@ import {fillCenters} from "./center-select.js?v=1";
       });
     });
   }
-  function renderTransferTable(people,given,rubles,partial) {
+  function renderTransferTable(people,byProject,given,rubles,partial) {
     const groups = new Map();
     let totalHours = 0;
     for (const person of people) {
-      const center = person.center || "";
-      const missing = given ? "Не найдены проекты" : "Нужны данные зарплат";
-      if (!groups.has(center)) groups.set(center,{center,name:center || missing,hours:0,rubles:0,people:new Map()});
-      const group = groups.get(center);
+      const center = person.center || "Нужны данные зарплат";
       const id = person.reason ? [person.name,person.reason].join(":") : person.user_id ?? person.name;
       const name = person.reason ? person.name+" · "+person.reason : person.name;
-      if (!group.people.has(id)) group.people.set(id,{name,hours:0,rubles:0,projects:new Map()});
-      const row = group.people.get(id);
-      row.hours += Number(person.hours);
-      row.rubles += person.rubles;
-      // Older annual rows can be split by employee center locally after unlocking payroll.
-      for (const {product,project,hours} of person.projects || []) {
-        const key = JSON.stringify([product,project]);
-        if (!row.projects.has(key)) row.projects.set(key,{product,project,hours:0});
-        row.projects.get(key).hours += Number(hours);
-      }
-      group.hours += Number(person.hours);
-      group.rubles += person.rubles;
       totalHours += Number(person.hours);
+      const projects = [...(person.projects || [])];
+      const missingHours = Number(person.hours) - projects.reduce((total,p)=>total+Number(p.hours),0);
+      if (!projects.length || missingHours > 0.00005) {
+        projects.push({hours:missingHours,rubles:person.rubles-projects.reduce((sum,p)=>sum+p.rubles,0)});
+      }
+      for (const part of projects) {
+        const {product,project,project_center:projectCenter} = part;
+        const pair = product ? product+" / "+project : "Нет детализации в исходном срезе";
+        const groupKey = byProject ? JSON.stringify([product,project]) : person.center || "";
+        if (!groups.has(groupKey)) groups.set(groupKey,{
+          name:byProject ? pair : center, missing:byProject ? !product : !person.center, hours:0,rubles:0,people:new Map()
+        });
+        const group = groups.get(groupKey);
+        if (!group.people.has(id)) group.people.set(id,{name,hours:0,rubles:0,parts:new Map()});
+        const row = group.people.get(id);
+        const key = byProject ? person.center || "" : JSON.stringify([product,project,given ? projectCenter : ""]);
+        if (!row.parts.has(key)) row.parts.set(key,{
+          name:byProject ? center : pair,product,project,projectCenter,hours:0,rubles:0
+        });
+        for (const item of [group,row,row.parts.get(key)]) {
+          item.hours += Number(part.hours);
+          item.rubles += part.rubles;
+        }
+      }
     }
     const format = new Intl.NumberFormat("ru-RU",{maximumFractionDigits:4});
+    const byName = (a,b)=>a.name.localeCompare(b.name,"ru");
+    const centerLabel = "Центр затрат сотрудника";
+    const detailLabel = byProject ? centerLabel : "Проекты";
+    function detailCells(part) {
+      if (byProject) return `<td>${esc(part.name)}</td>`;
+      if (!part.product) return `<td colspan="2">${esc(part.name)}</td>`;
+      const target = given && part.projectCenter ? `<small>Центр проекта: ${esc(part.projectCenter)}</small>` : "";
+      return `<td>${esc(part.product)}</td><td>${esc(part.project)}${target}</td>`;
+    }
     const line = (row,cls="",hours=format.format(row.hours)) => `<tr class="${cls}"><td>${esc(row.name)}</td><td class="number">${hours}</td><td class="number">${format.format(row.rubles)}</td></tr>`;
     let index = 0;
     function employee(row) {
       const id = "transferProjects-"+(++index);
       const hours = format.format(row.hours);
-      const button = `<button type="button" class="transfer-hours" aria-expanded="false" aria-controls="${id}" aria-label="Проекты: ${esc(row.name)}, ${hours} ч" title="Показать или скрыть проекты">${hours}</button>`;
-      const projects = [...row.projects.values()].sort((a,b)=>a.product.localeCompare(b.product,"ru") || a.project.localeCompare(b.project,"ru"));
-      const remainder = row.hours - projects.reduce((total,p)=>total+p.hours,0);
-      const missing = remainder > 0.00005 ? `<tr><td colspan="2">Нет детализации в исходном срезе</td><td class="number">${format.format(remainder)}</td></tr>` : "";
-      const table = projects.length ? `<table aria-label="Проекты: ${esc(row.name)}">
-        <thead><tr><th>Продукт</th><th>Проект</th><th class="number">Часы</th></tr></thead>
-        <tbody>${projects.map(p=>`<tr><td>${esc(p.product)}</td><td>${esc(p.project)}</td><td class="number">${format.format(p.hours)}</td></tr>`).join("")}${missing}</tbody></table>`
-        : "В старом расчёте проекты не сохранены. Не удалось сверить часы с исходным срезом Redmine.";
+      const label = `${detailLabel}: ${esc(row.name)}`;
+      const button = `<button type="button" class="transfer-hours" aria-expanded="false" aria-controls="${id}" aria-label="${label}, ${hours} ч" title="${detailLabel}">${hours}</button>`;
+      const parts = [...row.parts.values()].sort(byName);
+      const headings = byProject ? `<th>${centerLabel}</th>` : '<th class="project-product">Продукт</th><th>Проект</th>';
+      const table = `<table aria-label="${label}">
+        <thead><tr>${headings}<th class="number project-hours">Часы</th><th class="number">Сумма, ₽</th></tr></thead>
+        <tbody>${parts.map(p=>`<tr>${detailCells(p)}<td class="number">${format.format(p.hours)}</td><td class="number">${format.format(p.rubles)}</td></tr>`).join("")}</tbody></table>`;
       return line(row,"transfer-person",button)+`<tr id="${id}" class="transfer-projects" hidden><td colspan="3">${table}</td></tr>`;
     }
-    const byName = (a,b)=>a.name.localeCompare(b.name,"ru");
-    const body = [...groups.values()].sort((a,b)=>Number(!a.center)-Number(!b.center) || byName(a,b)).map(group=>
+    const body = [...groups.values()].sort((a,b)=>Number(a.missing)-Number(b.missing) || byName(a,b)).map(group=>
       `<tbody>${line(group,"transfer-center")}${[...group.people.values()].sort(byName).map(employee).join("")}</tbody>`).join("");
-    const centerLabel = given ? "Центр затрат проекта" : "Центр затрат сотрудника";
-    $("transferBody").innerHTML = `<div class="transfer-scroll crm-deals-list"><table><thead><tr><th>${centerLabel} / Сотрудник</th><th class="number">Часы</th><th class="number">Сумма, ₽</th></tr></thead>
+    $("transferBody").innerHTML = `<div class="transfer-scroll crm-deals-list"><table><thead><tr><th>${byProject ? "Продукт / Проект" : centerLabel} / Сотрудник</th><th class="number">Часы</th><th class="number">Сумма, ₽</th></tr></thead>
       ${body}</table></div><div class="transfer-total"><table aria-label="Итого по списаниям"><tfoot>${line({name:partial ? "Итого по расшифровкам" : "Итого",hours:totalHours,rubles})}</tfoot></table></div>`;
   }
   $("transferBody").addEventListener("click",event=>{

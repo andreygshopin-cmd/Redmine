@@ -241,8 +241,8 @@ test("overhead alone uses the built-in company team, preserves blanks and transf
   assert.equal(missing.skipped[0].name,"Накладные");
   assert.deepEqual(planTeamCosts(calculate(2027,{}),2027,[],company),{changes:[],skipped:[],unchanged:0});
   const positive = planTeamCosts(calculate(2027,{4:{overhead:1}}),2027,[],company);
-  assert.equal(positive.changes.length,0);
-  assert.match(positive.skipped[0].reason,/положительные/);
+  assert.equal(positive.changes[0].changed[4],1);
+  assert.deepEqual(positive.skipped,[]);
 });
 
 test("a payroll center named Накладные cannot replace the overhead row",()=>{
@@ -286,15 +286,30 @@ test("missing centers warn only for employees with a Redmine name in that specif
   assert.deepEqual(teamCostPayload(9,plan),{owner:9,teams:[]});
 });
 
-test("blank centers, partial matches, duplicate teams and positive monthly costs are never published",()=>{
+test("positive payroll corrections are published but unmatched or duplicate teams are skipped",()=>{
   const rows = ["","X","x","XX","Y","Z"].map((center,i)=>({name:"P"+i,center,actual:center==="Z"?5:-100}));
   const teams = ["Без центра","X","Y","Y","Z"].map((name,i)=>({id:String(i),revision:1,name,rubles:Array(14).fill(0)}));
   const plan = planTeamCosts(calculate(2027,{1:{rows}}),2027,teams);
-  assert.equal(plan.skipped.length,4);
+  assert.equal(plan.skipped.length,3);
   assert.ok(plan.skipped.every(item=>item.reason.endsWith("Источник: январь 2027.")));
-  assert.equal(plan.changes.length,1);
+  assert.equal(plan.changes.length,2);
   assert.equal(plan.changes[0].team.name,"X");
   assert.equal(plan.changes[0].changed[1],-100);
+  assert.equal(plan.changes[1].team.name,"Z");
+  assert.equal(plan.changes[1].changed[1],5);
+});
+
+test("positive November adjustment replaces the accumulated expense without losing January to October",()=>{
+  const slots = {};
+  for (let m=1;m<=12;m++) {
+    const actual = -11338075*Math.min(m,10) + (m>=11 ? 9651032 : 0) - (m===12 ? 11338075 : 0);
+    slots[m] = {rows:[{name:"A",center:"КОТ",actual}]};
+  }
+  const team = {id:"T",revision:1,name:"КОТ",rubles:[3268716,...Array(10).fill(0),-103729718,-11338075,0]};
+  const plan = planTeamCosts(calculate(2026,slots),2026,[team]);
+  assert.deepEqual(plan.skipped,[]);
+  assert.deepEqual(teamCostPayload(9,plan).teams[0].rubles.slice(1,13),[...Array(10).fill(-11338075),9651032,null]);
+  assert.equal(teamCostPreview(plan.changes[0]).difference,0n);
 });
 
 test("no amount preserves the plan but an explicit zero resets a monthly cost",()=>{
