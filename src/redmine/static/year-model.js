@@ -388,6 +388,7 @@ import {fillCenters} from "./center-select.js?v=1";
   function transferAmount(team, month, amount, label, cssClass) {
     const hint = `${label} · ${transferRubles.format(Number(amount)*1e6)} ₽`;
     const value = esc(teamAmount(team,amount));
+    if (month && /,\d{2}/.test(value)) cssClass += " transfer-precise";
     if (!$("salaryUpload")) return `<span class="${cssClass}" title="${hint}">${value}</span>`;
     return `<button type="button" class="${cssClass}" data-transfer="${esc(team.id)}" data-period="${month}" aria-label="Расшифровка: ${label}" title="${hint} · Показать сотрудников и часы">${value}</button>`;
   }
@@ -1257,9 +1258,17 @@ import {fillCenters} from "./center-select.js?v=1";
     }
   });
   let transferRequest;
+  $("lookupEmployeeCenters").onclick = () => $("transferKey").click();
+  function clearTransfer() {
+    $("transferKey").value = "";
+    $("transferKey").onchange = null;
+    $("transferLookup").hidden = true;
+    $("lookupHint").textContent = "";
+    $("transferBody").replaceChildren();
+  }
   $("transferDialog").onclose = () => {
     transferRequest?.abort();
-    $("transferBody").replaceChildren();
+    clearTransfer();
   };
   async function showTransfer(team,month) {
     const direction = model.directions.find(d=>d.id===team.direction_id);
@@ -1268,7 +1277,7 @@ import {fillCenters} from "./center-select.js?v=1";
     const period = month ? `${months[month-1]} ${model.year}` : `${model.year} год`;
     $("transferTitle").textContent = `${team.name} · ${direction.name} · ${period}`;
     status.textContent = "Загрузка…";
-    $("transferBody").replaceChildren();
+    clearTransfer();
     $("transferDialog").showModal();
     try {
       const query = new URLSearchParams({as_of:model.as_of,revision:team.revision});
@@ -1289,30 +1298,100 @@ import {fillCenters} from "./center-select.js?v=1";
         missing = months.filter((_,i)=>Number(teamCosts(team)[i]) && !detail.months.includes(i+1));
         if (missing.length) notes.push("В итог не вошли месяцы без расшифровки: "+missing.join(", ")+".");
       }
-      const groups = new Map();
-      for (const person of detail.people) {
-        const center = person.center || "";
-        if (!groups.has(center)) groups.set(center,{name:center || "Центр не сохранён",hours:0,rubles:0,people:[]});
-        const group = groups.get(center);
-        group.people.push(person);
-        group.hours += Number(person.hours);
-        group.rubles += person.rubles;
+      const given = team.team_role === "staff_given";
+      if (detail.restored) notes.push(given ? "Центры проектов восстановлены по часам среза и текущим привязкам." : "Центры уточнены по встречным списаниям.");
+      if (missing.length) notes.push(refresh);
+      if (!detail.people.length) notes.push("Нет списаний за выбранный период.");
+      const renderRows = (people, matched=false) => {
+        const unresolved = people.some(p=>!p.center);
+        const extra = [];
+        if (matched) extra.push("Центры сверены с сохранёнными зарплатами. План не изменён.");
+        if (unresolved && given) extra.push("Часть списаний не удалось сопоставить с проектами. "+refresh);
+        if (unresolved && matched) extra.push("Для части сотрудников нет однозначной привязки за соответствующий месяц.");
+        status.textContent = [...notes,...extra].join(" ");
+        $("transferLookup").hidden = given || !unresolved;
+        if (people.length) renderTransferTable(people, given, detail.rubles, missing.length);
+      };
+      renderRows(detail.people);
+      if (!$("transferLookup").hidden) {
+        const year = model.year;
+        const button = $("lookupEmployeeCenters");
+        button.disabled = false;
+        $("lookupHint").textContent = "Для старых списаний выберите файл-ключ CFO. Он останется в браузере.";
+        $("transferKey").onchange = async event => {
+          const file = event.target.files[0];
+          event.target.value = "";
+          if (!file) return;
+          button.disabled = true;
+          $("lookupHint").textContent = "Сверяем центры по месяцам…";
+          try {
+            const people = await matchEmployeeCenters(file,year,month,detail.people,active.signal);
+            if (active.signal.aborted) return;
+            $("lookupHint").textContent = "";
+            renderRows(people,true);
+          } catch {
+            if (!active.signal.aborted) $("lookupHint").textContent = "Не удалось сверить центры. Проверьте файл-ключ, год и доступ CFO.";
+          } finally {
+            if (!active.signal.aborted) button.disabled = false;
+          }
+        };
       }
-      if (groups.has("")) notes.push("В старых расшифровках центры затрат не сохранены.");
-      if (missing.length || groups.has("")) notes.push(refresh);
-      if (!groups.size) notes.push("Нет списаний за выбранный период.");
-      status.textContent = notes.join(" ");
-      if (!groups.size) return;
-      const format = new Intl.NumberFormat("ru-RU",{maximumFractionDigits:4});
-      const totalHours = detail.people.reduce((sum,row)=>sum+Number(row.hours),0);
-      const line = (row,cls="") => `<tr class="${cls}"><td>${esc(row.name)}</td><td class="number">${format.format(row.hours)}</td><td class="number">${format.format(row.rubles)}</td></tr>`;
-      const body = [...groups.values()].map(group=>`<tbody>${line(group,"transfer-center")}${group.people.map(p=>line(p,"transfer-person")).join("")}</tbody>`).join("");
-      const centerLabel = team.team_role === "staff_given" ? "Центр затрат проекта" : "Центр затрат сотрудника";
-      $("transferBody").innerHTML = `<table><thead><tr><th>${centerLabel} / Сотрудник</th><th class="number">Часы</th><th class="number">Сумма, ₽</th></tr></thead>
-        ${body}<tfoot>${line({name:missing.length ? "Итого по расшифровкам" : "Итого",hours:totalHours,rubles:detail.rubles})}</tfoot></table>`;
     } catch(error) {
       if (!active.signal.aborted) status.textContent = error.message;
     }
+  }
+  async function matchEmployeeCenters(file,year,month,people,signal) {
+    if (file.size > 4096) throw Error();
+    const {readKeyFile,reveal} = await import("./payroll-crypto.js");
+    const {normalize} = await import("./payroll-model.js");
+    const key = await readKeyFile(await file.text());
+    const snapshot = await (await api("/api/salaries/years/"+year,{signal})).json();
+    const slots = await reveal(snapshot,key);
+    const access = await (await api("/api/salaries/access",{signal})).json();
+    if (snapshot.year !== year || access.owner !== snapshot.owner || signal.aborted) throw Error();
+    const index = new Map();
+    for (const [m,slot] of Object.entries(slots)) {
+      for (const row of slot.rows || []) {
+        const name = normalize(row.redmine);
+        if (!name) continue;
+        const id = m+":"+name;
+        index.set(id,index.has(id) ? null : row.center?.trim());
+      }
+    }
+    return people.flatMap(person=>{
+      if (person.center) return person;
+      return (person.periods || [person]).map(part=>{
+        const center = index.get((part.month || month)+":"+normalize(part.name));
+        if (!center) return part;
+        const match = part.choices ? part.choices.find(c=>normalize(c)===normalize(center)) : center;
+        return {...part,center:match};
+      });
+    });
+  }
+  function renderTransferTable(people,given,rubles,partial) {
+    const groups = new Map();
+    let totalHours = 0;
+    for (const person of people) {
+      const center = person.center || "";
+      if (!groups.has(center)) groups.set(center,{center,name:center || "Без однозначной привязки",hours:0,rubles:0,people:new Map()});
+      const group = groups.get(center);
+      const id = person.user_id ?? person.name;
+      if (!group.people.has(id)) group.people.set(id,{name:person.name,hours:0,rubles:0});
+      const row = group.people.get(id);
+      row.hours += Number(person.hours);
+      row.rubles += person.rubles;
+      group.hours += Number(person.hours);
+      group.rubles += person.rubles;
+      totalHours += Number(person.hours);
+    }
+    const format = new Intl.NumberFormat("ru-RU",{maximumFractionDigits:4});
+    const line = (row,cls="") => `<tr class="${cls}"><td>${esc(row.name)}</td><td class="number">${format.format(row.hours)}</td><td class="number">${format.format(row.rubles)}</td></tr>`;
+    const byName = (a,b)=>a.name.localeCompare(b.name,"ru");
+    const body = [...groups.values()].sort((a,b)=>Number(!a.center)-Number(!b.center) || byName(a,b)).map(group=>
+      `<tbody>${line(group,"transfer-center")}${[...group.people.values()].sort(byName).map(p=>line(p,"transfer-person")).join("")}</tbody>`).join("");
+    const centerLabel = given ? "Центр затрат проекта" : "Центр затрат сотрудника";
+    $("transferBody").innerHTML = `<div class="transfer-scroll crm-deals-list"><table><thead><tr><th>${centerLabel} / Сотрудник</th><th class="number">Часы</th><th class="number">Сумма, ₽</th></tr></thead>
+      ${body}</table></div><div class="transfer-total"><table aria-label="Итого по списаниям"><tfoot>${line({name:partial ? "Итого по расшифровкам" : "Итого",hours:totalHours,rubles})}</tfoot></table></div>`;
   }
   function createTopicInMonth(event) {
     const month=event.target.closest("[data-create-topic]");

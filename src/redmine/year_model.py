@@ -864,8 +864,7 @@ def register_year_model(app, require_user, has_roles, render_html):
     def transfer_details(team_id: str, month: int | None = Query(None, ge=1, le=12), as_of: date | None = None,
                          revision: int | None = None):
         try:
-            details = store.read_transfer_details(team_id, month, model_date(as_of), revision)
-            return {"detail": details.get(month) if month else year_model_transfers.annual_detail(details)}
+            return {"detail": year_model_transfers.read_detail(team_id, month, model_date(as_of), revision)}
         except LookupError as error:
             raise HTTPException(404, str(error)) from error
         except FileExistsError as error:

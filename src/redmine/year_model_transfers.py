@@ -1,6 +1,7 @@
 """Paired Redmine allocations. Hourly payroll rates stay in the CFO's browser."""
 
 from collections import defaultdict
+from datetime import date
 from decimal import Decimal
 from hashlib import sha256
 import json
@@ -26,8 +27,8 @@ class AllocationBatch(BaseModel):
     lines: list[Allocation] = Field(max_length=100000)
 
 
-def source(conn, year, items):
-    report = redmine_hours.transfer_source(conn, year)
+def source(conn, year, items, *, day=None):
+    report = redmine_hours.transfer_source(conn, year, day=day)
     if "warning" in report:
         return report
     teams = [i for i in items if i["kind"] == "team"]
@@ -64,6 +65,105 @@ def _sorted_people(people):
     return sorted(people.values(), key=lambda p: (p["center"].casefold(), p["name"].casefold()))
 
 
+def _project_shares(people, row, rubles):
+    # Keep the original per-destination rounding, even across several project centers.
+    project_hours = row["project_hours"]
+    shares = split_rubles(rubles, [Decimal(h) for h in project_hours.values()])
+    for (center, hours), share in zip(project_hours.items(), shares):
+        _add_person(people, center, row["user_id"], row["user"], hours, share)
+
+
+def _legacy_projects(conn, team, teams, legacy):
+    rows = defaultdict(list)
+    for day in {d["day"] for d in legacy.values()}:
+        report = source(conn, team["year"], teams, day=date.fromisoformat(day))
+        for row in report.get("rows", []):
+            if (row["destination"] and row["destination"] != team["direction_id"]
+                    and row["month"] in legacy and legacy[row["month"]]["day"] == day):
+                rows[day, row["month"], row["user"]].append(row)
+    return rows
+
+
+def _match_projects(person, rows, pairs):
+    # Check each receiving direction and the total before splitting any rubles.
+    by_dest = {dest: p for dest, p in pairs}
+    if len(rows) != len(pairs) or len(by_dest) != len(pairs) or len({r["user_id"] for r in rows}) != 1:
+        return []
+    if (sum(Decimal(r["hours"]) for r in rows) != Decimal(person["hours"])
+            or sum(p["rubles"] for _, p in pairs) != -person["rubles"]):
+        return []
+    parts = {}
+    for row in rows:
+        receiving = by_dest.get(row["destination"])
+        if not receiving or Decimal(row["hours"]) != Decimal(receiving["hours"]):
+            return []
+        _project_shares(parts, row, -receiving["rubles"])
+    return list(parts.values())
+
+
+def _restore_centers(conn, team, details, cutoff):
+    """Reconstruct legacy display rows only; never modify a saved payroll calculation."""
+    legacy = {m: d for m, d in details.items() if any(not p.get("center") for p in d["people"])}
+    if not legacy:
+        return
+    given = team["team_role"] == "staff_given"
+    teams = store.snapshot(conn, team["year"], cutoff, kind="team")
+    other_role = "staff_received" if given else "staff_given"
+    partners = {t["id"]: t for t in teams if t.get("team_role") == other_role
+                and t["direction_id"] != team["direction_id"]}
+    opposite = defaultdict(list)
+    for tid, month, detail in store.transfer_rows(conn, partners.values(), legacy):
+        if detail["day"] != legacy[month]["day"]:
+            continue
+        for person in detail["people"]:
+            opposite[month, person["name"]].append((partners[tid]["direction_id"], person))
+    centers = defaultdict(list)
+    for t in teams:
+        if t.get("team_role") in (None, "company_achh"):
+            centers[t["direction_id"]].append(t["name"])
+    projects = _legacy_projects(conn, team, teams, legacy) if given else {}
+    for month, detail in legacy.items():
+        restored = []
+        for person in detail["people"]:
+            name = person["name"]
+            pairs = opposite[month, name]
+            if person.get("center") or not pairs:
+                restored.append(person)
+                continue
+            if given:
+                rows = projects[detail["day"], month, name]
+                restored.extend(_match_projects(person, rows, pairs) or [person])
+                continue
+            origins = {dest for dest, _ in pairs}
+            if len(origins) == 1:
+                choices = centers[next(iter(origins))]
+                if (len(choices) == 1 and sum(Decimal(p["hours"]) for _, p in pairs) >= Decimal(person["hours"])
+                        and sum(p["rubles"] for _, p in pairs) >= -person["rubles"]):
+                    person = dict(person, center=choices[0])
+                elif choices:
+                    person = dict(person, choices=choices)
+            restored.append(person)
+        detail["people"] = sorted(restored, key=lambda p: (p.get("center", "").casefold(), p["name"].casefold()))
+        detail["restored"] = any(p.get("center") for p in restored)
+
+
+def read_detail(team_id, month, as_of, revision):
+    store.ensure_storage()
+    cutoff = store.cutoff_for(as_of)
+    with store.get_engine().connect() as conn:
+        team = store.transfer_team(conn, team_id, cutoff, revision)
+        months = [month] if month else range(1, 13)
+        details = {m: d for _, m, d in store.transfer_rows(conn, [team], months)}
+        if details:
+            _restore_centers(conn, team, details, cutoff)
+    if month:
+        return details.get(month)
+    result = annual_detail(details)
+    if result and any(d.get("restored") for d in details.values()):
+        result["restored"] = True
+    return result
+
+
 def annual_detail(months):
     if not months:
         return None
@@ -72,7 +172,10 @@ def annual_detail(months):
         for person in detail["people"]:
             # Legacy entries have neither a Redmine ID nor a cost center.
             uid = person.get("user_id", person["name"])
-            _add_person(people, person.get("center", ""), uid, person["name"], person["hours"], person["rubles"])
+            center = person.get("center", "")
+            _add_person(people, center, uid, person["name"], person["hours"], person["rubles"])
+            if not center:
+                people[center, uid].setdefault("periods", []).append({"month": month, **person})
     return {"days": sorted({d["day"] for d in months.values()}), "months": sorted(months),
             "people": _sorted_people(people), "rubles": sum(d["rubles"] for d in months.values())}
 
@@ -105,11 +208,7 @@ def prepare(conn, year, items, batch, validate, team_costs):
             raise ValueError("Не найдено направление для списания.")
         _add_person(details[dest, "staff_received", month], center_names[center], uid,
                     row["user"], row["hours"], -line.rubles)
-        # Keep the original per-destination rounding, even across several project centers.
-        project_hours = row["project_hours"]
-        shares = split_rubles(line.rubles, [Decimal(h) for h in project_hours.values()])
-        for (project_center, hours), share in zip(project_hours.items(), shares):
-            _add_person(details[line.origin, "staff_given", month], project_center, uid, row["user"], hours, share)
+        _project_shares(details[line.origin, "staff_given", month], row, line.rubles)
 
     changes = []
     for (direction, role), team in team_index.items():

@@ -6,9 +6,9 @@
   <title>Модель года · СМС</title>
   <link rel="icon" href="https://sms-it.ru/favicon.ico" sizes="any">
   <style></style>
-  <link rel="stylesheet" href="/static/year-model.css?v=58">
+  <link rel="stylesheet" href="/static/year-model.css?v=59">
   <script type="module" src="/static/form-errors.js?v=1"></script>
-  <script type="module" src="/static/year-model.js?v=70"></script>
+  <script type="module" src="/static/year-model.js?v=71"></script>
 </head>
 <body>
   <header class="topbar model-topbar">
@@ -243,6 +243,11 @@
       <form method="dialog"><button class="close" aria-label="Закрыть">×</button></form>
     </div>
     <p id="transferStatus" role="status"></p>
+    <div id="transferLookup" hidden>
+      <button type="button" class="button" id="lookupEmployeeCenters">Уточнить центры по зарплатам</button>
+      <input id="transferKey" type="file" hidden>
+      <small id="lookupHint" role="status"></small>
+    </div>
     <div id="transferBody" class="crm-deals-list"></div>
   </dialog>
   <dialog id="invoiceChangesDialog" aria-labelledby="invoiceChangesTitle">

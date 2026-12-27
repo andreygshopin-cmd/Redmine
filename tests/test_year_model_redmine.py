@@ -1,9 +1,10 @@
 from datetime import UTC, date, datetime
 
 import pytest
-from sqlalchemy import insert, update
+from sqlalchemy import insert, select, update
 
 from src.redmine import redmine_hours as hours, year_model_transfers
+from src.redmine.year_model_store import transfer_details
 from tests.test_year_model import environment, snapshot
 
 
@@ -68,6 +69,45 @@ def test_cross_direction_transfer_and_private_details(environment, source):
     assert client.put(PATH, json=transfer_payload(client.get(PATH).json()["transfers"])).json() == {"updated": 0}
 
 
+def make_legacy(engine):
+    with engine.begin() as conn:
+        for key, data in conn.execute(select(transfer_details.c.id, transfer_details.c.data)).all():
+            employees = {}
+            for row in data["people"]:
+                person = employees.setdefault(row["name"], {"name": row["name"], "hours": "0", "rubles": 0})
+                person["hours"] = str(float(person["hours"])+float(row["hours"]))
+                person["rubles"] += row["rubles"]
+            data["people"] = list(employees.values())
+            conn.execute(update(transfer_details).where(transfer_details.c.id == key).values(data=data))
+
+
+def test_legacy_projects_use_only_original_day_and_employee_choices_stay_monthly(environment, source):
+    client, _, engine = environment
+    assert client.put(PATH, json=transfer_payload(source)).json() == {"updated": 2}
+    make_legacy(engine)
+    with engine.begin() as conn:
+        original = conn.scalar(select(hours.reports.c["items"]))
+        internal = dict(original[0], product="A", hours="40", monthly_hours={"1": "40"})
+        conn.execute(update(hours.reports).values(items=original+[internal]))
+        conn.execute(insert(hours.reports).values(day=date(2027, 2, 1), captured_at=datetime.now(UTC),
+                                                  entries=0, items=[]))
+    urls = {t["team_role"]: "/api/year-model/transfer-details/"+t["id"] for t in snapshot(client)["items"]
+            if t.get("team_role") in ("staff_given", "staff_received") and float(t["monthly_costs"][0])}
+    given = client.get(urls["staff_given"]+"?month=1").json()["detail"]
+    assert given["restored"] and [p["center"] for p in given["people"]] == ["Team 2", "Team 2"]
+    received = client.get(urls["staff_received"]).json()["detail"]
+    assert received["rubles"] == -3900
+    for person in received["people"]:
+        assert not person["center"]
+        assert person["periods"][0]["month"] == 1
+        assert set(person["periods"][0]["choices"]) == {"Team 0", "Team 1"}
+    hours.save_centers([{"product": "B", "project": "Project", "center": "Team 0"}])
+    changed = client.get(urls["staff_given"]).json()["detail"]
+    assert changed["rubles"] == 3900 and not any(p["center"] for p in changed["people"])
+    with engine.connect() as conn:
+        assert all("center" not in p for d in conn.scalars(select(transfer_details.c.data)) for p in d["people"])
+
+
 def test_given_by_project_center_preserves_rounded_cost_and_annual_totals(environment, source):
     client, _, engine = environment
     hours.save_centers([{"product": product, "project": "Project", "center": center}
@@ -97,6 +137,15 @@ def test_given_by_project_center_preserves_rounded_cost_and_annual_totals(enviro
         else:
             assert annual["people"] == [
                 {"center": "Team 2", "name": "Person", "user_id": 1, "hours": "4.5", "rubles": -15}]
+    make_legacy(engine)
+    for team in snapshot(client)["items"]:
+        role = team.get("team_role")
+        if role not in ("staff_given", "staff_received") or not float(team["monthly_costs"][0]):
+            continue
+        annual = client.get("/api/year-model/transfer-details/"+team["id"]).json()["detail"]
+        assert annual["restored"]
+        expected = [("Team 0", 13), ("Team 1", 2)] if role == "staff_given" else [("Team 2", -15)]
+        assert [(p["center"], p["rubles"]) for p in annual["people"]] == expected
 
 
 def test_year_separates_changed_centers_and_legacy_details():

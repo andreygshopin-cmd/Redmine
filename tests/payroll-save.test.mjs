@@ -4,7 +4,7 @@ import {execFileSync} from "node:child_process";
 import {readFileSync} from "node:fs";
 import {createRequire} from "node:module";
 import test from "node:test";
-import {newKeyFile, readKeyFile, reveal} from "../src/redmine/static/payroll-crypto.js";
+import {newKeyFile, protect, readKeyFile, reveal} from "../src/redmine/static/payroll-crypto.js";
 import {payrollImportFiles} from "../src/redmine/static/payroll-xlsx.js";
 
 const require = createRequire(import.meta.url);
@@ -91,7 +91,7 @@ async function payrollPage(t) {
 
 const browserTest = {skip: !chromium && "Requires Playwright and Chrome"};
 
-test("CFO can open both monthly and annual transfers grouped by the other side's center", browserTest, async t => {
+async function transferPage(t) {
   const {html,model,details} = JSON.parse(execFileSync("python",["-c",`
 import json, pytest
 from tests.test_year_model_redmine import environment, source, transfer_payload, snapshot, PATH
@@ -119,7 +119,7 @@ with pytest.MonkeyPatch.context() as patch:
     const {origin,pathname,searchParams} = new URL(route.request().url());
     if (origin !== "https://payroll.test") return route.abort();
     if (pathname === "/year-model") return route.fulfill({contentType:"text/html; charset=utf-8",body:html});
-    if (/^\/static\/(?:year-model|year-model-crm|center-select)\.(?:js|css)$/.test(pathname))
+    if (/^\/static\/(?:year-model|year-model-crm|center-select|payroll-[a-z]+)\.(?:js|css)$/.test(pathname))
       return route.fulfill({path:"src/redmine"+pathname});
     if (pathname === "/api/year-model/view-settings") return route.fulfill({json:{collapsed_directions:[]}});
     if (pathname === "/api/year-model") return route.fulfill({json:model});
@@ -128,6 +128,11 @@ with pytest.MonkeyPatch.context() as patch:
     return route.abort();
   });
   await page.goto("https://payroll.test/year-model?year=2027");
+  return {page,model,details};
+}
+
+test("CFO can open both monthly and annual transfers grouped by the other side's center", browserTest, async t => {
+  const {page,model,details} = await transferPage(t);
   for (const team of model.items.filter(t=>details["/api/year-model/transfer-details/"+t.id])) {
     const given = team.team_role === "staff_given";
     for (const period of [1,0]) {
@@ -144,6 +149,51 @@ with pytest.MonkeyPatch.context() as patch:
     }
   }
   assert.equal(Object.keys(details).length,4);
+});
+
+test("legacy transfer centers use monthly payroll locally and totals stay outside scrolling rows", browserTest, async t=>{
+  const {page,model,details} = await transferPage(t);
+  const team = model.items.find(t=>t.team_role==="staff_received" && Number(t.monthly_costs[0]));
+  const amounts = page.locator(`[data-transfer="${team.id}"]`);
+  await amounts.first().waitFor();
+  const sizes = await amounts.evaluateAll(cells=>Object.fromEntries(cells.map(el=>[
+    el.dataset.period,{size:parseFloat(getComputedStyle(el).fontSize),value:el.textContent,classes:el.className}
+  ])));
+  assert.ok(sizes[1].size < sizes[2].size,JSON.stringify(sizes));
+  assert.equal(sizes[0].size,sizes[2].size);
+  const key = newKeyFile(), master = await readKeyFile(key);
+  const slots = {1:{rows:[]},2:{rows:[]}};
+  const people = Array.from({length:50},(_,i)=>{
+    const name = "Person "+i;
+    slots[1].rows.push({redmine:name,center:"Team 0"});
+    slots[2].rows.push({redmine:name,center:"Team 1"});
+    const periods = [1,2].map(month=>({month,name,hours:"1",rubles:-10,choices:["Team 0","Team 1"]}));
+    return {name,hours:"2",rubles:-20,periods};
+  });
+  const snapshot = {months:await protect(slots,master,7,2027,1),owner:7,year:2027,revision:1,keyId:master.id};
+  await page.route("**/api/salaries/years/2027",r=>r.fulfill({json:snapshot}));
+  await page.route("**/api/salaries/access",r=>r.fulfill({json:{owner:7}}));
+  details["/api/year-model/transfer-details/"+team.id].detail = {months:[1,2],days:["2027-02-20"],people,rubles:-1000};
+  await page.click(`button[data-transfer="${team.id}"][data-period="0"]`);
+  await page.waitForSelector("#lookupEmployeeCenters");
+  await page.setInputFiles("#transferKey",{name:"test.key",mimeType:"application/octet-stream",buffer:Buffer.from(key)});
+  await page.waitForSelector("#transferLookup",{state:"hidden"});
+  assert.deepEqual(await page.locator("#transferBody .transfer-center td:first-child").allTextContents(),["Team 0","Team 1"]);
+  assert.deepEqual(await page.locator("#transferBody .transfer-center td:last-child").allTextContents(),["-500","-500"]);
+  for (const [width,height] of [[1280,720],[375,667]]) {
+    await page.setViewportSize({width,height});
+    const scroll = page.locator("#transferBody .transfer-scroll");
+    const footer = page.locator("#transferBody tfoot");
+    const box = await footer.boundingBox();
+    const dialog = await page.locator("#transferDialog").boundingBox();
+    assert.ok(Math.abs(dialog.y+dialog.height-box.y-box.height)<3);
+    for (const ratio of [0,.5,1]) {
+      await scroll.evaluate((el,r)=>{el.scrollTop=el.scrollHeight*r;},ratio);
+      assert.equal((await footer.boundingBox()).y,box.y);
+    }
+    const last = await page.locator("#transferBody .transfer-person").last().boundingBox();
+    assert.ok(last.y + last.height <= box.y+1 && last.y >= dialog.y);
+  }
 });
 
 function monthFile(month, buffer, year = 2027) {

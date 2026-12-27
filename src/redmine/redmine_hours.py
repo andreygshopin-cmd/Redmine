@@ -550,11 +550,12 @@ def get_report(day=None):
     return result
 
 
-def transfer_source(conn, year):
+def transfer_source(conn, year, *, day=None):
     """Read one YTD capture, never derive monthly figures from older annual totals."""
-    report = conn.execute(select(reports).where(
-        reports.c.day.between(date(year, 1, 1), date(year, 12, 31))
-    ).order_by(reports.c.day.desc()).limit(1)).mappings().first()
+    query = select(reports).where(reports.c.day.between(date(year, 1, 1), date(year, 12, 31)))
+    if day is not None:
+        query = query.where(reports.c.day == day)
+    report = conn.execute(query.order_by(reports.c.day.desc()).limit(1)).mappings().first()
     if not report:
         return {"warning": f"Нет среза Redmine за {year} год."}
     if not report["items"] or _incomplete_report(report["items"]):

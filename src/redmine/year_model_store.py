@@ -538,22 +538,27 @@ def read_history(entity_id, as_of):
         return [_serialize(row) for row in rows]
 
 
-def read_transfer_details(team_id, month, as_of, revision):
-    ensure_storage()
-    with get_engine().connect() as conn:
-        row = conn.execute(select(versions.c.data, versions.c.revision).where(versions.c.entity_id == team_id,
-                           versions.c.recorded_at < cutoff_for(as_of)).order_by(versions.c.id.desc()).limit(1)).first()
-        if not row or row.data.get("deleted"):
-            raise LookupError("Команда не найдена.")
-        if revision is not None and row.revision != revision:
-            raise FileExistsError("План изменился. Обновите страницу для просмотра расшифровки.")
-        refs = {int(m): key for m, key in row.data.get("transfer_refs", {}).items()
-                if month is None or int(m) == month}
-        if not refs:
-            return {}
-        t = transfer_details.c
-        rows = conn.execute(select(t.id, t.month, t.data).where(t.entity_id == team_id, t.id.in_(refs.values())))
-        return {r.month: r.data for r in rows if refs.get(r.month) == r.id}
+def transfer_team(conn, team_id, cutoff, revision):
+    row = conn.execute(select(versions, entities.c.year, entities.c.kind).join(
+        entities, entities.c.id == versions.c.entity_id,
+    ).where(versions.c.entity_id == team_id, versions.c.recorded_at < cutoff)
+        .order_by(versions.c.id.desc()).limit(1)).mappings().first()
+    if not row or row["data"].get("deleted"):
+        raise LookupError("Команда не найдена.")
+    if revision is not None and row["revision"] != revision:
+        raise FileExistsError("План изменился. Обновите страницу для просмотра расшифровки.")
+    return _serialize(row)
+
+
+def transfer_rows(conn, teams, months):
+    refs = {key: (team["id"], int(m)) for team in teams for m, key in team.get("transfer_refs", {}).items()
+            if int(m) in months}
+    if not refs:
+        return
+    t = transfer_details.c
+    for row in conn.execute(select(transfer_details).where(t.id.in_(refs.keys()))):
+        if refs[row.id] == (row.entity_id, row.month):
+            yield row.entity_id, row.month, row.data
 
 
 def save_transfer_detail(conn, team, month, detail):
