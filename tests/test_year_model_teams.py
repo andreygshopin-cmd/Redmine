@@ -562,6 +562,34 @@ def test_legacy_transfer_rows_keep_signed_costs_and_consolidate_once(environment
     assert edit_cost(client, company["id"], "Накладные", "0,3").status_code == 422
 
 
+def test_transfers_only_contribute_months_to_plan_and_excel(environment):
+    client, user, _ = environment
+    alpha, _, company = snapshot(client)["directions"]
+    assert edit_team(client, alpha["id"], "Team 0", previous_year_cost="-2", next_year_cost="3").status_code == 200
+    for direction, name, amount in [(alpha, "Отдали другим направлениям", "1"),
+                                    (company, "Сотрудники с других направлений", "-1")]:
+        seed_transfer(client, direction["id"], name, amount, month=3, copy_forward=False,
+                      previous_year_cost="4", next_year_cost="-6")
+
+    alpha, _, company = snapshot(client)["directions"]
+    for direction, role, amount in [(alpha, "staff_given", 1), (company, "staff_received", -1)]:
+        transfer = next(t for t in direction["teams"] if t.get("team_role") == role)
+        assert transfer["monthly_costs"] == [0, 0, amount] + [0] * 9
+        assert transfer["annual_cost"] == amount
+        assert (direction["previous_year_cost"], direction["next_year_cost"]) == (-2, 3)
+    assert company["team_annual_cost"] == -71
+    book = load_workbook(BytesIO(client.get("/api/year-model/export?year=2027").content))
+    rows = list(book["Команды"].values)
+    transfers = [row for row in rows if row[1] in TRANSFER_NAMES]
+    assert len(transfers) == 6
+    assert all(row[2] is None and row[15] is None and row[16] == sum(row[3:15]) for row in transfers)
+    regular = next(row for row in rows if row[1] == "Team 0")
+    assert (regular[2], regular[15]) == (-2, 3)
+    user.update(roles=["CFO"], id=7)
+    preview = client.get("/api/year-model/team-costs?year=2027&with_transfers=true").json()
+    assert all(t["rubles"][0] == t["rubles"][-1] == 0 for t in preview["transfers"]["teams"])
+
+
 def test_empty_direction_can_be_removed_with_default_rows_but_nonempty_cannot(environment):
     client, _, _ = environment
     response = client.post("/api/year-model/items", json={"year": 2027, "kind": "direction", "data": {"name": "Temporary"}})

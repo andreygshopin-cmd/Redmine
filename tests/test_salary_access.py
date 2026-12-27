@@ -86,7 +86,7 @@ def test_authentication_and_role_matrix(accounts):
         assert "/salaries" not in model.text and "salaryUpload" not in model.text
     owner = browser(1)
     model = owner.get("/year-model").text
-    assert model.index("+ Направление") < model.index('id="salaryUpload"') < model.index("В Excel")
+    assert model.index('id="salaryUpload"') < model.index("Загрузка з/п") < model.index("+ Направление") < model.index("В Excel")
     assert "% отклон." in model
     response = owner.get("/salaries?year=2027")
     assert response.status_code == 200 and 'value="2027"' in response.text

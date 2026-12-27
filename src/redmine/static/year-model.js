@@ -387,13 +387,14 @@ import {fillCenters} from "./center-select.js?v=1";
   }
   function teamRow(team, totalLabel="") {
     const cells = costPeriods.map((period,index) => {
+      if (isTransfer(team) && !period.month) return '<span class="team-cost" aria-hidden="true"></span>';
       const amount = periodCost(team,period);
       const value = esc(teamAmount(team,amount));
       const label = `${esc(totalLabel || team.name)}, ${periodLabel(period)}`;
       if (totalLabel) return `<span class="team-cost" title="${label} · ${value} млн ₽">${value}</span>`;
       if (isTransfer(team)) {
         const hint = `${label} · ${transferRubles.format(Number(amount)*1e6)} ₽`;
-        if (!period.month || !$("salaryUpload")) return `<span class="team-cost" title="${hint}">${value}</span>`;
+        if (!$("salaryUpload")) return `<span class="team-cost" title="${hint}">${value}</span>`;
         return `<button type="button" class="team-cost" data-transfer="${esc(team.id)}" data-period="${period.month}" aria-label="Расшифровка: ${label}" title="${hint} · Показать сотрудников и часы">${value}</button>`;
       }
       if (team.calculated) {
@@ -419,8 +420,12 @@ import {fillCenters} from "./center-select.js?v=1";
     const totalLabel = direction.company ? "Затраты всех команд" : "Итого";
     const totalHint = direction.company ? "Сумма итогов всех направлений, кроме «Компании»" : "Сумма затрат всех команд направления с учётом переводов и распределённых расходов";
     const costs = direction.teams.map(team=>teamRow(team)).join("");
-    const teamTotal = (value,name,total=false) => `<div class="team-total-row${total ? ' lane-total' : ''}" title="${esc(name)} · затраты за год с учётом обоих соседних лет, млн ₽"><span>${esc(value)}</span></div>`;
-    const teamTotals = direction.teams.map(team => teamTotal(teamAmount(team,team.annual_cost),team.name)).join("");
+    const teamTotal = team => {
+      const period = team && isTransfer(team) ? "12 месяцев" : "год с учётом обоих соседних лет";
+      const value = team ? teamAmount(team, team.annual_cost) : fmt(direction.team_annual_cost);
+      return `<div class="team-total-row${team ? '' : ' lane-total'}" title="${esc(team?.name ?? totalLabel)} · затраты за ${period}, млн ₽"><span>${esc(value)}</span></div>`;
+    };
+    const teamTotals = direction.teams.map(teamTotal).join("");
     const monthActions = isHistorical() ? '' : `<div class="month-create-grid">${months.map((month,index) => `<button type="button" data-create-topic="${direction.id}" data-month="${index+1}" aria-label="Создать тему: ${esc(direction.name)}, ${month} ${model.year}" title="Двойной щелчок — создать тему · ${month} ${model.year}"></button>`).join('')}</div>`;
     const cards = layout.placements.map(({event,start,anchor,row,span}) => {
       const style = `--left:${start*100}%;--anchor:${anchor*100}%;--top:${20+row*92}px;--width:${span*100}%`;
@@ -443,7 +448,7 @@ import {fillCenters} from "./center-select.js?v=1";
           aria-label="Экспорт в Excel: ${esc(direction.name)}">Экспорт в Excel</button></div>
         ${teamLabels}<div class="team-name lane-total" title="${totalHint}">${totalLabel}</div></div>
       <div class="timeline"><div class="lane-detail" id="timeline-${direction.id}" ${collapsed ? 'hidden' : ''}><div class="events">${monthActions}${cards}</div>${costs}${teamRow(direction,totalLabel)}</div><div class="mini-months" ${collapsed ? '' : 'hidden'}>${miniMonths}</div></div>
-      <div class="lane-summary"><div class="direction-summary">${summaryTable(direction.summary)}</div>${teamTotals}${teamTotal(fmt(direction.team_annual_cost),totalLabel,true)}</div></section>`;
+      <div class="lane-summary"><div class="direction-summary">${summaryTable(direction.summary)}</div>${teamTotals}${teamTotal()}</div></section>`;
   }
   function renderLanes() {
     if (!model) return;

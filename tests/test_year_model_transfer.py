@@ -48,6 +48,7 @@ def test_admin_can_delete_only_confirmed_current_plan_and_reuse_year(environment
     client, _, engine = environment
     page = client.get("/year-model").text
     assert page.index('id="savePlan"') < page.index('id="deletePlan"') < page.index('id="export"')
+    assert 'id="deletePlan" class="button"' in page
     assert "Экспорт плана" in page and "Сохранить план" not in page
     with engine.begin() as conn:
         conn.execute(update(store.versions).values(recorded_at=datetime(2024, 1, 1, tzinfo=UTC)))

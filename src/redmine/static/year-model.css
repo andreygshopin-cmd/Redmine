@@ -111,8 +111,8 @@ main{padding:22px 24px 36px}
 .high{--event-color:#348aa4;--event-bg:#edf8fc}
 .fact{--event-color:#348466;--event-bg:#edf8f2}
 .toolbar-actions{display:flex;flex-wrap:wrap;gap:8px;color:var(--text)}
-#salaryUpload{color:#17436a;background:#edf5fa;border-color:#bdd5e3}
-#salaryUpload:hover{background:#dcecf6}
+#salaryUpload{color:var(--text);background:#ffd54f;border-color:#efc23a}
+#salaryUpload:hover{background:#ffca28}
 @media(min-width:1001px) and (max-width:1500px){
   .toolbar{gap:9px;padding-inline:12px}
   .toolbar .button{padding-inline:10px}

@@ -62,8 +62,10 @@ def team_costs(item):
     return costs
 
 
-def team_period_costs(item):
+def team_period_costs(item, *, include_legacy=False):
     """Signed adjustments belong to this plan, outside the 12-month schedule."""
+    if item.get("team_role") in TRANSFER_ROLES and not include_legacy:
+        return [Decimal(0), *team_costs(item), Decimal(0)]
     previous, following = (money(item.get(key, 0)) for key in YEAR_COST_KEYS)
     return [previous, *team_costs(item), following]
 
@@ -87,8 +89,9 @@ def validate_item(kind, year, data, items, old, delete):
             raise ValueError("Направление «Компания» нельзя удалить")
         if old.get("team_role"):
             raise ValueError("Обязательную строку направления нельзя удалить")
+        # Older plans can still hold manual transfer adjustments. Keep the deletion safeguard.
         if kind == "direction" and any(item.get("direction_id") == old["id"]
-                and (not item.get("team_role") or any(team_period_costs(item))) for item in items):
+                and (not item.get("team_role") or any(team_period_costs(item, include_legacy=True))) for item in items):
             raise ValueError("Сначала перенесите или удалите команды, темы и решения направления")
         return {key: value for key, value in {**old, "deleted": True}.items()
                 if key not in {"id", "kind", "year", "revision", "recorded_at", "actor"}}
@@ -717,8 +720,8 @@ def register_year_model(app, require_user, has_roles, render_html):
 
     @app.get("/year-model")
     def page(user=Depends(access)):
-        upload = '<a id="salaryUpload" class="button" href="/salaries">Загрузка</a>' if has_roles(user, (CFO_ROLE,)) else ""
-        delete_button = ('<button id="deletePlan" class="button danger" disabled>Удалить план</button>'
+        upload = '<a id="salaryUpload" class="button" href="/salaries">Загрузка з/п</a>' if has_roles(user, (CFO_ROLE,)) else ""
+        delete_button = ('<button id="deletePlan" class="button" disabled>Удалить план</button>'
                          if can_delete_plan(user) else "")
         html = TEMPLATE.read_text(encoding="utf-8").replace("<!-- salary-upload -->", upload)
         response = render_html(html.replace("<!-- delete-plan -->", delete_button))
@@ -1084,7 +1087,9 @@ def register_year_model(app, require_user, has_roles, render_html):
                           for index, value in enumerate(direction["summary"][key])]
                 summary.append([direction["name"], label, *values])
             for item in direction["teams"]:
-                teams.append([direction["name"], item["name"], item["previous_year_cost"], *item["monthly_costs"], item["next_year_cost"],
+                transfer = item.get("team_role") in TRANSFER_ROLES
+                teams.append([direction["name"], item["name"], None if transfer else item["previous_year_cost"],
+                              *item["monthly_costs"], None if transfer else item["next_year_cost"],
                               item["annual_cost"], item.get("note", ""), "Да" if item.get("attention") else "Нет"])
             label = "Затраты всех команд" if direction.get("company") else "Итого"
             teams.append([direction["name"], label, direction["previous_year_cost"], *direction["monthly_costs"],
