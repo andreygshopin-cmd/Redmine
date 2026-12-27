@@ -34,6 +34,22 @@ def normalized(name):
     return " ".join((name or "").split()).casefold()
 
 
+EMPLOYEE_CENTER = "<центр затрат сотрудника>"
+
+
+def team_directions(teams):
+    """The report and the payroll transfer must resolve the same destination."""
+    directions = {}
+    for team in teams:
+        if team.get("team_role") in (None, "company_achh"):
+            directions.setdefault(normalized(team["name"]), set()).add(team["direction_id"])
+    return directions
+
+
+def unique_directions(directions):
+    return {name: next(iter(ids)) for name, ids in directions.items() if len(ids) == 1}
+
+
 def center_values(name):
     name = (name or "").strip()
     if not name or len(name) > 255 or any(ord(c) < 32 for c in name):

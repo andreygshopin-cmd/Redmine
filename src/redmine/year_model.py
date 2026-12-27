@@ -450,6 +450,7 @@ class CenterBatch(BaseModel):
     items: list[ProjectCenter] = Field(min_length=1, max_length=5000)
     only_unassigned: bool = False
     create_missing: bool = False
+    expected_center_id: str | None = Field(None, min_length=1, max_length=36)
 
 
 class SavePlanPayload(BaseModel):
@@ -736,6 +737,10 @@ def register_year_model(app, require_user, has_roles, render_html):
     def redmine_page(request: Request, user=Depends(access)):
         centers = request.url.path.endswith("/centers")
         html = TEMPLATE.with_name("redmine_hours.html").read_text(encoding="utf-8")
+        if not centers and not user.get("must_change_password") and has_roles(user, (CFO_ROLE,)):
+            html = html.replace("<!-- payroll-check -->",
+                                '<button type="button" class="button" id="checkPayroll">Проверить с зарплатами</button>'
+                                '<input id="payrollKey" type="file" accept=".key" hidden>')
         if not centers and can_capture_hours(user):
             html = html.replace("<!-- capture-hours -->",
                                 '<button class="button primary" id="capture" disabled>Получить срез Redmine</button>'
@@ -818,7 +823,8 @@ def register_year_model(app, require_user, has_roles, render_html):
     def update_project_centers(payload: CenterBatch, user=Depends(center_editor)):
         try:
             return redmine_hours.save_centers([row.model_dump() for row in payload.items],
-                                              only_unassigned=payload.only_unassigned, create_missing=payload.create_missing)
+                                              only_unassigned=payload.only_unassigned, create_missing=payload.create_missing,
+                                              expected_center_id=payload.expected_center_id)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
 

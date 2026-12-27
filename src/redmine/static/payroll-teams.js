@@ -8,13 +8,8 @@ function rubles(value) {
   return Math.abs(value) < 0.5 ? 0 : Math.sign(value) * Math.round(Math.abs(value));
 }
 
-export function planTransfers(model, source, plan) {
-  if (source.warning) {
-    plan.transferSummary = source.warning + " Переносы между направлениями не изменятся.";
-    return;
-  }
-  const months = new Set(), missingPayroll = new Set(), lines = [], amounts = new Map();
-  const names = new Map(), users = new Map(), warnings = new Set(), incomplete = new Set();
+function transferCheck(model, source) {
+  const names = new Map(), users = new Map();
   const centers = new Map(Object.entries(source.centers));
   for (const person of model.people) {
     for (const [month,entry] of person.months.entries()) {
@@ -29,35 +24,73 @@ export function planTransfers(model, source, plan) {
     if (!users.has(key)) users.set(key,new Set());
     users.get(key).add(row.user_id);
   }
+  return ({month,user,destination,hours,problem}) => {
+    if (!model.periods[month]?.imported) return {missing:true,reason:"Нет импорта зарплат за месяц."};
+    if (!destination) return {reason:"Нет однозначной привязки к направлению: "+problem};
+    const key = month+":"+normalize(user);
+    const entry = names.get(key);
+    if (entry === undefined) return {reason:"Нет сотрудника в зарплатах: "+user};
+    if (!entry || users.get(key).size > 1) return {reason:"Неоднозначное ФИО: "+user};
+    const origin = centers.get(normalize(entry.center));
+    if (!origin) return {reason:"Не определено направление сотрудника: "+user+" ("+(entry.center || "нет центра")+")"};
+    if (origin === destination) return {internal:true,reason:"Проект и сотрудник в одном направлении."};
+    if (!Number.isFinite(entry.hourly) || !entry.hourly || !(Number(hours)>0))
+      return {reason:"Проверьте часы и стоимость часа: "+user};
+    const amount = rubles(Math.abs(entry.hourly)*Number(hours));
+    if (!Number.isSafeInteger(amount) || amount>1e15) return {reason:"Недопустимая сумма: "+user};
+    return {origin,amount};
+  };
+}
+
+// Keep only explanations, never the decrypted payroll or rates, on the hours page.
+export function payrollExclusions(model, report) {
+  const rows = [];
+  for (const item of report.items) {
+    if (normalize(item.center) === "<центр затрат сотрудника>") continue;
+    for (const [period,hours] of Object.entries(item.monthly_hours || {})) {
+      if (Number(hours)) rows.push({item,month:Number(period),hours,user:item.user,user_id:item.user_id,
+        destination:report.destinations[normalize(item.center)]});
+    }
+  }
+  const check = transferCheck(model,{rows,centers:report.destinations});
+  const exclusions = new Map();
+  for (const row of rows) {
+    if (row.item.reason) continue;
+    const {reason} = check(row);
+    if (!reason) continue;
+    if (!exclusions.has(row.item)) exclusions.set(row.item,new Map());
+    const groups = exclusions.get(row.item);
+    if (!groups.has(reason)) groups.set(reason,{hours:0,months:[]});
+    const group = groups.get(reason);
+    group.hours += Number(row.hours);
+    group.months.push(MONTHS[row.month-1]);
+  }
+  return exclusions;
+}
+
+export function planTransfers(model, source, plan) {
+  if (source.warning) {
+    plan.transferSummary = source.warning + " Переносы между направлениями не изменятся.";
+    return;
+  }
+  const check = transferCheck(model,source);
+  const months = new Set(), missingPayroll = new Set(), lines = [], amounts = new Map();
+  const warnings = new Set(), incomplete = new Set();
   function add(direction,role,month,value) {
     const key = direction+":"+role;
     if (!amounts.has(key)) amounts.set(key,Array(14).fill(0));
     amounts.get(key)[month] += value;
   }
   for (const [index,row] of source.rows.entries()) {
-    const {month,user,destination,hours} = row;
-    if (!model.periods[month]?.imported) {
-      missingPayroll.add(month);
-      continue;
-    }
-    const warn = message => {
+    const {month,destination} = row;
+    const {missing,internal,reason,origin,amount} = check(row);
+    if (missing) { missingPayroll.add(month); continue; }
+    if (internal) { months.add(month); continue; }
+    if (reason) {
       incomplete.add(month);
-      warnings.add(`${MONTHS[month-1]}: ${message}`);
-    };
-    if (!destination) { warn("Нет однозначной привязки к направлению: "+row.problem); continue; }
-    const key = month+":"+normalize(user);
-    const entry = names.get(key);
-    if (entry === undefined) { warn("Нет сотрудника в зарплатах: "+user); continue; }
-    if (!entry || users.get(key).size > 1) { warn("Неоднозначное ФИО: "+user); continue; }
-    const origin = centers.get(normalize(entry.center));
-    if (!origin) { warn("Не определено направление сотрудника: "+user+" ("+(entry.center || "нет центра")+")"); continue; }
-    if (origin === destination) { months.add(month); continue; }
-    if (!Number.isFinite(entry.hourly) || !entry.hourly || !(Number(hours)>0)) {
-      warn("Проверьте часы и стоимость часа: "+user);
+      warnings.add(`${MONTHS[month-1]}: ${reason}`);
       continue;
     }
-    const amount = rubles(Math.abs(entry.hourly)*Number(hours));
-    if (!Number.isSafeInteger(amount) || amount>1e15) { warn("Недопустимая сумма: "+user); continue; }
     months.add(month);
     lines.push({row:index,origin,rubles:amount});
     add(origin,"staff_given",month,amount);

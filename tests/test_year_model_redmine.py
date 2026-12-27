@@ -83,6 +83,73 @@ def test_old_report_does_not_spread_annual_hours(environment, source):
     assert "помесячных" in client.get(PATH).json()["transfers"]["warning"]
 
 
+def test_hours_exclusions_use_snapshot_year_and_match_transfer_mapping(environment, source):
+    client, user, _ = environment
+    api = "/api/year-model/redmine"
+    assert 'id="excluded"' in client.get("/year-model/redmine").text
+    assert 'id="checkPayroll"' in client.get("/year-model/redmine").text
+    user["roles"] = ["Finance"]
+    assert 'id="checkPayroll"' not in client.get("/year-model/redmine").text
+    data = client.get(api).json()
+    b, c, other, special = data["items"]
+    assert not b["reason"] and not c["reason"] and not other["reason"]
+    assert "по правилу" in special["reason"]
+    assert data["destinations"] == source["centers"]
+    assert data["center_options"][b["center_id"]]["direction"] == "Beta"
+    assert "rubles" not in str(data) and "transfer_refs" not in str(data)
+
+    hours.save_centers([{"product":"B","project":"Project","center":"Orphan"}], create_missing=True)
+    orphan = client.get(api).json()["items"][0]
+    assert "Нет команды" in orphan["reason"] and "2027" in orphan["reason"]
+    body = {"items":[{"product":"B","project":"Project","center_id":b["center_id"]}],
+            "expected_center_id":orphan["center_id"]}
+    assert client.put(api+"/centers", json=body).json() == {"saved":1}
+    assert client.get(api).json()["items"] == data["items"]
+    assert client.put(api+"/centers", json=body).status_code == 422
+    assert client.get(api).json()["items"] == data["items"]
+
+
+def test_hours_missing_exact_pair_and_upgrading_legacy_mapping(environment, source):
+    client, _, engine = environment
+    api = "/api/year-model/redmine"
+    rows = client.get(api).json()["items"]
+    appearances = [{"user_id": 1, "user":"X", "product":p, "project":name,
+                    "hours":"2", "monthly_hours":{"1":"2"}}
+                   for p,name in [("~B","Project"), ("B","Legacy"), ("C","Unbound")]]
+    with engine.begin() as conn:
+        conn.execute(update(hours.reports).values(items=appearances))
+    hours.save_centers([{"project":"Legacy","center":"Team 0"}])
+    different, legacy, missing = client.get(api).json()["items"]
+    assert "другому продукту" in different["reason"]
+    assert "без продукта" in legacy["reason"] and legacy["legacy_id"]
+    assert "Не назначен" in missing["reason"]
+    assign = {"items":[{"project":"Legacy","product":"B","center_id":rows[0]["center_id"]}]}
+    assert client.put(api+"/centers", json=dict(assign,only_unassigned=True)).status_code == 422
+    assert client.put(api+"/centers", json=dict(assign,expected_center_id=legacy["legacy_id"])).status_code == 200
+    assert client.get(api).json()["items"][1]["reason"] == ""
+    assert len(client.get(api+"/centers").json()["items"]) == 5
+
+
+def test_hours_ambiguous_team_and_legacy_snapshot(environment, source, monkeypatch):
+    client, _, engine = environment
+    original = hours.year_model_store.snapshot
+
+    def duplicate(conn, year, *, kind):
+        items = original(conn, year, kind=kind)
+        if kind == "team":
+            items.append({"name":"Team 2","direction_id":source["centers"]["team 0"]})
+        return items
+
+    monkeypatch.setattr(hours.year_model_store, "snapshot", duplicate)
+    report = hours.get_report()
+    assert "Несколько направлений" in report["items"][0]["reason"]
+    assert "team 2" not in report["destinations"]
+    with engine.begin() as conn:
+        conn.execute(update(hours.reports).values(items=[{"project":"Project","hours":"8"}]))
+    row, = hours.get_report()["items"]
+    assert row["ambiguous"] and "Нужен новый срез" in row["reason"]
+
+
 @pytest.mark.parametrize("role", ["staff_given", "staff_received"])
 def test_no_manual_edit_even_for_cfo(environment, role):
     client, user, _ = environment

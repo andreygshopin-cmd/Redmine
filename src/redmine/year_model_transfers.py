@@ -30,11 +30,7 @@ def source(conn, year, items):
     if "warning" in report:
         return report
     teams = [i for i in items if i["kind"] == "team"]
-    directions = defaultdict(set)
-    for team in teams:
-        if team.get("team_role") in (None, "company_achh"):
-            directions[cost_centers.normalized(team["name"])].add(team["direction_id"])
-    centers = {name: next(iter(ids)) for name, ids in directions.items() if len(ids) == 1}
+    centers = cost_centers.unique_directions(cost_centers.team_directions(teams))
     totals = defaultdict(Decimal)
     users = {}
     for row in report.pop("rows"):

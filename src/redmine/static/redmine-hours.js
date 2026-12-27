@@ -10,6 +10,7 @@ const fmt = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:4});
 const collator = new Intl.Collator("ru", {numeric:true, sensitivity:"base"});
 const size = 500;
 let data, page = 0;
+let editingItem, payrollRows, payrollTimer;
 
 async function request(path, options = {}) {
   const response = await fetch(path, {cache:"no-store", ...options});
@@ -27,7 +28,8 @@ function notify(text, success = false) {
 }
 
 function busy(working) {
-  for (const id of ["dates","add","import","search","missing","back","next"]) $(id).disabled = working;
+  for (const id of ["dates","add","import","search","missing","excluded","back","next"]) $(id).disabled = working;
+  if ($("checkPayroll")) $("checkPayroll").disabled = working || !data?.day;
   $("rows").inert = working;
   for (const el of $("edit").elements) el.disabled = working;
   if (!working && data) {
@@ -49,11 +51,24 @@ function displayDate(value) {
 
 function filteredItems() {
   const search = normalize($("search").value);
-  return data.items.filter(item => (!search || item.search.includes(search))
+  const excluded = !editing && $("excluded").checked;
+  const rows = excluded && payrollRows ? payrollRows : data.items;
+  return rows.filter(item => (!excluded || item.reason)
+    && (!search || item.search.includes(search) || (excluded && normalize(item.reason).includes(search)))
     && (editing || !$("missing").checked || !item.center));
 }
 
 function render(scrollTop=0) {
+  const excluded = !editing && $("excluded").checked;
+  $("reasonHeading").hidden = $("exclusionInfo").hidden = !excluded;
+  $("totalLabel").colSpan = excluded ? 5 : 4;
+  if (excluded) {
+    $("scope").textContent = payrollRows
+      ? "Проверены привязки и сохранённые зарплаты. Показаны только исключённые часы по месяцам. Для пересчёта сумм нажмите «Заполнить модель года» в зарплатах."
+      : "Проверены привязки проектов к центрам и направлениям за год среза. Включены исключения по правилам." +
+        ($("checkPayroll") ? " Для проверки сотрудников и месяцев выберите файл-ключ CFO. Он останется в браузере." : " Проверка зарплат доступна только CFO.");
+    if ($("checkPayroll")) $("checkPayroll").textContent = payrollRows ? "Скрыть проверку зарплат" : "Проверить с зарплатами";
+  }
   const filtered = filteredItems();
   page = Math.min(page,Math.max(0,Math.ceil(filtered.length/size)-1));
   const start = page*size, end = Math.min(start+size,filtered.length);
@@ -72,19 +87,27 @@ function render(scrollTop=0) {
     }
     if (!editing && item.ambiguous) {
       center.textContent = "Несколько центров. Получите срез с продуктами.";
-    } else if (editing || !item.center) {
+    } else if (editing || !item.center || excluded) {
       const button = document.createElement("button");
-      button.className = "button";
-      button.textContent = editing ? "Изменить" : "Назначить";
-      button.setAttribute("aria-label",[button.textContent+" центр затрат:",item.product,item.project].filter(Boolean).join(" "));
+      button.className = excluded ? "button repair" : "button";
+      button.textContent = editing ? "Изменить" : excluded ? "Исправить привязку" : "Назначить";
+      button.setAttribute("aria-label",[button.textContent+(excluded ? ":" : " центр затрат:"),item.product,item.project].filter(Boolean).join(" "));
       button.onclick = () => edit(item);
       (editing ? cell(row,"") : center).append(button);
+    }
+    if (excluded) {
+      const reason = cell(row,item.reason,"reason");
+      if (item.months) {
+        const note = document.createElement("small");
+        note.textContent = item.months.join(", ");
+        reason.append(note);
+      }
     }
     if (!editing) cell(row,fmt.format(item.hours),"number");
   }
   $("status").textContent = editing
     ? `Проектов: ${filtered.length} из ${data.items.length}. Центров затрат: ${new Set(filtered.map(i=>i.center)).size}.`
-    : data.day ? `01.01.${data.day.slice(0,4)} – ${displayDate(data.day)} · Проектов: ${new Set(filtered.map(i=>i.project_id)).size} · Пользователей: ${new Set(filtered.map(i=>i.user_id)).size} · Строк: ${filtered.length} из ${data.items.length}` : "";
+    : data.day ? `01.01.${data.day.slice(0,4)} – ${displayDate(data.day)} · Проектов: ${new Set(filtered.map(i=>i.project_id)).size} · Пользователей: ${new Set(filtered.map(i=>i.user_id)).size} · Строк: ${filtered.length}${payrollRows ? "" : " из "+data.items.length}` : "";
   $("total").textContent = editing ? "" : fmt.format(filtered.reduce((sum,i)=>sum+Number(i.hours),0));
   $("empty").hidden = filtered.length > 0;
   $("empty").textContent = data.items.length ? "Нет строк по выбранным условиям."
@@ -113,6 +136,7 @@ async function load(day = "", preservePosition=false) {
   notify("");
   try {
     data = await request(api + (day ? "?day="+encodeURIComponent(day) : ""));
+    clearPayroll();
     data.items.sort((a,b)=>collator.compare(a.product||"",b.product||"") || collator.compare(a.project,b.project) || collator.compare(a.user,b.user));
     for (const item of data.items) item.search = normalize([item.product,item.project,item.user,item.center].join(" "));
     options("productOptions",["[отсутствует]",...(data.products || []),...data.items.map(i=>i.product).filter(Boolean)]);
@@ -137,6 +161,7 @@ async function load(day = "", preservePosition=false) {
 }
 
 function edit(item) {
+  editingItem = item;
   $("editError").textContent = "";
   $("product").readOnly = !!item?.product;
   $("product").value = item?.product || "";
@@ -144,7 +169,18 @@ function edit(item) {
   $("project").value = item?.project || "";
   const center = $("center").cloneNode(false);
   $("center").replaceWith(center);
-  fillCenters(center, item?.center_id, $("editError"));
+  const selected = item?.center_id || item?.legacy_id;
+  $("editTitle").textContent = selected ? "Исправить привязку" : "Назначить центр затрат";
+  $("editReason").hidden = editing || !item?.reason;
+  $("editReason").textContent = item?.reason || "";
+  if (item?.legacy_id) $("editReason").textContent += " Будет заменена привязка без продукта.";
+  if (!editing && data.center_options) {
+    const options = Object.entries(data.center_options).sort(([,a],[,b])=>collator.compare(a.name,b.name));
+    center.replaceChildren(new Option("Выберите центр затрат",""),...options.map(([id,c])=>
+      new Option(c.name+" · "+(c.direction || c.reason),id)));
+    center.value = selected || "";
+    if (!options.length) $("editError").textContent = "Сначала добавьте центр затрат в справочник.";
+  } else fillCenters(center, selected, $("editError"));
   $("editor").showModal();
   $(item?.product ? "center" : "product").focus();
 }
@@ -152,6 +188,7 @@ function edit(item) {
 async function save(items, manual) {
   const existing = new Map(data.items.map(row=>[projectPair(row),row]));
   const changed = items.filter(i=>{
+    if (!editing) return editingItem?.center_id !== i.center_id || !editingItem?.product;
     const old = existing.get(projectPair(i));
     return manual ? old?.center_id !== i.center_id : normalize(old?.center) !== normalize(i.center);
   });
@@ -186,10 +223,12 @@ async function save(items, manual) {
   if ((!manual || (!$("project").readOnly && !added)) &&
       !confirm(`Добавить привязок: ${added}. Изменить: ${changed.length-added}. Остальные проекты сохранятся.${extra} Продолжить?`)) return;
   busy(true);
+  const expected = editing ? undefined : editingItem?.product ? editingItem.center_id || editingItem.legacy_id : undefined;
+  const recheck = payrollRows ? " Для повторной проверки с зарплатами выберите файл-ключ заново." : "";
   let result;
   try {
     result = await request(centersApi, {method:"PUT", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({items:changed,only_unassigned:!editing,create_missing:missing.size>0})});
+      body:JSON.stringify({items:changed,only_unassigned:!editing && !expected,expected_center_id:expected,create_missing:missing.size>0})});
   } finally {
     busy(false);
   }
@@ -197,10 +236,65 @@ async function save(items, manual) {
   if (editing) $("search").value = "";
   await load(editing ? "" : data.day,!editing);
   if ($("notice").hidden) notify(editing ? `Сохранено привязок: ${result.saved}.` :
-    `Проект «${items[0].project}»: назначен центр затрат «${$("center").selectedOptions[0].text}».`,true);
+    `Проект «${items[0].project}»: назначен центр затрат «${data.center_options?.[items[0].center_id]?.name || $("center").selectedOptions[0].text}».${recheck} Для пересчёта сумм нажмите «Заполнить модель года» в зарплатах.`,true);
 }
 
+function clearPayroll() {
+  clearTimeout(payrollTimer);
+  payrollRows = null;
+  editingItem = null;
+  $("editReason").textContent = "";
+}
+
+function hidePayroll() {
+  if (!payrollRows) return;
+  $("editor").close();
+  clearPayroll();
+  resetPage();
+}
+
+async function checkPayroll() {
+  const file = $("payrollKey").files[0];
+  $("payrollKey").value = "";
+  if (!file || !data?.day) return;
+  const report = data;
+  const year = Number(report.day.slice(0,4));
+  busy(true);
+  notify("");
+  try {
+    if (file.size > 4096) throw Error();
+    const {readKeyFile,reveal} = await import("./payroll-crypto.js");
+    const {calculate} = await import("./payroll-model.js");
+    const {payrollExclusions} = await import("./payroll-teams.js?v=2");
+    const key = await readKeyFile(await file.text());
+    const snapshot = await request("/api/salaries/years/"+year);
+    const slots = await reveal(snapshot,key);
+    const current = await request("/api/salaries/access");
+    if (report !== data || document.hidden) return;
+    if (snapshot.year !== year || current.owner !== snapshot.owner) throw Error();
+    const exclusions = payrollExclusions(calculate(year,slots),report);
+    payrollRows = report.items.flatMap(item=>item.reason ? [item] :
+      [...(exclusions.get(item) || [])].map(([reason,group])=>({...item,reason,...group})));
+    payrollTimer = setTimeout(hidePayroll,15*60*1000);
+    resetPage();
+  } catch {
+    notify("Не удалось проверить зарплаты. Проверьте файл-ключ и доступ CFO.");
+  } finally {
+    busy(false);
+  }
+}
+
+if ($("checkPayroll")) {
+  $("checkPayroll").onclick = () => payrollRows ? hidePayroll() : $("payrollKey").click();
+  $("payrollKey").onchange = checkPayroll;
+  window.addEventListener("pagehide",hidePayroll);
+  document.addEventListener("visibilitychange",()=>{ if (document.hidden) hidePayroll(); });
+}
 $("dates").onchange = () => load($("dates").value);
+$("excluded").onchange = () => {
+  if (!$("excluded").checked) clearPayroll();
+  resetPage();
+};
 $("search").oninput = $("missing").onchange = resetPage;
 $("back").onclick = () => { page--; render(); };
 $("next").onclick = () => { page++; render(); };

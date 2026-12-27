@@ -480,6 +480,29 @@ def _run_manual_capture(full):
             _manual_status.update(state="done", result=result)
 
 
+def _report_centers(conn, year):
+    teams = year_model_store.snapshot(conn, year, kind="team")
+    directions = cost_centers.team_directions(teams)
+    names = {r["id"]: r["name"] for r in year_model_store.snapshot(conn, year, kind="direction")}
+    options = {}
+    for key, name in conn.execute(select(directory.c.id, directory.c.name)):
+        normalized = cost_centers.normalized(name)
+        ids = directions.get(normalized, set())
+        reason = ""
+        if normalized == cost_centers.EMPLOYEE_CENTER:
+            reason = "Центр затрат сотрудника: по правилу переноса нет."
+        elif not ids:
+            reason = f"Нет команды этого центра в плане на {year} год."
+        elif len(ids) > 1:
+            reason = f"Несколько направлений в плане на {year} год: " + ", ".join(sorted(names[i] for i in ids))
+        options[key] = {"name": name, "reason": reason, "direction": names[next(iter(ids))] if not reason else ""}
+    return options, cost_centers.unique_directions(directions)
+
+
+def _incomplete_report(items):
+    return any(not r.get("monthly_hours") or not r.get("product") for r in items)
+
+
 def get_report(day=None):
     year_model_store.ensure_storage()
     with storage().connect() as conn:
@@ -489,20 +512,40 @@ def get_report(day=None):
         report = conn.execute(select(reports).where(reports.c.day == day)).mappings().first() if day else None
         if day and not report:
             raise LookupError("За выбранную дату нет среза Redmine.")
+        items = report["items"] if report else []
+        result = {"dates": dates, "day": day, "items": items, "entries": report["entries"] if report else 0}
+        if not items:
+            return result
+        options, destinations = _report_centers(conn, day.year)
+        result.update(center_options=options, destinations=destinations)
         mapping, legacy_choices = {}, {}
-        for key, project, center in conn.execute(select(centers.c.project_key, centers.c.project, directory.c.name)
-                                                 .join(directory)):
-            mapping[key] = center
-            legacy_choices.setdefault(project_key(project), set()).add(center)
-    items = report["items"] if report else []
+        for key, project, center_id in conn.execute(select(centers.c.project_key, centers.c.project, centers.c.center_id)):
+            mapping[key] = center_id
+            legacy_choices.setdefault(project_key(project), set()).add(center_id)
+    incomplete = _incomplete_report(items)
     for item in items:
+        legacy = project_key(item["project"])
+        center_id = mapping.get(project_key(item["project"], item.get("product")))
         if item.get("product"):
-            item["center"] = mapping.get(project_key(item["project"], item["product"]), "")
+            if not center_id and legacy in mapping:
+                item["legacy_id"] = mapping[legacy]
         else:
-            choices = legacy_choices.get(project_key(item["project"]), set())
-            item["center"] = next(iter(choices)) if len(choices) == 1 else ""
+            choices = legacy_choices.get(legacy, set())
+            center_id = next(iter(choices)) if len(choices) == 1 else None
             item["ambiguous"] = len(choices) > 1
-    return {"dates": dates, "day": day, "items": items, "entries": report["entries"] if report else 0}
+        item["center_id"] = center_id
+        item["center"] = options[center_id]["name"] if center_id else ""
+        if incomplete:
+            item["reason"] = "В срезе нет продуктов или помесячных часов. Нужен новый срез Redmine."
+        elif center_id:
+            item["reason"] = options[center_id]["reason"]
+        elif "legacy_id" in item:
+            item["reason"] = "Есть привязка без продукта. Уточните центр для этой пары."
+        elif legacy in legacy_choices:
+            item["reason"] = "Проект привязан к другому продукту. Нет привязки для этой пары."
+        else:
+            item["reason"] = "Не назначен центр затрат для продукта и проекта."
+    return result
 
 
 def transfer_source(conn, year):
@@ -512,13 +555,13 @@ def transfer_source(conn, year):
     ).order_by(reports.c.day.desc()).limit(1)).mappings().first()
     if not report:
         return {"warning": f"Нет среза Redmine за {year} год."}
-    if not report["items"] or any(not r.get("monthly_hours") or not r.get("product") for r in report["items"]):
+    if not report["items"] or _incomplete_report(report["items"]):
         return {"warning": f"Нет помесячных часов. Получите новый срез Redmine за {year} год."}
     mapping = dict(conn.execute(select(centers.c.project_key, directory.c.name).join(directory)).all())
     rows = []
     for item in report["items"]:
         center = mapping.get(project_key(item["project"], item["product"]), "")
-        if cost_centers.normalized(center) == "<центр затрат сотрудника>":
+        if cost_centers.normalized(center) == cost_centers.EMPLOYEE_CENTER:
             continue
         rows.append({k: item[k] for k in ("user_id", "user", "product", "project", "monthly_hours")} | {"center": center})
     return {"day": report["day"].isoformat(), "captured_at": report["captured_at"].isoformat(), "rows": rows}
@@ -534,7 +577,7 @@ def list_centers():
             "products": sorted({r["product"] for r in latest if r.get("product")})}
 
 
-def save_centers(rows, *, only_unassigned=False, create_missing=False):
+def save_centers(rows, *, only_unassigned=False, create_missing=False, expected_center_id=None):
     year_model_store.ensure_storage()
     with storage().begin() as conn:
         cost_centers.lock(conn)
@@ -548,6 +591,12 @@ def save_centers(rows, *, only_unassigned=False, create_missing=False):
                 raise ValueError("Для проекта уже есть привязки по продуктам. Укажите продукт.")
         # Replace legacy name-only bindings in the same transaction as the first qualified rows.
         keys = list(keys | legacy_keys)
+        if expected_center_id is not None:
+            if len(rows) != 1 or only_unassigned or create_missing:
+                raise ValueError("Исправляйте по одной привязке за раз.")
+            actual = conn.scalars(select(centers.c.center_id).where(centers.c.project_key.in_(keys))).all()
+            if actual != [expected_center_id]:
+                raise ValueError("Привязка уже изменилась. Обновите данные и повторите выбор.")
         for i in range(0, len(keys), 500):
             match = centers.c.project_key.in_(keys[i:i+500])
             if only_unassigned:

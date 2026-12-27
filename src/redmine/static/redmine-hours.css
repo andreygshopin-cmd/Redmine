@@ -16,6 +16,12 @@ main{max-width:1740px;margin:auto}
 .field select{border:1px solid #c9d8e1;background:white;border-radius:5px;padding:9px 10px;min-height:40px;min-width:150px}
 .search{flex:1 1 280px}
 .unmapped{font-size:14px;padding:10px 0}
+.exclusion-info{display:flex;align-items:center;flex-wrap:wrap;gap:8px 18px;background:#e8f1f6;border-radius:6px;padding:10px 16px;margin-top:12px}
+.exclusion-info .hint{flex:1 1 420px;margin:0;color:var(--blue)}
+.results .reason{min-width:220px;width:27%;color:#85500f;background:#fff9ee}
+.reason small{display:block;color:var(--muted);margin-top:4px}
+.results .repair{display:block;margin-top:6px;font-size:13px;color:var(--blue)}
+#editReason{margin:0;color:#85500f;overflow-wrap:anywhere}
 .hint,#status,#empty,#pager{font-size:14px;color:var(--muted);margin:14px 0}
 #notice,#editError{color:#ac3028;font-size:14px}
 #notice.success{color:#146c5b}

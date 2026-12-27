@@ -5,7 +5,7 @@ import {calendarDate} from "../src/redmine/static/payroll-calendar.js";
 import {displayRubles} from "../src/redmine/static/payroll-tables.js";
 import {newKeyFile, readKeyFile, protect, reveal} from "../src/redmine/static/payroll-crypto.js";
 import {centerReport, overviewReport, staffReport, overheadField} from "../src/redmine/static/payroll-report.js";
-import {planTeamCosts, planTransfers, teamCostPayload, teamCostPreview} from "../src/redmine/static/payroll-teams.js";
+import {planTeamCosts, planTransfers, payrollExclusions, teamCostPayload, teamCostPreview} from "../src/redmine/static/payroll-teams.js";
 import {payrollColumns} from "../src/redmine/static/payroll-xlsx.js";
 
 test("Redmine uses actual month rates and a unique name, never same-direction hours or salary forecasts",()=>{
@@ -43,6 +43,25 @@ test("Redmine hours without monthly payroll imports explain the gap without prop
   assert.match(plan.transferSummary,/нет импорта зарплат: Январь, Ноябрь\./);
   assert.equal(plan.transfers,undefined);
   assert.deepEqual(plan.changes,[]);
+});
+
+test("Redmine exclusion filter counts only hours not transferred, grouping months by cause",()=>{
+  const person = {name:"X",redmine:"User",center:"A",monthly:-160000};
+  const model = calculate(2026,{1:{rows:[person]},2:{rows:[{...person,center:"B"}]},3:{rows:[{...person,monthly:0}]}});
+  const project = {center:"B",user:"User",user_id:11,monthly_hours:{1:"8",2:"2",3:"3",4:"4.5",5:"1"}};
+  const unknown = {...project,user:"Other",user_id:12,monthly_hours:{1:"5"}};
+  const missing = {...project,center:"",reason:"Нет привязки"};
+  const ignored = {...project,user_id:13,center:"<центр затрат сотрудника>",reason:"По правилу"};
+  const report = {items:[project,unknown,missing,ignored],destinations:{a:"one",b:"two"}};
+  const excluded = payrollExclusions(model,report);
+  assert.equal(excluded.size,2);
+  const records = [...excluded.get(project)];
+  assert.deepEqual(records.map(([,v])=>v.hours),[2,3,5.5]);
+  assert.deepEqual(records[2][1].months,["Апрель","Май"]);
+  assert.match(records[0][0],/одном направлении/);
+  assert.match(records[1][0],/стоимость часа/);
+  assert.match(records[2][0],/импорта зарплат/);
+  assert.match([...excluded.get(unknown).keys()][0],/Нет сотрудника/);
 });
 
 test("two-row payroll headers map all four groups by caption and preserve the original layout",()=>{
