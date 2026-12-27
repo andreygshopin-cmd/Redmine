@@ -547,11 +547,13 @@ def read_transfer_details(team_id, month, as_of, revision):
             raise LookupError("Команда не найдена.")
         if revision is not None and row.revision != revision:
             raise FileExistsError("План изменился. Обновите страницу для просмотра расшифровки.")
-        key = row.data.get("transfer_refs", {}).get(str(month))
-        if not key:
-            return None
-        return conn.scalar(select(transfer_details.c.data).where(transfer_details.c.id == key,
-                           transfer_details.c.entity_id == team_id, transfer_details.c.month == month))
+        refs = {int(m): key for m, key in row.data.get("transfer_refs", {}).items()
+                if month is None or int(m) == month}
+        if not refs:
+            return {}
+        t = transfer_details.c
+        rows = conn.execute(select(t.id, t.month, t.data).where(t.entity_id == team_id, t.id.in_(refs.values())))
+        return {r.month: r.data for r in rows if refs.get(r.month) == r.id}
 
 
 def save_transfer_detail(conn, team, month, detail):

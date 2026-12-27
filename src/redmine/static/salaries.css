@@ -23,7 +23,6 @@ small{display:block;font-size:13px;border-top:1px solid var(--line);padding-top:
 select,.inline input[type=number],#search{padding:7px 10px;border:1px solid #c9d8e1;background:white;border-radius:5px}
 #year{width:90px;font-weight:600}
 #month{min-width:140px;height:40px}
-.field #hours{width:117px}
 #search{width:255px;max-width:100%}
 .delete-actions{margin-left:auto;gap:inherit}
 .button:disabled{cursor:default}
@@ -63,7 +62,7 @@ table button:hover{text-decoration:underline}
 #overview .source td{text-align:center}
 #overview .actual{color:#1c7251;font-weight:600}
 #overview td.zero-salary{color:#b31e21;background:#ffe7e5;font-weight:600}
-#overview .overhead td:not(:last-child){padding:2px 1px}
+#overview .overhead td:not(:last-child),#overview .hours td:has(input){padding:2px 1px}
 #overview input{width:100%;min-width:0;display:block;padding:4px 1px;text-align:right;font:inherit;border:1px solid #bdd2df;border-radius:4px;background:white}
 #overview input:focus{border-color:#1681b4;background:#f8fcff}
 #overview input[aria-invalid=true]{border-color:#b22;color:#992525}
@@ -161,7 +160,6 @@ table button:hover{text-decoration:underline}
   .top-controls,.title{margin-bottom:8px}
   .controls .field{flex-direction:row;align-items:center}
   #month{min-width:116px}
-  .field #hours{width:77px}
   .controls{gap:9px}
   .overview{margin-top:10px}
   #overview th,#overview td{padding-block:2px}

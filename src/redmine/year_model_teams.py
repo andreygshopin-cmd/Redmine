@@ -29,15 +29,20 @@ def team_sort_key(item):
 
 def split_overhead(amount, weights):
     """Split a signed amount in millions exactly to the ruble, in direction order."""
+    shares = split_rubles(int(abs(amount).scaleb(6)), weights)
+    sign = -1 if amount < 0 else 1
+    return [Decimal(sign * share).scaleb(-6) for share in shares]
+
+
+def split_rubles(rubles, weights):
+    """Allocate whole rubles proportionally, including fractional hour weights."""
     total = sum(weights)
-    if not total or not amount:
-        return [Decimal(0)] * len(weights)
-    rubles = int(abs(amount).scaleb(6))
+    if not total or not rubles:
+        return [0] * len(weights)
     shares, remainders = zip(*(divmod(rubles * weight, total) for weight in weights))
     # Largest remainders receive the remaining rubles, with stable ties.
-    result = list(shares)
-    remaining = rubles - sum(shares)
+    result = [int(share) for share in shares]
+    remaining = rubles - sum(result)
     for i in sorted(range(len(weights)), key=remainders.__getitem__, reverse=True)[:remaining]:
         result[i] += 1
-    sign = -1 if amount < 0 else 1
-    return [Decimal(sign * share).scaleb(-6) for share in result]
+    return result

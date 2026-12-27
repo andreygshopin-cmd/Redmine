@@ -385,18 +385,20 @@ import {fillCenters} from "./center-select.js?v=1";
     const short = shortMonths[index];
     return `<div class="month ${index % 3 === 0 ? 'quarter' : ''}" title="${period.label}"><span class="month-full">${period.label}</span><span class="month-short">${short[0].toUpperCase()+short.slice(1)}</span></div>`;
   }
+  function transferAmount(team, month, amount, label, cssClass) {
+    const hint = `${label} · ${transferRubles.format(Number(amount)*1e6)} ₽`;
+    const value = esc(teamAmount(team,amount));
+    if (!$("salaryUpload")) return `<span class="${cssClass}" title="${hint}">${value}</span>`;
+    return `<button type="button" class="${cssClass}" data-transfer="${esc(team.id)}" data-period="${month}" aria-label="Расшифровка: ${label}" title="${hint} · Показать сотрудников и часы">${value}</button>`;
+  }
   function teamRow(team, totalLabel="") {
     const cells = costPeriods.map((period,index) => {
       if (isTransfer(team) && !period.month) return '<span class="team-cost" aria-hidden="true"></span>';
       const amount = periodCost(team,period);
-      const value = esc(teamAmount(team,amount));
       const label = `${esc(totalLabel || team.name)}, ${periodLabel(period)}`;
+      if (isTransfer(team) && !totalLabel) return transferAmount(team,period.month,amount,label,"team-cost");
+      const value = esc(teamAmount(team,amount));
       if (totalLabel) return `<span class="team-cost" title="${label} · ${value} млн ₽">${value}</span>`;
-      if (isTransfer(team)) {
-        const hint = `${label} · ${transferRubles.format(Number(amount)*1e6)} ₽`;
-        if (!$("salaryUpload")) return `<span class="team-cost" title="${hint}">${value}</span>`;
-        return `<button type="button" class="team-cost" data-transfer="${esc(team.id)}" data-period="${period.month}" aria-label="Расшифровка: ${label}" title="${hint} · Показать сотрудников и часы">${value}</button>`;
-      }
       if (team.calculated) {
         let formula = "Сумма всех остальных команд «Компании» с обратным знаком";
         if (team.team_role === "direction_overhead") {
@@ -421,9 +423,12 @@ import {fillCenters} from "./center-select.js?v=1";
     const totalHint = direction.company ? "Сумма итогов всех направлений, кроме «Компании»" : "Сумма затрат всех команд направления с учётом переводов и распределённых расходов";
     const costs = direction.teams.map(team=>teamRow(team)).join("");
     const teamTotal = team => {
-      const period = team && isTransfer(team) ? "12 месяцев" : "год с учётом обоих соседних лет";
+      if (team && isTransfer(team)) {
+        const label = `${esc(team.name)}, ${model.year} год`;
+        return `<div class="team-total-row">${transferAmount(team,0,team.annual_cost,label,"transfer-year")}</div>`;
+      }
       const value = team ? teamAmount(team, team.annual_cost) : fmt(direction.team_annual_cost);
-      return `<div class="team-total-row${team ? '' : ' lane-total'}" title="${esc(team?.name ?? totalLabel)} · затраты за ${period}, млн ₽"><span>${esc(value)}</span></div>`;
+      return `<div class="team-total-row${team ? '' : ' lane-total'}" title="${esc(team?.name ?? totalLabel)} · затраты за год с учётом обоих соседних лет, млн ₽"><span>${esc(value)}</span></div>`;
     };
     const teamTotals = direction.teams.map(teamTotal).join("");
     const monthActions = isHistorical() ? '' : `<div class="month-create-grid">${months.map((month,index) => `<button type="button" data-create-topic="${direction.id}" data-month="${index+1}" aria-label="Создать тему: ${esc(direction.name)}, ${month} ${model.year}" title="Двойной щелчок — создать тему · ${month} ${model.year}"></button>`).join('')}</div>`;
@@ -1260,26 +1265,51 @@ import {fillCenters} from "./center-select.js?v=1";
     const direction = model.directions.find(d=>d.id===team.direction_id);
     const active = transferRequest = new AbortController();
     const status = $("transferStatus");
-    $("transferTitle").textContent = `${team.name} · ${direction.name} · ${months[month-1]} ${model.year}`;
+    const period = month ? `${months[month-1]} ${model.year}` : `${model.year} год`;
+    $("transferTitle").textContent = `${team.name} · ${direction.name} · ${period}`;
     status.textContent = "Загрузка…";
     $("transferBody").replaceChildren();
     $("transferDialog").showModal();
     try {
-      const query = new URLSearchParams({month,as_of:model.as_of,revision:team.revision});
+      const query = new URLSearchParams({as_of:model.as_of,revision:team.revision});
+      if (month) query.set("month",month);
       const response = await api(`/api/year-model/transfer-details/${encodeURIComponent(team.id)}?${query}`,{signal:active.signal});
       const {detail} = await response.json();
       if (active.signal.aborted) return;
-      if (!detail || !detail.people.length) {
-        status.textContent = detail ? "Нет списаний за месяц." :
-          "Нет сохранённой расшифровки за месяц. Проверьте импорт зарплат за этот месяц и нажмите «Заполнить модель года» в разделе «Зарплаты сотрудников».";
+      const refresh = "Проверьте импорт зарплат и нажмите «Заполнить модель года» в разделе «Зарплаты сотрудников».";
+      if (!detail) {
+        status.textContent = "Нет сохранённой расшифровки за " + (month ? "месяц" : "год") + ". " + refresh;
         return;
       }
-      status.textContent = "Срез Redmine: "+detail.day.split("-").reverse().join(".");
+      const days = (detail.days || [detail.day]).map(day=>day.split("-").reverse().join("."));
+      const notes = [(days.length > 1 ? "Срезы Redmine: " : "Срез Redmine: ") + days.join(", ") + "."];
+      let missing = [];
+      if (!month) {
+        notes.push("Месяцы: "+detail.months.map(m=>shortMonths[m-1]).join(", ")+".");
+        missing = months.filter((_,i)=>Number(teamCosts(team)[i]) && !detail.months.includes(i+1));
+        if (missing.length) notes.push("В итог не вошли месяцы без расшифровки: "+missing.join(", ")+".");
+      }
+      const groups = new Map();
+      for (const person of detail.people) {
+        const center = person.center || "";
+        if (!groups.has(center)) groups.set(center,{name:center || "Центр не сохранён",hours:0,rubles:0,people:[]});
+        const group = groups.get(center);
+        group.people.push(person);
+        group.hours += Number(person.hours);
+        group.rubles += person.rubles;
+      }
+      if (groups.has("")) notes.push("В старых расшифровках центры затрат не сохранены.");
+      if (missing.length || groups.has("")) notes.push(refresh);
+      if (!groups.size) notes.push("Нет списаний за выбранный период.");
+      status.textContent = notes.join(" ");
+      if (!groups.size) return;
       const format = new Intl.NumberFormat("ru-RU",{maximumFractionDigits:4});
       const totalHours = detail.people.reduce((sum,row)=>sum+Number(row.hours),0);
-      const line = row => `<tr><td>${esc(row.name)}</td><td class="number">${format.format(row.hours)}</td><td class="number">${format.format(row.rubles)}</td></tr>`;
-      $("transferBody").innerHTML = `<table><thead><tr><th>Сотрудник</th><th class="number">Часы</th><th class="number">Сумма, ₽</th></tr></thead>
-        <tbody>${detail.people.map(line).join("")}</tbody><tfoot>${line({name:"Итого",hours:totalHours,rubles:detail.rubles})}</tfoot></table>`;
+      const line = (row,cls="") => `<tr class="${cls}"><td>${esc(row.name)}</td><td class="number">${format.format(row.hours)}</td><td class="number">${format.format(row.rubles)}</td></tr>`;
+      const body = [...groups.values()].map(group=>`<tbody>${line(group,"transfer-center")}${group.people.map(p=>line(p,"transfer-person")).join("")}</tbody>`).join("");
+      const centerLabel = team.team_role === "staff_given" ? "Центр затрат проекта" : "Центр затрат сотрудника";
+      $("transferBody").innerHTML = `<table><thead><tr><th>${centerLabel} / Сотрудник</th><th class="number">Часы</th><th class="number">Сумма, ₽</th></tr></thead>
+        ${body}<tfoot>${line({name:missing.length ? "Итого по расшифровкам" : "Итого",hours:totalHours,rubles:detail.rubles})}</tfoot></table>`;
     } catch(error) {
       if (!active.signal.aborted) status.textContent = error.message;
     }

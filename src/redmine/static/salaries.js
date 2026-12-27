@@ -14,7 +14,7 @@ let teamPlan = null, pendingExit = null;
 let month = Number($("month").dataset.month);
 let snapshot, master, slots = {}, model;
 const deletedMonths = new Set();
-let dirty = false, editing = false, busy = false, generation = 0;
+let dirty = false, busy = false, generation = 0;
 const TIMEOUT = 15 * 60 * 1000;
 let lastAction = Date.now();
 
@@ -33,7 +33,7 @@ function controls() {
   $("removeMonth").disabled = busy || !master || !hasMonthData(slots[month]);
   $("create").hidden = $("keyHint").hidden = !snapshot || !!snapshot.keyId;
   $("openKey").disabled = busy || !snapshot;
-  for (const id of ["year","create","upload","month","hours","file","key"]) $(id).disabled = busy;
+  for (const id of ["year","create","upload","month","file","key"]) $(id).disabled = busy;
   for (const input of $("overview").querySelectorAll("input")) input.disabled = busy;
   $("export").disabled = busy || !master || !(saved || dirty);
   $("downloadTemplate").disabled = busy || !master;
@@ -50,10 +50,10 @@ function clearPrivate() {
   master = model = snapshot = null;
   slots = {};
   deletedMonths.clear();
-  dirty = editing = busy = false;
+  dirty = busy = false;
   $("workspace").hidden = true;
   $("gate").hidden = false;
-  for (const id of ["key","file","hours","search"]) $(id).value = "";
+  for (const id of ["key","file","search"]) $(id).value = "";
   if ($("importMonthDialog").open) $("importMonthDialog").close("");
   closeRate();
   closeTeamPlan();
@@ -78,7 +78,7 @@ function closeSavePrompt() {
 
 function offerSave({context = "", leave = null} = {}) {
   if (!master || busy || !dirty || $("saveDialog").open || $("teamDialog").open || $("rateDialog").open) return;
-  if (!leave && (editing || $("overview").querySelector("[aria-invalid=true]"))) return;
+  if (!leave && $("overview").querySelector("[aria-invalid=true]")) return;
   pendingExit = leave;
   $("saveLater").textContent = leave ? "Остаться" : "Позже";
   $("leaveWithoutSave").hidden = !leave;
@@ -133,7 +133,6 @@ function render(focus = false) {
   model = calculate(year, slots);
   const p = model.periods[month];
   $("month").value = month;
-  $("hours").value = String(p.hours).replace(".", ",");
   $("jump").textContent = "К месяцу · " + MONTHS[month-1];
   const canTransfer = SUPPLEMENTS.some(({key}) => {
     const {previous,next} = p.eligible[key];
@@ -148,23 +147,15 @@ function render(focus = false) {
   controls();
 }
 
+const hoursError = "Укажите положительное число рабочих часов до 744.";
+
 function commitSettings() {
   const invalid = $("overview").querySelector("[aria-invalid=true]");
   if (invalid) {
-    message("Исправьте выделенные накладные. Введите сумму в рублях или оставьте поле пустым.", true);
+    message(invalid.dataset.hoursMonth ? hoursError : "Исправьте выделенные накладные. Введите сумму в рублях или оставьте поле пустым.", true);
     invalid.focus();
     return false;
   }
-  if (!editing) return true;
-  const hours = decimal($("hours").value);
-  if (!Number.isFinite(hours) || hours <= 0 || hours > 744) {
-    message("Укажите положительное число рабочих часов до 744.", true);
-    return false;
-  }
-  slots[month] = {...slots[month], hours};
-  editing = false;
-  message("Изменения видны в таблице. Нажмите «Сохранить», чтобы записать их за год.");
-  render();
   return true;
 }
 
@@ -206,17 +197,24 @@ function changeRate(value) {
   offerSave();
 }
 
-function editOverhead(input) {
-  if (busy || !master || !input.matches("input[data-period]")) return;
+function editOverview(input) {
+  if (busy || !master || !input.matches("input[data-period],input[data-hours-month]")) return;
   const amount = decimal(input.value);
+  const hoursMonth = Number(input.dataset.hoursMonth);
   dirty = true;
-  if (Number.isNaN(amount)) {
+  if (hoursMonth ? !(amount > 0 && amount <= 744) : Number.isNaN(amount)) {
     controls();
     input.setAttribute("aria-invalid","true");
-    message("Введите сумму накладных в рублях или оставьте поле пустым.", true);
+    message(hoursMonth ? hoursError : "Введите сумму накладных в рублях или оставьте поле пустым.", true);
     return;
   }
   input.removeAttribute("aria-invalid");
+  if (hoursMonth) {
+    slots[hoursMonth] = {...slots[hoursMonth], hours:amount};
+    controls();
+    message("Рабочие часы изменены. Нажмите «Сохранить», чтобы записать изменения.");
+    return;
+  }
   const [period,field] = overheadField(Number(input.dataset.period));
   slots[period] = {...slots[period], [field]:amount};
   model.periods[period][field] = amount;
@@ -512,7 +510,7 @@ async function persist(remove = false) {
       $("overview").replaceChildren();
     }
     deletedMonths.clear();
-    dirty = editing = false;
+    dirty = false;
     render();
     message(remove ? `Данные за ${year} год удалены.` : `Данные за ${year} год зашифрованы и сохранены.`);
     return true;
@@ -536,7 +534,7 @@ async function cancel() {
     slots = original;
     deletedMonths.clear();
     $("overview").replaceChildren();
-    dirty = editing = false;
+    dirty = false;
     render();
     message("Изменения отменены.");
   } catch {
@@ -634,20 +632,18 @@ for (const id of ["overview", "employees"]) $(id).onclick = event => {
   const button = event.target.closest("button[data-month]");
   if (button) chooseMonth(Number(button.dataset.month));
 };
-$("hours").oninput = () => { editing = dirty = true; controls(); };
-$("hours").onchange = commitSettings;
-$("overview").oninput = event => editOverhead(event.target);
+$("overview").oninput = event => editOverview(event.target);
 $("overview").addEventListener("focusin", event => {
   const input = event.target;
   if (!model) return;
   input.scrollIntoView({block:"nearest",inline:"nearest"});
-  if (!input.matches("input[data-period]") || input.hasAttribute("aria-invalid")) return;
-  const [period,field] = overheadField(Number(input.dataset.period));
+  if (!input.matches("input[data-period],input[data-hours-month]") || input.hasAttribute("aria-invalid")) return;
+  const [period,field] = input.dataset.hoursMonth ? [Number(input.dataset.hoursMonth),"hours"] : overheadField(Number(input.dataset.period));
   input.value = String(model.periods[period][field] ?? "").replace(".",",");
   input.select();
 });
 $("overview").addEventListener("focusout", () => { if (model) overview(model,year,month); });
-for (const id of ["hours","overview","search"]) {
+for (const id of ["overview","search"]) {
   $(id).onkeydown = event => {
     if (event.key !== "Enter" || !event.target.matches("input")) return;
     event.preventDefault(); // Do not activate the newly focused dialog button with the same Enter.
@@ -655,6 +651,7 @@ for (const id of ["hours","overview","search"]) {
   };
   $(id).addEventListener("change", event => {
     if (!event.target.matches("input")) return;
+    if (model && event.target.dataset.hoursMonth && !event.target.hasAttribute("aria-invalid")) render();
     // Let a clicked command handle its own save prompt rather than interrupting the click on blur.
     if (!pointerCommand) offerSave();
   });

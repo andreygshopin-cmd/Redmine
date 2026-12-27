@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime
 import pytest
 from sqlalchemy import insert, update
 
-from src.redmine import redmine_hours as hours
+from src.redmine import redmine_hours as hours, year_model_transfers
 from tests.test_year_model import environment, snapshot
 
 
@@ -29,7 +29,8 @@ def source(environment):
 def transfer_payload(source):
     origin = source["centers"]["team 0"]
     return {"owner": 7, "teams": [], "transfers": {"token": source["token"], "months": [1],
-            "lines": [{"row": 0, "origin": origin, "rubles": 3500}, {"row": 1, "origin": origin, "rubles": 400}]}}
+            "lines": [{"row": 0, "origin": origin, "origin_center": "team 0", "rubles": 3500},
+                      {"row": 1, "origin": origin, "origin_center": "team 1", "rubles": 400}]}}
 
 
 def test_cross_direction_transfer_and_private_details(environment, source):
@@ -49,18 +50,64 @@ def test_cross_direction_transfer_and_private_details(environment, source):
         endpoint = "/api/year-model/transfer-details/"+row["id"]
         result = client.get(endpoint+"?month=1&revision=2")
         assert "no-store" in result.headers["cache-control"]
+        centers = ["Team 2", "Team 2"] if sign == 1 else ["Team 0", "Team 1"]
         assert result.json()["detail"] == {"day": "2027-01-25", "rubles": sign * 3900, "people": [
-            {"name": "Person 1", "rubles": sign * 3500, "hours": "3.5"},
-            {"name": "Person 2", "rubles": sign * 400, "hours": "2"}]}
+            {"user_id": 1, "center": centers[0], "name": "Person 1", "rubles": sign * 3500, "hours": "3.5"},
+            {"user_id": 2, "center": centers[1], "name": "Person 2", "rubles": sign * 400, "hours": "2"}]}
+        assert client.get(endpoint+"?revision=2").json()["detail"]["people"] == result.json()["detail"]["people"]
         assert client.get(endpoint+"?month=2").json()["detail"] is None
         assert client.get(endpoint+"?month=1&revision=1").status_code == 409
+        assert client.get(endpoint+"?revision=1").status_code == 409
         history = client.get("/api/year-model/items/"+row["id"]+"/history").text
         assert "Person 1" not in history and "transfer_refs" not in history
         for roles in (["Admin"], ["Finance"]):
             user["roles"] = roles
             assert client.get(endpoint+"?month=1").status_code == 403
+            assert client.get(endpoint).status_code == 403
         user["roles"] = ["CFO"]
     assert client.put(PATH, json=transfer_payload(client.get(PATH).json()["transfers"])).json() == {"updated": 0}
+
+
+def test_given_by_project_center_preserves_rounded_cost_and_annual_totals(environment, source):
+    client, _, engine = environment
+    hours.save_centers([{"product": product, "project": "Project", "center": center}
+                        for product, center in [("B", "Team 0"), ("C", "Team 1")]])
+    entries = [{"user": "Person", "user_id": 1, "project": "Project", "product": product,
+                "monthly_hours": values, "hours": str(sum(map(float, values.values())))}
+               for product, values in [("B", {"1": "2", "2": "1"}), ("C", {"1": "1.5"})]]
+    with engine.begin() as conn:
+        conn.execute(update(hours.reports).values(day=date(2027, 2, 20), items=entries))
+    report = client.get(PATH).json()["transfers"]
+    lines = [{"row": index, "origin": report["centers"]["team 2"], "origin_center": "team 2", "rubles": amount}
+             for index, amount in enumerate([5, 10])]
+    payload = {"owner": 7, "teams": [], "transfers": {"token": report["token"], "months": [1, 2], "lines": lines}}
+    assert client.put(PATH, json=payload).json() == {"updated": 2}
+    for role, name in [("staff_given", "Beta"), ("staff_received", "Alpha")]:
+        direction = next(d for d in snapshot(client)["directions"] if d["name"] == name)
+        team = next(t for t in direction["teams"] if t.get("team_role") == role)
+        url = "/api/year-model/transfer-details/"+team["id"]
+        annual = client.get(url).json()["detail"]
+        assert annual["months"] == [1, 2] and annual["days"] == ["2027-02-20"]
+        assert annual["rubles"] == round(team["annual_cost"] * 1_000_000)
+        if role == "staff_given":
+            january = client.get(url+"?month=1").json()["detail"]
+            assert [p["rubles"] for p in january["people"]] == [3, 2]
+            assert [(p["center"], p["hours"], p["rubles"]) for p in annual["people"]] == [
+                ("Team 0", "3", 13), ("Team 1", "1.5", 2)]
+        else:
+            assert annual["people"] == [
+                {"center": "Team 2", "name": "Person", "user_id": 1, "hours": "4.5", "rubles": -15}]
+
+
+def test_year_separates_changed_centers_and_legacy_details():
+    def month(day, **fields):
+        return {"day": day, "rubles": -20, "people": [dict(name="Person", hours="2", rubles=-20, **fields)]}
+    detail = year_model_transfers.annual_detail({
+        1: month("2027-01-31"), 2: month("2027-03-31", user_id=1, center="A"),
+        3: month("2027-03-31", user_id=1, center="B")})
+    assert [p["center"] for p in detail["people"]] == ["", "A", "B"]
+    assert detail["rubles"] == -60 and detail["days"] == ["2027-01-31", "2027-03-31"]
+    assert year_model_transfers.annual_detail({}) is None
 
 
 def test_reject_stale_or_invalid_batch_without_writing_payroll(environment, source):
@@ -69,6 +116,9 @@ def test_reject_stale_or_invalid_batch_without_writing_payroll(environment, sour
     team = client.get(PATH).json()["teams"][0]
     payload = transfer_payload(source)
     payload["teams"] = [{"id": team["id"], "revision": team["revision"], "rubles": [-100]*14}]
+    payload["transfers"]["lines"][0]["origin_center"] = "team 2"
+    assert client.put(PATH, json=payload).status_code == 422
+    payload["transfers"]["lines"][0]["origin_center"] = "team 0"
     payload["transfers"]["lines"][0]["origin"] = source["centers"]["team 2"]
     assert client.put(PATH, json=payload).status_code == 422
     hours.save_centers([{"product": "B", "project": "Project", "center": "Team 0"}])

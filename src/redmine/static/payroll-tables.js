@@ -49,14 +49,15 @@ export function overview(model, year, selected) {
       titles.forEach((title,i) => {
         const td = cell(row,"td","");
         td.dataset.periodLabel = title;
-        if (key === "overhead" && i < 14) {
+        if ((key === "overhead" && i < 14) || (key === "hours" && i > 0 && i < 13)) {
           const field = document.createElement("input");
           field.size = 7;
           field.inputMode = "decimal";
           field.autocomplete = "off";
           field.placeholder = "—";
-          field.dataset.period = i;
-          field.setAttribute("aria-label", `Накладные, ₽ · ${title}`);
+          if (key === "hours") field.dataset.hoursMonth = i;
+          else field.dataset.period = i;
+          field.setAttribute("aria-label", `${label} · ${title}`);
           td.append(field);
         }
       });
@@ -76,8 +77,8 @@ export function overview(model, year, selected) {
       const field = td.firstElementChild;
       if (field) {
         if (document.activeElement !== field && !field.hasAttribute("aria-invalid")) {
-          field.value = compactRubles(value);
-          field.title = displayRubles(value);
+          field.value = key === "hours" ? rate.format(value) : compactRubles(value);
+          field.title = key === "hours" ? field.value : displayRubles(value);
         }
       } else if (key === "source") {
         td.textContent = value || "—";

@@ -91,6 +91,61 @@ async function payrollPage(t) {
 
 const browserTest = {skip: !chromium && "Requires Playwright and Chrome"};
 
+test("CFO can open both monthly and annual transfers grouped by the other side's center", browserTest, async t => {
+  const {html,model,details} = JSON.parse(execFileSync("python",["-c",`
+import json, pytest
+from tests.test_year_model_redmine import environment, source, transfer_payload, snapshot, PATH
+with pytest.MonkeyPatch.context() as patch:
+    fixture = environment.__wrapped__(patch)
+    env = next(fixture)
+    client = env[0]
+    report = source.__wrapped__(env)
+    assert client.put(PATH, json=transfer_payload(report)).is_success
+    data = snapshot(client)
+    details = {}
+    for team in data["items"]:
+        if team.get("team_role") in ("staff_given", "staff_received") and float(team["monthly_costs"][0]):
+            path = "/api/year-model/transfer-details/" + team["id"]
+            for suffix in ("", "?month=1"):
+                details[path+suffix] = client.get(path+suffix).json()
+    print(json.dumps(dict(html=client.get("/year-model").text, model=data, details=details)))
+    fixture.close()
+`],{encoding:"utf8"}));
+  const browser = await chromium.launch({channel:"chrome"});
+  t.after(() => browser.close());
+  const page = await browser.newPage({offline:true});
+  page.setDefaultTimeout(5000);
+  await page.route("**/*",route => {
+    const {origin,pathname,searchParams} = new URL(route.request().url());
+    if (origin !== "https://payroll.test") return route.abort();
+    if (pathname === "/year-model") return route.fulfill({contentType:"text/html; charset=utf-8",body:html});
+    if (/^\/static\/(?:year-model|year-model-crm|center-select)\.(?:js|css)$/.test(pathname))
+      return route.fulfill({path:"src/redmine"+pathname});
+    if (pathname === "/api/year-model/view-settings") return route.fulfill({json:{collapsed_directions:[]}});
+    if (pathname === "/api/year-model") return route.fulfill({json:model});
+    const key = pathname+(searchParams.has("month") ? "?month="+searchParams.get("month") : "");
+    if (details[key]) return route.fulfill({json:details[key]});
+    return route.abort();
+  });
+  await page.goto("https://payroll.test/year-model?year=2027");
+  for (const team of model.items.filter(t=>details["/api/year-model/transfer-details/"+t.id])) {
+    const given = team.team_role === "staff_given";
+    for (const period of [1,0]) {
+      await page.click(`button[data-transfer="${team.id}"][data-period="${period}"]`);
+      await page.waitForSelector("#transferDialog[open] .transfer-center").catch(async error=>{
+        throw new Error(`${team.name} / ${period}: ${await page.locator("#transferDialog").textContent()}`,{cause:error});
+      });
+      assert.match(await page.innerText("#transferTitle"),period ? /Январь 2027/ : /2027 год/);
+      assert.deepEqual(await page.locator("#transferBody .transfer-center td:first-child").allTextContents(),
+        given ? ["Team 2"] : ["Team 0","Team 1"]);
+      assert.equal(await page.locator("#transferBody .transfer-person").count(),2);
+      assert.equal((await page.innerText("#transferBody tfoot td:last-child")).replace(/\s/g,""),given ? "3900" : "-3900");
+      await page.click("#transferDialog .close");
+    }
+  }
+  assert.equal(Object.keys(details).length,4);
+});
+
 function monthFile(month, buffer, year = 2027) {
   return {name:`YearModel_${month}_${year}.xlsx`,mimeType:"application/octet-stream",buffer};
 }
@@ -198,7 +253,7 @@ test("CFO previews and publishes Redmine hours without transmitting employee nam
   assert.deepEqual(rows.slice(-2),["+10","-10"]);
   await page.click("#teamPublish");
   await page.waitForSelector("#saveDialog[open]");
-  assert.deepEqual(server.published.transfers,{token:"test",months:[1],lines:[{row:0,origin:"one",rubles:10}]});
+  assert.deepEqual(server.published.transfers,{token:"test",months:[1],lines:[{row:0,origin:"one",origin_center:"demo",rubles:10}]});
   assert.doesNotMatch(JSON.stringify(server.published),/Fiction|hourly|salary/);
 });
 
@@ -225,8 +280,17 @@ test("offer to save salary edits separately from publishing team costs", browser
   await page.selectOption("#month","2");
   assert.equal(await prompt.count(),0);
 
-  await page.fill("#hours","150");
-  await page.press("#hours","Enter");
+  assert.equal(await page.locator("#hours").count(),0);
+  assert.equal(await page.innerText("#cancel"),"Отменить");
+  assert.equal(await page.innerText("#remove"),"Удалить год");
+  assert.equal(await page.locator("#overview tr.hours input").count(),12);
+  const hours = page.getByLabel("Рабочие часы · Февраль");
+  await hours.fill("0");
+  await hours.press("Enter");
+  assert.equal(await hours.getAttribute("aria-invalid"),"true");
+  assert.equal(await prompt.count(),0);
+  await hours.fill("150");
+  await hours.press("Enter");
   await page.click("#saveLater");
   await page.click("#centerTotals");
   await page.click("#saveLater");

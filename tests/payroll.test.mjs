@@ -33,7 +33,7 @@ test("Redmine uses actual month rates and a unique name, never same-direction ho
   planTransfers(model,source,replacement);
   assert.deepEqual(replacement.incompleteReplacement,["Январь"]);
   assert.deepEqual(teamCostPayload(1,plan),{owner:1,teams:[],transfers:{
-    token:"test",months:[1],lines:[{row:0,origin:"one",rubles:3500}]}});
+    token:"test",months:[1],lines:[{row:0,origin:"one",origin_center:"a",rubles:3500}]}});
 });
 
 test("Redmine hours without monthly payroll imports explain the gap without proposing changes",()=>{
@@ -260,11 +260,28 @@ test("center warnings use only exact imported months, not carried assignments or
   assert.deepEqual(warnings(),[]);
 });
 
+test("missing centers warn only for employees with a Redmine name in that specific import",()=>{
+  const department = {name:"Отдел",redmine:" ",center:"",actual:-10,rate:1};
+  const a = {name:"Иванов Иван",redmine:"Иван Иванов",center:"",actual:-20};
+  const b = {name:"Петров Пётр",redmine:"Пётр Петров",center:"  "};
+  const teams = [{name:"Без центра",rubles:Array(14).fill(0)}];
+  const slots = {1:{rows:[department]},2:{rows:[{...a,redmine:null}]}};
+  assert.deepEqual(planTeamCosts(calculate(2026,slots),2026,teams).skipped,[]);
+  slots[4] = {rows:[department,a,b]};
+  slots[7] = {rows:[a,{...b,redmine:""}]};
+  const plan = planTeamCosts(calculate(2026,slots),2026,teams);
+  assert.deepEqual(plan.skipped,[
+    {name:a.name,reason:"Не указан центр затрат. Источник: апрель, июль 2026."},
+    {name:b.name,reason:"Не указан центр затрат. Источник: апрель 2026."},
+  ]);
+  assert.deepEqual(teamCostPayload(9,plan),{owner:9,teams:[]});
+});
+
 test("blank centers, partial matches, duplicate teams and positive monthly costs are never published",()=>{
   const rows = ["","X","x","XX","Y","Z"].map((center,i)=>({name:"P"+i,center,actual:center==="Z"?5:-100}));
   const teams = ["Без центра","X","Y","Y","Z"].map((name,i)=>({id:String(i),revision:1,name,rubles:Array(14).fill(0)}));
   const plan = planTeamCosts(calculate(2027,{1:{rows}}),2027,teams);
-  assert.equal(plan.skipped.length,5);
+  assert.equal(plan.skipped.length,4);
   assert.ok(plan.skipped.every(item=>item.reason.endsWith("Источник: январь 2027.")));
   assert.equal(plan.changes.length,1);
   assert.equal(plan.changes[0].team.name,"X");

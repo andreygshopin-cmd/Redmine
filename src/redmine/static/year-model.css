@@ -219,6 +219,8 @@ button[data-transfer]{color:var(--blue);text-decoration:underline;text-underline
 .direction-summary{height:var(--event-height);padding:10px 8px}
 .team-total-row{height:40px;border-top:1px solid #edf1f4;background:#f9fbfc;display:grid;grid-template-columns:40% repeat(3,20%);align-items:center;padding:0 8px;font-size:14px;font-variant-numeric:tabular-nums;color:var(--muted)}
 .team-total-row span{text-align:left;padding:0 5px}
+.team-total-row button.transfer-year{background:transparent;border:0;text-align:left;padding:0 5px;align-self:stretch}
+.team-total-row button.transfer-year:hover{background:#eaf3f8}
 .company .team-total-row{background:#edf5f8;color:var(--blue);font-weight:500}
 .summary-table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:14px}
 .summary-table th,.summary-table td{padding:7px 5px;border-bottom:1px solid #e5ecf0;text-align:right;font-variant-numeric:tabular-nums}
@@ -340,6 +342,8 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 #transferBody th:first-child{width:auto}
 #transferBody th:nth-child(2){width:10ch}
 #transferBody th:last-child{width:14ch}
+#transferBody .transfer-center td{background:#deebf3;color:var(--blue);font-weight:600}
+#transferBody .transfer-person td:first-child{padding-left:26px}
 #transferTitle{overflow-wrap:anywhere}
 #invoiceChangesTitle{overflow-wrap:anywhere}
 #invoiceChangesBody table{min-width:calc(255px + var(--field-count) * 154px)}

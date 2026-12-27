@@ -31,14 +31,15 @@ function transferCheck(model, source) {
     const entry = names.get(key);
     if (entry === undefined) return {reason:"Нет сотрудника в зарплатах: "+user};
     if (!entry || users.get(key).size > 1) return {reason:"Неоднозначное ФИО: "+user};
-    const origin = centers.get(normalize(entry.center));
+    const originCenter = normalize(entry.center);
+    const origin = centers.get(originCenter);
     if (!origin) return {reason:"Не определено направление сотрудника: "+user+" ("+(entry.center || "нет центра")+")"};
     if (origin === destination) return {internal:true,reason:"Проект и сотрудник в одном направлении."};
     if (!Number.isFinite(entry.hourly) || !entry.hourly || !(Number(hours)>0))
       return {reason:"Проверьте часы и стоимость часа: "+user};
     const amount = rubles(Math.abs(entry.hourly)*Number(hours));
     if (!Number.isSafeInteger(amount) || amount>1e15) return {reason:"Недопустимая сумма: "+user};
-    return {origin,amount};
+    return {origin,originCenter,amount};
   };
 }
 
@@ -83,7 +84,7 @@ export function planTransfers(model, source, plan) {
   }
   for (const [index,row] of source.rows.entries()) {
     const {month,destination} = row;
-    const {missing,internal,reason,origin,amount} = check(row);
+    const {missing,internal,reason,origin,originCenter,amount} = check(row);
     if (missing) { missingPayroll.add(month); continue; }
     if (internal) { months.add(month); continue; }
     if (reason) {
@@ -92,7 +93,7 @@ export function planTransfers(model, source, plan) {
       continue;
     }
     months.add(month);
-    lines.push({row:index,origin,rubles:amount});
+    lines.push({row:index,origin,origin_center:originCenter,rubles:amount});
     add(origin,"staff_given",month,amount);
     add(destination,"staff_received",month,-amount);
   }
@@ -132,39 +133,48 @@ export function planTeamCosts(model, year, teams, overheadTeam, source) {
     if (!index.has(team.name)) index.set(team.name,[]);
     index.get(team.name).push(team);
   }
-  // Calendar assignments carry forward into forecasts. Only imported rows identify source months.
-  const sourceMonths = new Map();
-  for (const {history} of model.people) {
-    history.forEach((row,month) => {
-      if (!row) return;
-      const center = (row.center ?? "").trim();
-      if (!sourceMonths.has(center)) sourceMonths.set(center,new Set());
-      sourceMonths.get(center).add(month);
-    });
-  }
   const changes = [], skipped = [];
   let unchanged = 0;
-  function skip(name,reason,center) {
-    const months = sourceMonths.get(center);
-    if (months) {
+  function skip(name,reason,months) {
+    if (months?.size) {
       const labels = MONTHS.filter((_,i)=>months.has(i+1)).join(", ").toLowerCase();
       reason += `. Источник: ${labels} ${year}.`;
     }
     skipped.push({name,reason});
   }
-  function propose(team,values,center) {
+  // Calendar assignments carry forward into forecasts. Only imported rows identify source months.
+  const sourceMonths = new Map();
+  for (const {history} of model.people) {
+    const missing = new Set();
+    let employee;
+    history.forEach((row,month) => {
+      if (!row) return;
+      const center = (row.center ?? "").trim();
+      if (!center) {
+        if (normalize(row.redmine)) {
+          employee = row.name?.trim() || row.redmine.trim();
+          missing.add(month);
+        }
+        return;
+      }
+      if (!sourceMonths.has(center)) sourceMonths.set(center,new Set());
+      sourceMonths.get(center).add(month);
+    });
+    if (missing.size) skip(employee,"Не указан центр затрат",missing);
+  }
+  function propose(team,values,months) {
     const {name} = team;
     const amounts = values.map(rubles);
     if (amounts.every(value => value === null)) {
-      skip(name,"Нет сумм за год",center);
+      skip(name,"Нет сумм за год",months);
       return;
     }
     if (amounts.some(value => value !== null && (!Number.isSafeInteger(value) || Math.abs(value) > 1e15))) {
-      skip(name,"Сумма вне допустимого диапазона модели",center);
+      skip(name,"Сумма вне допустимого диапазона модели",months);
       return;
     }
     if (amounts.slice(1,13).some(value => value > 0)) {
-      skip(name,"В одном из месяцев затраты положительные",center);
+      skip(name,"В одном из месяцев затраты положительные",months);
       return;
     }
     const changed = amounts.map((value,j) => value === team.rubles[j] ? null : value);
@@ -177,14 +187,14 @@ export function planTeamCosts(model, year, teams, overheadTeam, source) {
   const {rows,centerNames} = centerReport(model,year,{exactNames:true});
   for (const [i,row] of rows.entries()) {
     const name = centerNames[i];
+    if (!name) continue;
     const candidates = index.get(name) ?? [];
-    if (!name || candidates.length !== 1) {
-      const reason = !name ? "Не указан центр затрат" :
-        candidates.length ? "Несколько команд с таким названием" : "Нет команды с таким названием";
-      skip(row[0],reason,name);
+    if (candidates.length !== 1) {
+      const reason = candidates.length ? "Несколько команд с таким названием" : "Нет команды с таким названием";
+      skip(row[0],reason,sourceMonths.get(name));
       continue;
     }
-    propose(candidates[0],[...row.slice(1,CENTER_COLUMNS.annual),row[CENTER_COLUMNS.next]],name);
+    propose(candidates[0],[...row.slice(1,CENTER_COLUMNS.annual),row[CENTER_COLUMNS.next]],sourceMonths.get(name));
   }
   const overhead = overheadPeriods(model.periods);
   if (overhead.some(value => value != null)) {
