@@ -299,21 +299,29 @@ test("CFO previews and publishes Redmine hours without transmitting employee nam
   server.company = {id:"company",revision:1};
   server.transfers = {day:"2027-01-31",centers:{demo:"one"},token:"test",rows:[
     {month:1,user_id:100,user:"Redmine Fiction",hours:"14",destination:"two"},
+    {month:1,user_id:101,user:"Missing Fiction",hours:"2",destination:"two"},
   ],teams:[{direction_id:"one",direction:"A",name:"Отдали другим направлениям",role:"staff_given",rubles:Array(14).fill(0)},
     {direction_id:"two",direction:"B",name:"Сотрудники с других направлений",role:"staff_received",rubles:Array(14).fill(0)}]};
+  server.transfers.teams[0].rubles[1] = 4;
+  server.transfers.teams[1].rubles[1] = -4;
   const buffer = filledTemplate(await downloadTemplate(page));
   await page.setInputFiles("#file",monthFile(1,buffer));
   await page.waitForSelector("#teamDialog[open]");
   assert.match(await page.innerText("#transferSummary"),/31.01.2027/);
+  assert.match(await page.innerText("#transferSummary"),/Неполный расчёт.*Январь/);
+  assert.match(await page.innerText("#teamSkipped"),/Нет сотрудника в зарплатах: Missing Fiction/);
   assert.match(await page.innerText("#companyCostSummary"),/дежурства и переработки/);
   const expected = {};
   for (const [key,field] of Object.entries({duty:"extraCost",bonuses:"bonusCost",premium:"premiumCost"})) {
     expected[key] = Number((await page.innerText("#overview ."+field+" td:last-child")).replace(/\s/g,""));
   }
   const rows = await page.locator("#teamPreview tr:visible .difference").allTextContents();
-  assert.deepEqual(rows.slice(-2),["+10","-10"]);
+  assert.deepEqual(rows.slice(-2),["+6","-6"]);
+  const dialogs = [];
+  page.on("dialog", async dialog=>{dialogs.push(dialog.message()); await dialog.accept();});
   await page.click("#teamPublish");
   await page.waitForSelector("#saveDialog[open]");
+  assert.deepEqual(dialogs,[]);
   assert.deepEqual(server.published.transfers,{token:"test",months:[1],lines:[{row:0,origin:"one",origin_center:"demo",rubles:10}]});
   assert.deepEqual(server.published.company_costs,{...server.company,...expected});
   assert.doesNotMatch(JSON.stringify(server.published),/Fiction|hourly|salary/);

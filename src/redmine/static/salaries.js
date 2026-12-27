@@ -368,8 +368,6 @@ async function offerTeamUpdate() {
 
 async function publishTeams() {
   if (!master || busy || !teamPlan || (!teamPlan.changes.length && !teamPlan.transfers && !teamPlan.companyCosts)) return;
-  const incomplete = teamPlan.incompleteReplacement;
-  if (incomplete?.length && !confirm(`Не все списания Redmine удалось учесть за месяцы: ${incomplete.join(", ")}. Заменить ранее сохранённые суммы и расшифровки неполным расчётом? Отмена вернёт к проверке.`)) return;
   if (Date.now() - lastAction >= TIMEOUT) return lock();
   const ticket = generation, body = JSON.stringify(teamCostPayload(snapshot.owner,teamPlan));
   busy = true;

@@ -117,14 +117,16 @@ export function planTransfers(model, source, plan) {
     if (changed.some(v=>v!==null)) plan.changes.push({team,changed,transfer:true});
   }
   // Details may change even if the total for the month stays the same.
+  let replacementNotice = "";
   if (lines.length || plan.changes.some(c=>c.transfer)) {
     plan.transfers = {token:source.token,months:periods,lines};
-    plan.incompleteReplacement = periods.filter(m=>incomplete.has(m) && source.teams.some(t=>t.rubles[m] !== 0))
+    const replaced = periods.filter(m=>incomplete.has(m) && source.teams.some(t=>t.rubles[m] !== 0))
       .map(m=>MONTHS[m-1]);
+    if (replaced.length) replacementNotice = ` Неполный расчёт заменит сохранённые суммы за месяцы: ${replaced.join(", ")}.`;
   }
   plan.transferSummary = `Redmine на ${date}. Пересчёт: ${periods.map(m=>MONTHS[m-1]).join(", ")}. ${
     plan.transfers ? "Суммы и расшифровки за эти месяцы будут заменены." : "Нет межнаправленческих списаний."}${
-    warnings.size ? " Внимание: расчёт неполный. Проверьте пропуски ниже." : ""}${notice}`;
+    replacementNotice || (warnings.size ? " Внимание: расчёт неполный." : "")}${warnings.size ? " Проверьте пропуски ниже." : ""}${notice}`;
 }
 
 const costKeys = {duty:"extraCost",bonuses:"bonusCost",premium:"premiumCost"};

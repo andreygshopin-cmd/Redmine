@@ -27,11 +27,11 @@ test("Redmine uses actual month rates and a unique name, never same-direction ho
   assert.match(plan.transferSummary,/нет импорта зарплат: Февраль\./);
   assert.equal(plan.skipped.length,1);
   assert.match(plan.skipped[0].reason,/Неоднозначное/);
-  assert.deepEqual(plan.incompleteReplacement,[]);
+  assert.doesNotMatch(plan.transferSummary,/заменит сохранённые суммы/);
   source.teams[0].rubles[1] = 5000;
   const replacement = {changes:[],skipped:[]};
   planTransfers(model,source,replacement);
-  assert.deepEqual(replacement.incompleteReplacement,["Январь"]);
+  assert.match(replacement.transferSummary,/заменит сохранённые суммы за месяцы: Январь\./);
   assert.deepEqual(teamCostPayload(1,plan),{owner:1,teams:[],transfers:{
     token:"test",months:[1],lines:[{row:0,origin:"one",origin_center:"a",rubles:3500}]}});
 });
