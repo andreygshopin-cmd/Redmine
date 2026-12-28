@@ -3,9 +3,9 @@ from datetime import UTC, date, datetime
 import pytest
 from sqlalchemy import insert, select, update
 
-from src.redmine import redmine_hours as hours, year_model_transfers
+from src.redmine import redmine_hours as hours, year_model, year_model_transfers
 from src.redmine.year_model_store import transfer_details
-from tests.test_year_model import environment, snapshot
+from tests.test_year_model import environment, sample_import, snapshot
 
 
 PATH = "/api/year-model/team-costs?year=2027&with_transfers=true"
@@ -264,6 +264,7 @@ def test_hours_exclusions_use_snapshot_year_and_match_transfer_mapping(environme
     data = client.get(api).json()
     b, c, other, special = data["items"]
     assert not b["reason"] and not c["reason"] and not other["reason"]
+    assert not any(item["can_reassign"] for item in data["items"])
     assert special["center"] == "<центр затрат сотрудника>" and not special["reason"]
     assert data["destinations"] == source["centers"]
     assert data["center_options"][b["center_id"]]["direction"] == "Beta"
@@ -272,12 +273,62 @@ def test_hours_exclusions_use_snapshot_year_and_match_transfer_mapping(environme
     hours.save_centers([{"product":"B","project":"Project","center":"Orphan"}], create_missing=True)
     orphan = client.get(api).json()["items"][0]
     assert "Нет команды" in orphan["reason"] and "2027" in orphan["reason"]
+    assert orphan["can_reassign"]
     body = {"items":[{"product":"B","project":"Project","center_id":b["center_id"]}],
             "expected_center_id":orphan["center_id"]}
     assert client.put(api+"/centers", json=body).json() == {"saved":1}
     assert client.get(api).json()["items"] == data["items"]
     assert client.put(api+"/centers", json=body).status_code == 422
     assert client.get(api).json()["items"] == data["items"]
+
+
+def test_analysis_cfo_only_defaults_and_old_snapshot_boundaries(environment, source, monkeypatch):
+    client, user, _ = environment
+    page = "/year-model/redmine/analysis"
+    api = "/api"+page
+    monkeypatch.setattr(year_model, "getSnapshotBusinessDate", lambda: date(2027, 1, 26))
+    monkeypatch.setattr(hours, "getSnapshotBusinessDate", lambda: date(2027, 1, 26))
+    assert "Анализ списаний" in client.get("/year-model/redmine").text
+    form = client.get(page)
+    assert 'value="2026-12-01"' in form.text and 'value="2027-01-31"' in form.text
+    assert "no-store" in form.headers["cache-control"]
+    query = {"start": "2027-01-01", "end": "2027-01-31"}
+    response = client.get(api, params=query)
+    assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+    result = response.json()
+    assert result["through"] == "2027-01-25" and result["centers"]["team 0"] == "Alpha"
+    assert result["people"][0] == {"user_id": 1, "user": "Person 1", "hours": {"Beta": 3.5},
+                                  "own": 5, "unassigned": 0}
+    for edit in [{"start": "2027-01-02"}, {"end": "2027-01-12"}]:
+        partial = client.get(api, params={**query, **edit})
+        assert partial.status_code == 422 and "новый срез" in partial.json()["detail"]
+    stale = client.get(api, params={**query, "end": "2027-01-26"})
+    assert stale.status_code == 422 and "25.01.2027" in stale.json()["detail"]
+    for invalid in [{"end": "2026-12-31"}, {"start": "2026-12-01"}, {"end": "2027-02-01"}]:
+        assert client.get(api, params={**query, **invalid}).status_code == 422
+    for role in ["Admin", "Finance"]:
+        user["roles"] = [role]
+        assert "Анализ списаний" not in client.get("/year-model/redmine").text
+        assert client.get(page).status_code == client.get(api, params=query).status_code == 403
+
+
+def test_analysis_uses_latest_capture_once_per_year_and_exact_days(environment, source, monkeypatch):
+    client, _, engine = environment
+    monkeypatch.setattr(hours, "getSnapshotBusinessDate", lambda: date(2027, 2, 15))
+    assert client.post("/api/year-model/import", json={**sample_import(), "year": 2026}).is_success
+    with engine.begin() as conn:
+        initial = conn.scalar(select(hours.reports.c["items"]))[0]
+        for day, dates in [(date(2026, 12, 31), {"2":"9", "20":"2", "31":"0.5"}),
+                           (date(2027, 1, 31), {"1":"1", "10":"3", "11":"8"})]:
+            month = str(day.month)
+            total = str(sum(map(float,dates.values())))
+            row = dict(initial, hours=total, monthly_hours={month:total}, daily_hours={month:dates})
+            conn.execute(insert(hours.reports).values(day=day, captured_at=datetime.now(UTC), entries=3, items=[row]))
+    result = client.get("/api/year-model/redmine/analysis?start=2026-12-20&end=2027-01-10").json()
+    assert result["snapshots"] == ["2026-12-31","2027-01-31"]
+    person, = result["people"]
+    assert person["hours"] == {"Beta":6.5}
+    assert "daily_hours" not in client.get("/api/year-model/redmine").json()["items"][0]
 
 
 def test_employee_center_is_not_an_error_even_in_old_report(environment, source):
@@ -289,6 +340,7 @@ def test_employee_center_is_not_an_error_even_in_old_report(environment, source)
     special, other = client.get("/api/year-model/redmine").json()["items"]
     assert special["reason"] == ""
     assert "Нужен новый срез" in other["reason"]
+    assert not other["can_reassign"]
 
 
 def test_hours_missing_exact_pair_and_upgrading_legacy_mapping(environment, source):
@@ -305,6 +357,7 @@ def test_hours_missing_exact_pair_and_upgrading_legacy_mapping(environment, sour
     assert "другому продукту" in different["reason"]
     assert "без продукта" in legacy["reason"] and legacy["legacy_id"]
     assert "Не назначен" in missing["reason"]
+    assert all(item["can_reassign"] for item in (different, legacy, missing))
     assign = {"items":[{"project":"Legacy","product":"B","center_id":rows[0]["center_id"]}]}
     assert client.put(api+"/centers", json=dict(assign,only_unassigned=True)).status_code == 422
     assert client.put(api+"/centers", json=dict(assign,expected_center_id=legacy["legacy_id"])).status_code == 200
@@ -325,6 +378,7 @@ def test_hours_ambiguous_team_and_legacy_snapshot(environment, source, monkeypat
     monkeypatch.setattr(hours.year_model_store, "snapshot", duplicate)
     report = hours.get_report()
     assert "Несколько направлений" in report["items"][0]["reason"]
+    assert report["items"][0]["can_reassign"]
     assert "team 2" not in report["destinations"]
     with engine.begin() as conn:
         conn.execute(update(hours.reports).values(items=[{"project":"Project","hours":"8"}]))

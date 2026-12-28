@@ -323,6 +323,24 @@ def test_project_list_500_uses_details_by_id_without_losing_month(environment, r
     assert (item["product"], item["project"]) == ("A", "Renamed")
 
 
+def test_pre_daily_checkpoint_is_refreshed_and_subsequent_date_edit_moves_hours(environment, redmine):
+    start, day = date(2026, 1, 1), date(2026, 1, 31)
+    with hours.storage().begin() as conn:
+        conn.execute(hours.month_cache.insert().values(
+            month=start, through=day, source="demo", data={"records": {"1": [3, 1, "1.25"]}}))
+    rows = [dated(1, 5), dated(2, 4), dated(3, 3, spent="2026-01-15")]
+    redmine.get.side_effect = [page(rows, 3)]
+    stats = {}
+    items, _ = hours.read_hours(redmine, "url", day, source="demo", stats=stats)
+    assert stats["full_months"] == 1
+    assert items[0]["daily_hours"] == {"1": {"1": "2.50", "15": "1.25"}}
+    redmine.get.side_effect = [page([dated(1, 6, spent="2026-01-15"), rows[1]], 3)]
+    items, _ = hours.read_hours(redmine, "url", day, source="demo", stats=stats)
+    assert stats["reused"] == 1 and stats["incremental_months"] == 1
+    assert items[0]["daily_hours"] == {"1": {"1": "1.25", "15": "2.50"}}
+    assert items[0]["monthly_hours"] == {"1": "3.75"}
+
+
 def test_incremental_edit_add_and_tied_update_boundary(environment, redmine):
     day = date(2026, 1, 31)
     rows = [dated(i, 10-i) for i in range(1, 6)]
@@ -355,6 +373,7 @@ def test_deletion_and_new_entry_with_same_count_refresh_only_affected_month(envi
     items, count = hours.read_hours(redmine, "url", day, source="demo", stats=stats)
     assert count == 5 and stats["full_months"] == 2
     assert items[0]["monthly_hours"] == {"1": "8.50", "2": "2.50"}
+    assert items[0]["daily_hours"] == {"1": {"1":"8.50"}, "2": {"1":"2.50"}}
     redmine.get.side_effect = [page(jan[:2], 2), page(jan[:2], 2), page(feb[1:], 2)]
     items, count = hours.read_hours(redmine, "url", day, source="demo", stats=stats)
     assert count == 4 and stats["full_months"] == 1 and stats["incremental_months"] == 1

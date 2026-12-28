@@ -1,7 +1,7 @@
 """Year-to-date hours by Redmine project and user, independent of tracked issue snapshots."""
 
 from calendar import monthrange
-from collections import deque
+from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import UTC, date, datetime
@@ -90,12 +90,14 @@ def _checkpoint(start, end, source):
     if not source:
         return None
     with storage().connect() as conn:
-        return conn.scalar(select(month_cache.c.data).where(
+        cached = conn.scalar(select(month_cache.c.data).where(
             month_cache.c.month == start, month_cache.c.source == source, month_cache.c.through <= end))
+        # Older records omitted spent_on; never mix them with daily checkpoints.
+        return cached if cached and cached.get("daily") else None
 
 
 def _save_checkpoint(start, end, source, records, projects, users, newest, checked):
-    data = {"records": records, "projects": projects, "users": users, "newest": newest,
+    data = {"daily": True, "records": records, "projects": projects, "users": users, "newest": newest,
             "checked": checked.isoformat(), "through": end.isoformat()}
     with storage().begin() as conn:
         if conn.dialect.name == "postgresql":
@@ -115,12 +117,14 @@ def _updated(row):
 
 def _aggregate(records, projects, users):
     totals = {}
-    for project_id, user_id, hours in records.values():
+    for project_id, user_id, hours, spent in records.values():
         item = totals.setdefault((project_id, user_id), {
             "project_id": project_id, "project": projects[str(project_id)],
-            "user_id": user_id, "user": users[str(user_id)], "hours": Decimal(0),
+            "user_id": user_id, "user": users[str(user_id)], "hours": Decimal(0), "daily_hours": {},
         })
         item["hours"] += Decimal(hours)
+        daily = item["daily_hours"]
+        daily[spent] = daily.get(spent, Decimal(0)) + Decimal(hours)
     return totals
 
 
@@ -237,7 +241,7 @@ def _collect_month(sessions, pool, url, start, end, previous_ids, progress, limi
             if newest is None:
                 newest = stamp
             previous_stamp = stamp
-            record = [project_id, user_id, str(amount)]
+            record = [project_id, user_id, str(amount), spent.day]
             if legacy and records.get(str(entry_id)) != record:
                 raise RefreshMonth
             projects[str(project_id)], users[str(user_id)] = names
@@ -327,6 +331,9 @@ def read_hours(session, url, day, progress=None, *, extra_sessions=(), source=No
         for key, item in items.items():
             item["monthly_hours"] = totals.get(key, {}).get("monthly_hours", {})
             item["monthly_hours"][str(month)] = str(item["hours"])
+            daily = item["daily_hours"]
+            item["daily_hours"] = totals.get(key, {}).get("daily_hours", {})
+            item["daily_hours"][str(month)] = {str(d): str(h) for d, h in daily.items()}
             if key in totals:
                 item["hours"] += totals[key]["hours"]
             totals[key] = item
@@ -524,6 +531,7 @@ def get_report(day=None):
             legacy_choices.setdefault(project_key(project), set()).add(center_id)
     incomplete = _incomplete_report(items)
     for item in items:
+        item.pop("daily_hours", None)
         legacy = project_key(item["project"])
         center_id = mapping.get(project_key(item["project"], item.get("product")))
         if item.get("product"):
@@ -547,7 +555,83 @@ def get_report(day=None):
             item["reason"] = "Проект привязан к другому продукту. Нет привязки для этой пары."
         else:
             item["reason"] = "Не назначен центр затрат для продукта и проекта."
+        item["can_reassign"] = bool(item["reason"]) and not incomplete
     return result
+
+
+def _period_hours(item, start, end, captured):
+    total = Decimal(0)
+    for key, value in item["monthly_hours"].items():
+        month = int(key)
+        if not start.month <= month <= end.month:
+            continue
+        first = start.day if month == start.month else 1
+        last = captured.day if month == captured.month else monthrange(start.year, month)[1]
+        through = end.day if month == end.month else last
+        if first == 1 and through == last:
+            total += Decimal(value)
+            continue
+        daily = item.get("daily_hours", {}).get(key)
+        if daily is None or sum(map(Decimal, daily.values())) != Decimal(value):
+            raise ValueError(f"В срезе за {captured:%d.%m.%Y} нет точных часов по дням за {month:02d}.{start.year}. "
+                             "Выберите полный месяц или получите новый срез Redmine за этот год.")
+        total += sum(Decimal(h) for day, h in daily.items() if first <= int(day) <= through)
+    return total
+
+
+def analysis(start, end):
+    """Resolve each year's project mappings, leaving employee matching to the CFO browser."""
+    today = getSnapshotBusinessDate()
+    if not 2000 <= start.year <= end.year <= 2100 or start > end:
+        raise ValueError("Проверьте начало и конец периода.")
+    month_end = today.replace(day=monthrange(today.year, today.month)[1])
+    if start > today or end > month_end:
+        raise ValueError("Начало периода не может быть позже сегодня, конец — позже конца текущего месяца.")
+    year_model_store.ensure_storage()
+    people, snapshots, directions = {}, [], set()
+    with storage().connect() as conn:
+        mapping = dict(conn.execute(select(centers.c.project_key, directory.c.name).join(directory)).all())
+        for year in range(start.year, end.year + 1):
+            first = max(start, date(year, 1, 1))
+            last = min(end, date(year, 12, 31))
+            report = conn.execute(select(reports.c.day, reports.c["items"]).where(
+                reports.c.day.between(date(year, 1, 1), min(today, date(year, 12, 31)))
+            ).order_by(reports.c.day.desc()).limit(1)).mappings().first()
+            if not report or report["day"] < first:
+                raise ValueError(f"Нет среза Redmine за выбранный период {year} года. "
+                                 "Измените период или получите новый срез за этот год.")
+            day = report["day"]
+            # Only the default open month may end at the last available capture.
+            if day < last and not (last == month_end and day.month == today.month):
+                raise ValueError(f"Срез Redmine содержит данные только по {day:%d.%m.%Y}. "
+                                 "Сократите период или получите новый срез за этот год.")
+            if _incomplete_report(report["items"]):
+                raise ValueError(f"В срезе за {day:%d.%m.%Y} нет продуктов или помесячных часов. Нужен новый срез Redmine.")
+            snapshots.append(day)
+            last = min(last, day)
+            names = {d["id"]: d["name"] for d in year_model_store.snapshot(conn, year, kind="direction")}
+            teams = year_model_store.snapshot(conn, year, kind="team")
+            targets = cost_centers.unique_directions(cost_centers.team_directions(teams))
+            by_center = {center: names[uid] for center, uid in targets.items() if uid in names}
+            directions.update(names.values())
+            for item in report["items"]:
+                hours = _period_hours(item, first, last, day)
+                if not hours:
+                    continue
+                uid = item["user_id"]
+                person = people.setdefault(uid, {"user_id": uid, "hours": defaultdict(Decimal),
+                                                  "own": Decimal(0), "unassigned": Decimal(0)})
+                person["user"] = item["user"]
+                center = cost_centers.normalized(mapping.get(project_key(item["project"], item["product"])))
+                if center == cost_centers.EMPLOYEE_CENTER:
+                    person["own"] += hours
+                elif center in by_center:
+                    person["hours"][by_center[center]] += hours
+                else:
+                    person["unassigned"] += hours
+    return {"start": start, "end": end, "through": last, "snapshots": snapshots,
+            "employee_directions": sorted(names.values()), "project_directions": sorted(directions),
+            "centers": by_center, "people": list(people.values())}
 
 
 def transfer_source(conn, year, *, day=None):

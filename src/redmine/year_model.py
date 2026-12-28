@@ -3,7 +3,7 @@
 from calendar import monthrange
 from collections import Counter, defaultdict
 from copy import copy
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from itertools import accumulate
@@ -750,6 +750,8 @@ def register_year_model(app, require_user, has_roles, render_html):
         centers = request.url.path.endswith("/centers")
         html = TEMPLATE.with_name("redmine_hours.html").read_text(encoding="utf-8")
         if not centers and not user.get("must_change_password") and has_roles(user, (CFO_ROLE,)):
+            html = html.replace("<!-- analysis -->", '<a class="button analysis-link" '
+                                'href="/year-model/redmine/analysis">Анализ списаний</a>')
             html = html.replace("<!-- payroll-check -->",
                                 '<button type="button" class="button" id="checkPayroll">Проверить с зарплатами</button>'
                                 '<input id="payrollKey" type="file" accept=".key" hidden>')
@@ -842,10 +844,28 @@ def register_year_model(app, require_user, has_roles, render_html):
 
     def cfo_access(request: Request, user=Depends(access)):
         if user.get("must_change_password") or not has_roles(user, (CFO_ROLE,)):
-            raise HTTPException(403, "Для переноса затрат требуется право CFO.")
+            raise HTTPException(403, "Требуется право CFO.")
         if request.headers.get("sec-fetch-site") == "cross-site":
             raise HTTPException(403, "Недопустимый источник запроса")
         return user
+
+    @app.get("/year-model/redmine/analysis", dependencies=[Depends(cfo_access)])
+    def analysis_page():
+        today = getSnapshotBusinessDate()
+        start = (today.replace(day=1) - timedelta(days=1)).replace(day=1)
+        end = today.replace(day=monthrange(today.year, today.month)[1])
+        html = TEMPLATE.with_name("redmine_analysis.html").read_text(encoding="utf-8")
+        response = render_html(html.replace("{{start}}", start.isoformat()).replace("{{end}}", end.isoformat())
+                               .replace("{{today}}", today.isoformat()))
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    @app.get("/api/year-model/redmine/analysis", dependencies=[Depends(cfo_access)])
+    def redmine_analysis(start: date, end: date):
+        try:
+            return redmine_hours.analysis(start, end)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
 
     @app.get("/api/year-model/team-costs")
     def team_costs_preview(year: int = Query(ge=2000, le=2100), with_transfers: bool = False, user=Depends(cfo_access)):

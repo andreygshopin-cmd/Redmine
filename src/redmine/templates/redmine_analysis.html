@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Анализ списаний · СМС</title>
+  <link rel="icon" href="https://sms-it.ru/favicon.ico" sizes="any">
+  <style></style>
+  <link rel="stylesheet" href="/static/year-model.css?v=61">
+  <link rel="stylesheet" href="/static/redmine-hours.css?v=5">
+  <script type="module" src="/static/redmine-analysis.js?v=1"></script>
+</head>
+<body data-mode="analysis">
+  <header class="topbar">
+    <a href="/" class="brand"><img src="https://sms-it.ru/wp-content/themes/smsit_template/images/logo.svg" alt="СМС-ИТ" width="180"></a>
+    <div class="page-heading"><h1>Анализ списаний</h1><span>Часы сотрудников по направлениям Redmine</span></div>
+    <a class="button home" href="/year-model/redmine">Данные Redmine</a>
+    <a class="button" href="/year-model">Модель года</a>
+  </header>
+  <main>
+    <form class="toolbar analysis-filters" id="period">
+      <label class="field">Начало периода<input type="date" id="start" min="2000-01-01" max="{{today}}" value="{{start}}" required></label>
+      <label class="field">Конец периода<input type="date" id="end" min="2000-01-01" max="{{end}}" value="{{end}}" required></label>
+      <div class="field">Направление сотрудника
+        <details id="origin" class="direction-choice">
+          <summary aria-label="Направление сотрудника">Все, кроме скамейки</summary>
+          <div class="direction-options" role="group" aria-label="Направление сотрудника"></div>
+        </details>
+      </div>
+      <div class="field">Направление проекта
+        <details id="target" class="direction-choice">
+          <summary aria-label="Направление проекта">Все направления</summary>
+          <div class="direction-options" role="group" aria-label="Направление проекта"></div>
+        </details>
+      </div>
+      <button class="button analysis-link" id="show" disabled>Показать</button>
+      <input id="analysisKey" type="file" accept=".key" hidden>
+    </form>
+    <p class="hint">В список попадают сотрудники, у которых на одно чужое направление списано больше часов, чем на каждое другое, включая своё. При равенстве первых мест сотрудник не выводится. Фильтры применяются после сравнения.</p>
+    <p class="hint">Направление сотрудника определяем по зарплатам за последний месяц периода. Часы на проектах «&lt;центр затрат сотрудника&gt;» относим к его направлению.</p>
+    <p id="coverage" class="hint"></p>
+    <p id="notice" role="alert" hidden></p>
+    <p id="status" role="status"></p>
+    <div class="results" id="analysisResults" hidden>
+      <table>
+        <thead><tr><th>Сотрудник</th><th>Направление сотрудника</th><th>Направление проекта</th><th class="number">На направлении, ч</th><th class="number">Всего, ч</th><th class="number">Доля</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <details id="unresolved" hidden>
+      <summary></summary>
+      <ul></ul>
+    </details>
+  </main>
+</body>
+</html>

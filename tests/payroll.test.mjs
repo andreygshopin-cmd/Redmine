@@ -7,6 +7,21 @@ import {newKeyFile, readKeyFile, protect, reveal} from "../src/redmine/static/pa
 import {centerReport, overviewReport, staffReport, overheadField} from "../src/redmine/static/payroll-report.js";
 import {planTeamCosts, planTransfers, payrollExclusions, teamCostPayload, teamCostPreview} from "../src/redmine/static/payroll-teams.js";
 import {payrollColumns} from "../src/redmine/static/payroll-xlsx.js";
+import {spendingLeaders} from "../src/redmine/static/redmine-leaders.js";
+
+test("Redmine leaders use all directions, home hours, ties and the closing roster",()=>{
+  const person = (user_id,hours,own=0,unassigned=0)=>({user_id,user:"User "+user_id,hours,own,unassigned});
+  const people = [person(1,{One:25,Two:40,Three:30},5),person(2,{Two:10,Three:10}),
+    person(3,{Two:10},11),person(4,{Two:10},10),person(5,{Three:10},0,3),
+    person(6,{Two:10}),person(7,{One:10}),person(8,{One:11})];
+  const roster = people.slice(0,7).map(p=>({redmine:p.user,center:p.user_id===7 ? "B" : "A"}));
+  roster.push({...roster[5]});
+  const result = spendingLeaders({people,centers:{a:"One",b:"Two"}},roster);
+  assert.deepEqual(result.rows,[
+    {user:"User 7",origin:"Two",target:"One",hours:10,total:10,share:1},
+    {user:"User 1",origin:"One",target:"Two",hours:40,total:100,share:.4}]);
+  assert.deepEqual(result.issues.map(r=>r.user),["User 5","User 6","User 8"]);
+});
 
 test("Redmine uses actual month rates and a unique name, never same-direction hours or salary forecasts",()=>{
   const model = calculate(2027,{1:{hours:160,rows:[

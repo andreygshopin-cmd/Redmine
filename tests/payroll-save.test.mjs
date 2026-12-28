@@ -91,6 +91,82 @@ async function payrollPage(t) {
 
 const browserTest = {skip: !chromium && "Requires Playwright and Chrome"};
 
+test("Redmine repair is limited to project problems and analysis filters only the final leaders",browserTest,async t=>{
+  const browser = await chromium.launch({channel:"chrome"});
+  t.after(()=>browser.close());
+  const page = await browser.newPage({offline:true});
+  page.setDefaultTimeout(5000);
+  const key = newKeyFile(), master = await readKeyFile(key);
+  const file = {name:"test.key",mimeType:"application/octet-stream",buffer:Buffer.from(key)};
+  const slots = {1:{rows:[{name:"A",redmine:"First",center:"B"}]},2:{rows:[
+    {name:"A",redmine:"First",center:"A"},{name:"B",redmine:"Second",center:"Bench"}]}};
+  const payroll = {months:await protect(slots,master,7,2027,1),owner:7,year:2027,revision:1,keyId:master.id};
+  const directions = ["Alpha","Beta","Gamma","Скамейка"];
+  const centers = {a:"Alpha",b:"Beta",bench:"Скамейка"};
+  const report = {start:"2027-01-01",end:"2027-02-28",through:"2027-02-15",snapshots:["2027-02-15"],
+    employee_directions:directions,project_directions:directions,centers,people:[
+      {user:"First",user_id:1,hours:{Alpha:20,Beta:40,Gamma:35},own:5,unassigned:0},
+      {user:"Second",user_id:2,hours:{Gamma:3},own:0,unassigned:0}]};
+  const item = {product:"P",project:"Demo",user:"Absent",user_id:3,center:"B",hours:"2",monthly_hours:{"2":"2"}};
+  const hours = {day:"2027-02-15",dates:["2027-02-15"],destinations:centers,items:[
+    {...item,reason:"Нужен новый срез",can_reassign:false},
+    {...item,project:"Fix",reason:"Не назначен центр",center:"",can_reassign:true},
+    {...item,reason:"",can_reassign:false}]};
+  const load = name=>readFileSync("src/redmine/templates/redmine_"+name+".html","utf8");
+  const form = load("analysis").replaceAll("{{start}}",report.start).replaceAll("{{end}}",report.end)
+    .replaceAll("{{today}}",report.through);
+  const table = load("hours").replace("{{mode}}","hours")
+    .replace("<!-- payroll-check -->",'<button id="checkPayroll"></button><input type="file" id="payrollKey" hidden>');
+  const requests = [];
+  await page.route("**/*",route=>{
+    const request = route.request();
+    const {origin,pathname} = new URL(request.url());
+    if (origin!=="https://payroll.test") return route.abort();
+    if (pathname==="/hours" || pathname==="/analysis")
+      return route.fulfill({contentType:"text/html; charset=utf-8",body:pathname==="/hours"?table:form});
+    if (/^\/static\/[a-z-]+\.(?:css|js)$/.test(pathname)) return route.fulfill({path:"src/redmine"+pathname});
+    requests.push(request.method()+" "+pathname);
+    if (pathname==="/api/year-model/redmine") return route.fulfill({json:hours});
+    if (pathname==="/api/year-model/redmine/analysis") return route.fulfill({json:report});
+    if (pathname==="/api/salaries/years/2027") return route.fulfill({json:payroll});
+    if (pathname==="/api/salaries/access") return route.fulfill({json:{owner:7}});
+    return route.abort();
+  });
+  await page.goto("https://payroll.test/hours");
+  await page.waitForSelector("#rows .repair");
+  await page.setInputFiles("#payrollKey",file);
+  await page.getByText("Скрыть проверку зарплат").waitFor();
+  assert.match(await page.innerText("#rows"),/Нет сотрудника/);
+  assert.equal(await page.locator("#rows .repair").count(),1);
+  assert.match(await page.locator("#rows .repair").getAttribute("aria-label"),/Fix/);
+  await page.goto("https://payroll.test/analysis");
+  await page.waitForSelector("#show:enabled");
+  assert.match(await page.innerText("#coverage"),/15.02.2027/);
+  const chooser = page.waitForEvent("filechooser");
+  await page.click("#show");
+  await (await chooser).setFiles(file);
+  await page.waitForSelector("#rows tr");
+  assert.equal(await page.locator("#rows tr").count(),1);
+  assert.deepEqual((await page.locator("#rows td").allTextContents()).map(s=>s.replace(/\s/g,"")),
+    ["First","Alpha","Beta","40","100","40%"]);
+  const requestCount = requests.length;
+  await page.click("#origin summary");
+  await page.check('#origin input[value="Скамейка"]');
+  assert.equal(await page.locator("#rows tr").count(),2);
+  await page.click("#target summary");
+  assert.ok(await page.isChecked('#target input[value="Скамейка"]'));
+  await page.uncheck('#target input[value="Beta"]');
+  assert.equal(await page.locator("#rows tr").count(),1);
+  assert.equal(await page.innerText("#rows td:first-child"),"Second");
+  assert.equal(requests.length,requestCount);
+  assert.ok(requests.every(r=>r.startsWith("GET ")));
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({width:375,height:667});
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.fill("#start","2027-01-20");
+  await page.locator("#rows tr").waitFor({state:"detached"});
+});
+
 async function transferPage(t,companyCosts) {
   const {html,model,details} = JSON.parse(execFileSync("python",["-c",`
 import json, pytest, sys

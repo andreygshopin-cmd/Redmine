@@ -88,7 +88,7 @@ function render(scrollTop=0) {
     }
     if (!editing && item.ambiguous) {
       center.textContent = "Несколько центров. Получите срез с продуктами.";
-    } else if (editing || !item.center || excluded) {
+    } else if (editing || (excluded ? item.can_reassign : !item.center)) {
       const button = document.createElement("button");
       button.className = excluded ? "button repair" : "button";
       button.textContent = editing ? "Изменить" : excluded ? "Исправить привязку" : "Назначить";
