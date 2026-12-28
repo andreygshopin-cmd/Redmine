@@ -428,6 +428,9 @@ import {fillCenters} from "./center-select.js?v=1";
       ? '<button data-today title="Исторический срез доступен только для просмотра">Открыть на сегодня</button>'
       : `<button data-add="topic" data-direction="${direction.id}">+ Тема</button><button data-add="decision" data-direction="${direction.id}">+ Решение</button><button data-add="team" data-direction="${direction.id}">+ Команда</button>`;
     const teamLabels = direction.teams.map(teamLabel).join("");
+    const rosterAction = $("salaryUpload") && direction.teams.some(hasRoster)
+      ? `<button type="button" class="button" data-direction-roster="${esc(direction.id)}" aria-haspopup="dialog"
+          aria-label="Состав всех: ${esc(direction.name)}">Состав всех</button>` : "";
     const totalLabel = direction.company ? "Затраты всех команд" : "Итого";
     const totalHint = direction.company ? "Сумма итогов всех направлений, кроме «Компании»" : "Сумма затрат всех команд направления с учётом переводов и распределённых расходов";
     const costs = direction.teams.map(team=>teamRow(team)).join("");
@@ -458,8 +461,11 @@ import {fillCenters} from "./center-select.js?v=1";
         <button class="lane-toggle" data-toggle="${direction.id}" aria-expanded="${!collapsed}" aria-controls="timeline-${direction.id}" aria-label="${collapsed ? 'Развернуть' : 'Свернуть'} направление ${esc(direction.name)}"><span aria-hidden="true">${collapsed ? '+' : '−'}</span></button>
         <button class="direction-name ${direction.attention ? 'needs-attention' : ''}" data-edit="${esc(direction.id)}" title="${esc(direction.name)}${direction.attention ? ' · Обратить внимание' : ''}">${esc(direction.name)}</button></div>
         <div class="direction-meta">${title}</div><div class="lane-actions">${actions}</div>
-        <button type="button" class="button direction-export" data-export-direction="${esc(direction.id)}"
-          aria-label="Экспорт в Excel: ${esc(direction.name)}">Экспорт в Excel</button></div>
+        <div class="direction-tools">
+          <button type="button" class="button direction-export" data-export-direction="${esc(direction.id)}"
+            aria-label="Экспорт в Excel: ${esc(direction.name)}">Экспорт в Excel</button>
+          ${rosterAction}
+        </div></div>
         ${teamLabels}<div class="team-name lane-total" title="${totalHint}">${totalLabel}</div></div>
       <div class="timeline"><div class="lane-detail" id="timeline-${direction.id}" ${collapsed ? 'hidden' : ''}><div class="events">${monthActions}${cards}</div>${costs}${teamRow(direction,totalLabel)}</div><div class="mini-months" ${collapsed ? '' : 'hidden'}>${miniMonths}</div></div>
       <div class="lane-summary"><div class="direction-summary">${summaryTable(direction.summary)}</div>${teamTotals}${teamTotal()}</div></section>`;
@@ -1243,6 +1249,12 @@ import {fillCenters} from "./center-select.js?v=1";
   $("board").addEventListener("click",event=>{
     const download = event.target.closest("[data-export-direction]");
     if (download) { exportExcel(download, download.dataset.exportDirection); return; }
+    const group = event.target.closest("[data-direction-roster]");
+    if (group && $("salaryUpload")) {
+      const direction = model.directions.find(d=>d.id===group.dataset.directionRoster);
+      if (direction) showRoster(direction.teams.filter(hasRoster),"Состав всех команд · "+direction.name);
+      return;
+    }
     if (event.target.closest("[data-today]")) { openToday(); return; }
     const toggle=event.target.closest("[data-toggle]");
     if (toggle) {
@@ -1262,7 +1274,7 @@ import {fillCenters} from "./center-select.js?v=1";
     const roster = event.target.closest("[data-roster]");
     if (roster && $("salaryUpload")) {
       const team = model.items.find(item=>item.kind === "team" && item.id === roster.dataset.roster);
-      if (team && hasRoster(team)) showRoster(team);
+      if (team && hasRoster(team)) showRoster([team]);
       return;
     }
     const transfer=event.target.closest("[data-transfer]");
@@ -1290,17 +1302,42 @@ import {fillCenters} from "./center-select.js?v=1";
     rosterExpires = Date.now()+rosterIdleLimit;
     rosterTimer = setTimeout(lockRoster,rosterIdleLimit);
   }
-  function showRoster(team) {
+  function renderRoster(teams,groups,duplicates,grouped) {
+    const list = $("rosterNames");
+    let total = 0;
+    const body = teams.map(team=>{
+      const members = groups.get(team.name) || [];
+      total += members.length;
+      const count = duplicates.has(team.name) ? "Неоднозначное название" : members.length;
+      const heading = grouped ? `<tr><th scope="rowgroup" colspan="2"><div>${esc(team.name)}<span>${count}</span></div></th></tr>` : "";
+      const rows = members.map(({name,role})=>
+        `<tr><td>${esc(name)}</td><td>${role ? esc(role) : "<em>Без роли</em>"}</td></tr>`).join("");
+      return `<tbody>${heading}${rows}</tbody>`;
+    }).join("");
+    list.hidden = !grouped && !total;
+    list.innerHTML = list.hidden ? "" : `<table><thead><tr><th>Сотрудник</th><th>Роль на проекте</th></tr></thead>${body}</table>`;
+    list.scrollTop = 0;
+    $("rosterStatus").textContent = grouped ? "Команд: "+teams.length+" · Сотрудников: "+total
+      : total ? "Сотрудников: "+total : "За этот месяц в команде нет сотрудников.";
+  }
+  function showRoster(teams,groupTitle) {
     const year = model.year;
     const input = $("rosterKey"), choose = $("chooseRosterKey"), status = $("rosterStatus");
     const select = $("rosterMonth"), list = $("rosterNames");
     const request = new AbortController();
     if (rosterSession && Date.now() >= rosterExpires) lockRoster();
-    $("rosterTitle").textContent = "Состав команды · "+team.name;
-    const ambiguous = model.items.filter(t=>t.kind === "team" && hasRoster(t) && t.name === team.name).length > 1;
-    choose.hidden = ambiguous;
+    $("rosterTitle").textContent = groupTitle || "Состав команды · "+teams[0].name;
+    const seen = new Set(), duplicates = new Set();
+    for (const team of model.items) {
+      if (team.kind !== "team" || !hasRoster(team)) continue;
+      if (seen.has(team.name)) duplicates.add(team.name);
+      seen.add(team.name);
+    }
+    const centers = new Set(teams.map(t=>t.name).filter(name=>!duplicates.has(name)));
+    choose.hidden = !centers.size;
     choose.disabled = false;
-    status.textContent = ambiguous ? "В плане несколько команд с таким названием. Нельзя однозначно определить состав."
+    status.textContent = !teams.length ? "Нет команд для просмотра."
+      : !centers.size ? "В плане несколько команд с таким названием. Нельзя однозначно определить состав."
       : "Источник: сохранённые зарплаты за "+year+" год.";
     // On mobile the system file picker itself can hide the browser tab.
     document.addEventListener("visibilitychange",()=>{
@@ -1323,7 +1360,7 @@ import {fillCenters} from "./center-select.js?v=1";
       status.textContent = "Загружаю состав…";
       try {
         const credentials = file ? {key:await payrollKey(file)} : rosterSession;
-        const {byMonth,owner} = await teamRoster(credentials,year,team.name,request.signal);
+        const {byMonth,owner} = await teamRoster(credentials,year,centers,request.signal);
         if (request.signal.aborted || !rosterDialog.open) return;
         if (document.hidden) return rosterDialog.close();
         // Only reuse a verified, non-extractable key for this owner in this tab.
@@ -1337,15 +1374,7 @@ import {fillCenters} from "./center-select.js?v=1";
         $("rosterPeriod").hidden = false;
         function displayMonth() {
           renewRoster();
-          const names = byMonth.get(select.value);
-          list.replaceChildren(...names.map(name=>{
-            const li = document.createElement("li");
-            li.textContent = name;
-            return li;
-          }));
-          list.hidden = !names.length;
-          list.scrollTop = 0;
-          status.textContent = names.length ? "Сотрудников: "+names.length : "За этот месяц в команде нет сотрудников.";
+          renderRoster(teams,byMonth.get(select.value),duplicates,Boolean(groupTitle));
         }
         select.onchange = () => Date.now() >= rosterExpires ? lockRoster() : displayMonth();
         displayMonth();
@@ -1364,7 +1393,7 @@ import {fillCenters} from "./center-select.js?v=1";
       if (file) loadRoster(file);
     };
     rosterDialog.showModal();
-    if (ambiguous) return;
+    if (!centers.size) return;
     if (rosterSession) loadRoster();
     else input.click();
   }
@@ -1482,16 +1511,24 @@ import {fillCenters} from "./center-select.js?v=1";
     if (access.owner !== snapshot.owner || signal.aborted) throw Error();
     return {slots,owner:snapshot.keyId ? snapshot.owner : null};
   }
-  async function teamRoster(credentials,year,center,signal) {
+  async function teamRoster(credentials,year,centers,signal) {
     const {slots,owner} = await readPayrollSlots(credentials,year,signal);
     const byMonth = new Map();
-    // Keep only this team's names, not the decrypted payroll, while the dialog is open.
+    const order = new Intl.Collator("ru",{sensitivity:"base",numeric:true});
+    const compare = (a,b)=>Number(!a.role)-Number(!b.role) || order.compare(a.role,b.role) || order.compare(a.name,b.name);
+    // Keep only names and project roles for the requested teams, not the decrypted payroll.
     for (let month=12; month>=1; month--) {
       const rows = slots[month]?.rows;
       if (!rows) continue;
-      const names = rows.filter(row=>row.center?.trim() === center && row.name?.trim())
-        .map(row=>row.name.trim()).sort((a,b)=>a.localeCompare(b,"ru"));
-      byMonth.set(String(month),names);
+      const groups = new Map();
+      for (const row of rows) {
+        const center = row.center?.trim(), name = row.name?.trim();
+        if (!centers.has(center) || !name) continue;
+        if (!groups.has(center)) groups.set(center,[]);
+        groups.get(center).push({name,role:row.role?.trim() || ""});
+      }
+      for (const members of groups.values()) members.sort(compare);
+      byMonth.set(String(month),groups);
     }
     return {byMonth,owner};
   }

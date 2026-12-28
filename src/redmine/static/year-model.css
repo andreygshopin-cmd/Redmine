@@ -375,12 +375,19 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 #transferBody .transfer-projects th:last-child{width:min(13ch,24vw)}
 #transferBody .transfer-projects small{display:block;color:var(--muted)}
 #transferTitle,#rosterTitle{overflow-wrap:anywhere}
-#rosterDialog{width:490px}
+#rosterDialog{width:640px}
 .roster-controls{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:0 22px 16px;font-size:14px;color:var(--muted)}
 #rosterMonth{margin-left:4px;padding:6px 9px;border:1px solid var(--line);border-radius:5px;background:white;color:var(--text)}
-#rosterNames{margin:0;overflow:auto;min-height:0;max-height:60dvh;padding:0 22px 12px 54px;border-top:1px solid var(--line);font-size:15px}
-#rosterNames li{padding:9px 0 9px 6px;border-bottom:1px solid #edf1f4;overflow-wrap:anywhere}
-#rosterNames li::marker{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+#rosterNames{overflow:auto;min-height:0;max-height:60dvh;border-top:1px solid var(--line);font-size:15px}
+#rosterNames table{width:100%;border-spacing:0;table-layout:fixed}
+#rosterNames :is(th,td){text-align:left;padding:9px clamp(10px,3vw,22px);border-bottom:1px solid #edf1f4;overflow-wrap:anywhere}
+#rosterNames thead th{position:sticky;top:0;background:var(--blue);color:white;font-size:14px}
+#rosterNames thead th:first-child{width:56%}
+#rosterNames tbody th{background:#e6eff5;color:var(--blue)}
+#rosterNames tbody th div{display:flex;justify-content:space-between;gap:12px}
+#rosterNames tbody th span{max-width:50%;font-variant-numeric:tabular-nums}
+#rosterNames td:last-child{font-size:14px;color:#49627a}
+#rosterNames em{color:var(--muted)}
 @media(max-width:640px),(max-height:520px){
   #transferDialog .dialog-heading{padding:10px 12px}
   #transferTitle{font-size:16px}
@@ -502,8 +509,10 @@ dialog::backdrop{background:#16324a65;backdrop-filter:blur(2px)}
 .lane-toggle:hover{background:#dfeef5}
 .direction-heading .direction-name{min-width:0;overflow-wrap:anywhere}
 .direction-label{padding:12px 10px 8px;display:flex;flex-direction:column;overflow:auto}
-.direction-label .direction-export{margin-top:auto;align-self:flex-start;padding:5px 9px;color:var(--blue);font-size:13px}
-.is-collapsed .direction-export{display:none}
+.direction-tools{margin-top:auto;display:flex;flex-direction:column;align-items:flex-start;gap:5px;padding-top:6px}
+.direction-tools .button{padding:5px 9px;color:var(--blue);font-size:13px}
+.direction-tools:has([data-direction-roster]) .button{width:100%}
+.is-collapsed .direction-tools{display:none}
 .direction-meta{margin-left:32px}
 .lane-actions{margin-left:32px}
 .is-collapsed .direction-label{min-height:0;height:88px;padding:8px 10px;flex:initial;justify-content:center}

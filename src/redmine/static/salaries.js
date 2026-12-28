@@ -224,6 +224,29 @@ function editOverview(input) {
   message("Накладные пересчитаны. Нажмите «Сохранить», чтобы записать изменения.");
 }
 
+function offerOverheadFill(input) {
+  const from = Number(input.dataset.period);
+  if (!master || busy || !(from >= 1 && from < 12) || $("overview").querySelector("[aria-invalid=true]")) return;
+  const amount = slots[from]?.overhead;
+  if (!Number.isFinite(amount)) return;
+  const targets = MONTHS.map((_,i)=>i+1).filter(m=>m>from && slots[m]?.overhead !== amount);
+  if (!targets.length) return;
+  const labels = periods=>periods.map(m=>MONTHS[m-1].toLowerCase()).join(", ");
+  const replaced = targets.filter(m=>slots[m]?.overhead != null);
+  const value = amount.toLocaleString("ru-RU",{maximumFractionDigits:20});
+  const warning = replaced.length ? "\nБудут заменены введённые суммы: "+labels(replaced)+"." : "";
+  if (!confirm(`Скопировать накладные за ${MONTHS[from-1].toLowerCase()} во все следующие месяцы до декабря включительно?\n\n${year} год, по ${value} ₽ в месяц.\nИзменятся: ${labels(targets)}.${warning}`)) return;
+  if (Date.now() - lastAction >= TIMEOUT) return lock();
+  for (const m of targets) {
+    slots[m] = {...slots[m],overhead:amount};
+    model.periods[m].overhead = amount;
+  }
+  overview(model,year,month);
+  centers(model,year,{overheadOnly:true});
+  controls();
+  message("Накладные заполнены: "+labels(targets)+". Нажмите «Сохранить», чтобы записать изменения.");
+}
+
 function downloadFile(name,blob) {
   const link = document.createElement("a");
   link.download = name;
@@ -650,6 +673,7 @@ for (const id of ["overview","search"]) {
   };
   $(id).addEventListener("change", event => {
     if (!event.target.matches("input")) return;
+    if (event.target.hasAttribute("data-period")) offerOverheadFill(event.target);
     if (model && event.target.dataset.hoursMonth && !event.target.hasAttribute("aria-invalid")) render();
     // Let a clicked command handle its own save prompt rather than interrupting the click on blur.
     if (!pointerCommand) offerSave();

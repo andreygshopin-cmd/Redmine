@@ -220,10 +220,12 @@ test("team roster reuses the verified key across teams, clears names and expires
   const key = newKeyFile(), master = await readKeyFile(key);
   const file = text=>({name:"test.key",mimeType:"application/octet-stream",buffer:Buffer.from(text)});
   const slots = {
-    1:{rows:[{name:"Андреев Пётр",center:"Team 1"},{name:"Яковлев Антон",center:"Team 0"}]},
+    1:{rows:[{name:"Андреев Пётр",center:"Team 1"},{name:"Яковлев Антон",center:"Team 0",role:"Инженер"}]},
     2:{rows:[{name:"Белов Николай",center:"Team 1"}]},
-    10:{rows:[{name:"Яковлев Антон",center:"Team 0",monthly:-123456},
-      {name:"Андреев Пётр",center:" Team 0 "},{name:"Белов Николай",center:"Team 1"}]},
+    10:{rows:[{name:"Яковлев Антон",center:"Team 0",monthly:-123456,role:"Аналитик"},
+      {name:"Другая команда",center:"Team 2"},{name:"Абрамов Семён",center:"Team 0",role:" "},
+      {name:"Сидоров Иван",center:"Team 0",role:" Разработчик "},
+      {name:"Андреев Пётр",center:" Team 0 ",role:"Разработчик"},{name:"Белов Николай",center:"Team 1",role:"Аналитик"}]},
     11:{hours:168}
   };
   const snapshot = {months:await protect(slots,master,7,2027,1),owner:7,year:2027,revision:1,keyId:master.id};
@@ -249,15 +251,18 @@ test("team roster reuses the verified key across teams, clears names and expires
   await button.click();
   await (await chooser).setFiles(file(newKeyFile()));
   await page.getByText(/Не удалось открыть состав/).waitFor();
-  const names = page.locator("#rosterNames li");
+  const names = page.locator("#rosterNames tbody td:first-child");
+  const roles = page.locator("#rosterNames tbody td:last-child");
+  const sorted = ["Яковлев Антон","Андреев Пётр","Сидоров Иван","Абрамов Семён"];
   assert.equal(await names.count(),0);
   assert.equal(await page.locator("#editor").isVisible(),false);
   await page.setInputFiles("#rosterKey",file(key));
   await page.waitForSelector("#rosterMonth");
   assert.deepEqual(await page.locator("#rosterMonth option").allTextContents(),["Октябрь 2027","Февраль 2027","Январь 2027"]);
   assert.equal(await page.inputValue("#rosterMonth"),"10");
-  assert.deepEqual(await names.allTextContents(),["Андреев Пётр","Яковлев Антон"]);
-  assert.equal(await page.innerText("#rosterStatus"),"Сотрудников: 2");
+  assert.deepEqual(await names.allTextContents(),sorted);
+  assert.deepEqual(await roles.allTextContents(),["Аналитик","Разработчик","Разработчик","Без роли"]);
+  assert.equal(await page.innerText("#rosterStatus"),"Сотрудников: 4");
   assert.doesNotMatch(await page.innerText("#rosterDialog"),/123456|Белов/);
   const reads = requests.length;
   await page.selectOption("#rosterMonth","2");
@@ -266,19 +271,37 @@ test("team roster reuses the verified key across teams, clears names and expires
   await page.setViewportSize({width:375,height:667});
   await page.selectOption("#rosterMonth","1");
   assert.deepEqual(await names.allTextContents(),["Яковлев Антон"]);
+  assert.deepEqual(await roles.allTextContents(),["Инженер"]);
   assert.ok(await page.locator("#rosterDialog").evaluate(el=>el.scrollWidth<=el.clientWidth));
   assert.equal(requests.length,reads);
   assert.ok(requests.every(url=>url.startsWith("GET ")));
   await page.keyboard.press("Escape");
   await names.first().waitFor({state:"detached"});
   assert.equal(await page.inputValue("#rosterKey"),"");
+  const all = page.getByRole("button",{name:"Состав всех: Alpha",exact:true});
+  assert.ok(await all.evaluate(el=>el.previousElementSibling.hasAttribute("data-export-direction")));
+  await all.click();
+  await names.first().waitFor();
+  const sizes = page.locator("#rosterNames tbody th span");
+  assert.deepEqual(await sizes.allTextContents(),["4","1"]);
+  assert.deepEqual(await names.allTextContents(),[...sorted,"Белов Николай"]);
+  assert.deepEqual(await roles.allTextContents(),["Аналитик","Разработчик","Разработчик","Без роли","Аналитик"]);
+  assert.equal(await page.innerText("#rosterStatus"),"Команд: 2 · Сотрудников: 5");
+  assert.equal(prompts,1);
+  assert.deepEqual(requests.slice(reads),["GET /api/salaries/years/2027","GET /api/salaries/access"]);
+  await page.selectOption("#rosterMonth","2");
+  assert.deepEqual(await sizes.allTextContents(),["0","1"]);
+  assert.deepEqual(await names.allTextContents(),["Белов Николай"]);
+  await page.keyboard.press("Escape");
+  await names.first().waitFor({state:"detached"});
+  const afterAll = requests.length;
   const second = page.getByRole("button",{name:"Состав команды: Team 1",exact:true});
   await second.click();
   await names.first().waitFor();
   assert.equal(prompts,1);
   assert.equal(await page.inputValue("#rosterMonth"),"10");
   assert.deepEqual(await names.allTextContents(),["Белов Николай"]);
-  assert.deepEqual(requests.slice(reads),["GET /api/salaries/years/2027","GET /api/salaries/access"]);
+  assert.deepEqual(requests.slice(afterAll),["GET /api/salaries/years/2027","GET /api/salaries/access"]);
   await page.evaluate(()=>{
     Object.defineProperty(document,"hidden",{value:true,configurable:true});
     document.dispatchEvent(new Event("visibilitychange"));
@@ -308,6 +331,7 @@ test("team roster reuses the verified key across teams, clears names and expires
   const toggle = page.locator('[data-toggle="'+team.direction_id+'"]');
   await toggle.click();
   assert.equal(await button.isVisible(),false);
+  assert.equal(await all.isVisible(),false);
   await toggle.click();
   await edit.click();
   await page.waitForSelector("#editor[open]");
@@ -600,6 +624,53 @@ test("decision legend inserts payroll rules and copies signed company totals",br
   assert.ok(await copy.isDisabled());
 });
 
+test("overhead fill confirms overwrites through December without touching earlier months or adjacent years",browserTest,async t=>{
+  const {page,key,state,server} = await payrollPage(t);
+  const edit = async (period,amount)=>{
+    const cell = page.locator('input[data-period="'+period+'"]');
+    await cell.fill(amount);
+    await cell.press("Enter");
+    await page.waitForSelector("#saveDialog[open]");
+    await page.click("#saveLater");
+  };
+  const questions = [];
+  let accept = false;
+  page.on("dialog", async dialog=>{
+    questions.push(dialog.message());
+    if (accept) await dialog.accept();
+    else await dialog.dismiss();
+  });
+  await edit(0,"75");
+  await edit(13,"-25");
+  await edit(12,"0");
+  assert.deepEqual(questions,[]);
+  await edit(1,"-50");
+  assert.equal(questions.length,1);
+  assert.equal(await page.inputValue('input[data-period="2"]'),"");
+  assert.equal(await page.inputValue('input[data-period="12"]'),"0");
+  await edit(11,"-40");
+  accept = true;
+  await edit(10,"-55,25");
+  assert.equal(questions.length,3);
+  assert.match(questions.at(-1),/-55,25/);
+  assert.match(questions.at(-1),/Будут заменены введённые суммы: ноябрь, декабрь/);
+  assert.equal(await page.inputValue('input[data-period="9"]'),"");
+  assert.equal(await page.innerText("#overview .overhead td:last-child"),"-166");
+  assert.equal(server.writes,0);
+  await page.click("#save");
+  await page.waitForSelector("#state:not(.dirty)");
+  const data = await reveal(state,await readKeyFile(key));
+  assert.deepEqual(Object.keys(data),["1","10","11","12"]);
+  assert.deepEqual(data[1],{previousOverhead:75,overhead:-50});
+  assert.equal(data[12].nextOverhead,-25);
+  assert.deepEqual([10,11,12].map(m=>data[m].overhead),[-55.25,-55.25,-55.25]);
+  await edit(10,"0");
+  assert.equal(questions.length,4);
+  assert.equal(await page.inputValue('input[data-period="12"]'),"0");
+  await edit(10,"");
+  assert.equal(questions.length,4);
+});
+
 test("offer to save salary edits separately from publishing team costs", browserTest, async t => {
   const {page, server, key, state} = await payrollPage(t);
   const prompt = page.locator("#saveDialog[open]");
@@ -652,6 +723,7 @@ test("offer to save salary edits separately from publishing team costs", browser
   assert.equal(await page.isVisible("#state.dirty"),true);
   server.conflict = false;
   await page.fill("input[data-period='2']","-222");
+  page.once("dialog",dialog=>dialog.dismiss());
   await page.click("#save");
   await page.waitForSelector("#state:not(.dirty)");
   assert.equal(await prompt.count(),0);
