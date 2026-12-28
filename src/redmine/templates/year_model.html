@@ -6,9 +6,9 @@
   <title>Модель года · СМС</title>
   <link rel="icon" href="https://sms-it.ru/favicon.ico" sizes="any">
   <style></style>
-  <link rel="stylesheet" href="/static/year-model.css?v=61">
+  <link rel="stylesheet" href="/static/year-model.css?v=62">
   <script type="module" src="/static/form-errors.js?v=1"></script>
-  <script type="module" src="/static/year-model.js?v=74"></script>
+  <script type="module" src="/static/year-model.js?v=75"></script>
 </head>
 <body>
   <header class="topbar model-topbar">
@@ -237,6 +237,19 @@
       </div>
       <div class="dialog-actions"><span class="spacer"></span><button type="button" class="button" id="cancelLinkDeal">Отмена</button><button type="submit" class="button primary" id="saveLinkDeal" disabled>Добавить ссылку</button></div>
     </form>
+  </dialog>
+  <dialog id="rosterDialog" aria-labelledby="rosterTitle">
+    <div class="dialog-heading">
+      <h2 id="rosterTitle"></h2>
+      <form method="dialog"><button class="close" aria-label="Закрыть">×</button></form>
+    </div>
+    <div class="roster-controls">
+      <button type="button" class="button" id="chooseRosterKey">Выбрать файл-ключ CFO</button>
+      <input id="rosterKey" type="file" accept=".key" hidden>
+      <label id="rosterPeriod" hidden>Месяц <select id="rosterMonth"></select></label>
+      <span id="rosterStatus" role="status"></span>
+    </div>
+    <ol id="rosterNames" aria-label="Сотрудники" hidden></ol>
   </dialog>
   <dialog id="transferDialog" aria-labelledby="transferTitle">
     <div class="dialog-heading">

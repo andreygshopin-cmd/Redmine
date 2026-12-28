@@ -273,7 +273,7 @@ import {fillCenters} from "./center-select.js?v=1";
   }
   function refreshOnNewDay() {
     if (!nextDayAt || Date.now() < nextDayAt || crmDirty || document.hidden || $("editor").open || $("linkDealDialog").open || $("invoiceChangesDialog").open ||
-        busy || $("savePlanDialog").open || $("apply").disabled || queryFromControls() !== currentQuery ||
+        busy || $("savePlanDialog").open || $("rosterDialog").open || $("apply").disabled || queryFromControls() !== currentQuery ||
         (comparisonEdited ? $("comparisonDate").value : "") !== comparisonDate) return;
     load();
   }
@@ -415,13 +415,19 @@ import {fillCenters} from "./center-select.js?v=1";
     });
     return `<div class="team-costs ${totalLabel ? 'lane-total' : team.calculated ? 'calculated-costs' : ''}">${cells.join("")}</div>`;
   }
+  const hasRoster = team => !team.team_role || team.team_role === "company_achh";
+  function teamLabel(team) {
+    const name = `<button class="team-name ${team.attention ? 'needs-attention' : ''}" data-edit="${esc(team.id)}" title="${esc(team.name)} · ${esc(teamAmount(team,team.annual_cost))} млн ₽/год${team.attention ? ' · Обратить внимание' : ''}"><span>${esc(team.name)}</span></button>`;
+    if (!$("salaryUpload") || !hasRoster(team)) return name;
+    return `<div class="team-with-roster">${name}<button type="button" class="button" data-roster="${esc(team.id)}" aria-label="Состав команды: ${esc(team.name)}" aria-haspopup="dialog">Состав</button></div>`;
+  }
   function lane(direction) {
     const layout = eventLayout(direction.events, model.year);
     const title = direction.company ? "Сводка по всем направлениям" : `${direction.teams.length} команд · ${direction.events.length} событий`;
     const actions = isHistorical()
       ? '<button data-today title="Исторический срез доступен только для просмотра">Открыть на сегодня</button>'
       : `<button data-add="topic" data-direction="${direction.id}">+ Тема</button><button data-add="decision" data-direction="${direction.id}">+ Решение</button><button data-add="team" data-direction="${direction.id}">+ Команда</button>`;
-    const teamLabels = direction.teams.map(team => `<button class="team-name ${team.attention ? 'needs-attention' : ''}" data-edit="${esc(team.id)}" title="${esc(team.name)} · ${esc(teamAmount(team,team.annual_cost))} млн ₽/год${team.attention ? ' · Обратить внимание' : ''}"><span>${esc(team.name)}</span></button>`).join("");
+    const teamLabels = direction.teams.map(teamLabel).join("");
     const totalLabel = direction.company ? "Затраты всех команд" : "Итого";
     const totalHint = direction.company ? "Сумма итогов всех направлений, кроме «Компании»" : "Сумма затрат всех команд направления с учётом переводов и распределённых расходов";
     const costs = direction.teams.map(team=>teamRow(team)).join("");
@@ -1253,6 +1259,12 @@ import {fillCenters} from "./center-select.js?v=1";
     if (edit) {const item=model.items.find(item=>item.id===edit.dataset.edit);if(item)openEditor(item.kind,item);return;}
     const add=event.target.closest("[data-add]");
     if (add) {openEditor(add.dataset.add,null,add.dataset.direction);return;}
+    const roster = event.target.closest("[data-roster]");
+    if (roster && $("salaryUpload")) {
+      const team = model.items.find(item=>item.kind === "team" && item.id === roster.dataset.roster);
+      if (team && hasRoster(team)) showRoster(team);
+      return;
+    }
     const transfer=event.target.closest("[data-transfer]");
     if (transfer) {
       const team=model.items.find(item=>item.id===transfer.dataset.transfer);
@@ -1265,6 +1277,77 @@ import {fillCenters} from "./center-select.js?v=1";
       if (team) openEditor("team",team,"",{},costPeriods[Number(cost.dataset.period)]);
     }
   });
+  const rosterDialog = $("rosterDialog");
+  function showRoster(team) {
+    const year = model.year;
+    const input = $("rosterKey"), choose = $("chooseRosterKey"), status = $("rosterStatus");
+    const select = $("rosterMonth"), list = $("rosterNames");
+    const request = new AbortController();
+    const timeout = setTimeout(()=>rosterDialog.close(),15*60*1000);
+    $("rosterTitle").textContent = "Состав команды · "+team.name;
+    const ambiguous = model.items.filter(t=>t.kind === "team" && hasRoster(t) && t.name === team.name).length > 1;
+    choose.hidden = ambiguous;
+    choose.disabled = false;
+    status.textContent = ambiguous ? "В плане несколько команд с таким названием. Нельзя однозначно определить состав."
+      : "Источник: сохранённые зарплаты за "+year+" год.";
+    // On mobile the system file picker itself can hide the browser tab.
+    document.addEventListener("visibilitychange",()=>{
+      if (document.hidden && choose.disabled) rosterDialog.close();
+    },{signal:request.signal});
+    rosterDialog.onclose = () => {
+      clearTimeout(timeout);
+      request.abort();
+      rosterDialog.onclose = null;
+      input.onchange = select.onchange = null;
+      input.value = "";
+      list.replaceChildren();
+      select.replaceChildren();
+      list.hidden = $("rosterPeriod").hidden = true;
+      status.textContent = "";
+      refreshOnNewDay();
+    };
+    input.onchange = async () => {
+      const file = input.files[0];
+      input.value = "";
+      if (!file) return;
+      choose.disabled = true;
+      status.textContent = "Загружаю состав…";
+      try {
+        const byMonth = await teamRoster(file,year,team.name,request.signal);
+        if (request.signal.aborted || !rosterDialog.open) return;
+        if (document.hidden) return rosterDialog.close();
+        choose.hidden = true;
+        if (!byMonth.size) {
+          status.textContent = "За "+year+" год нет сохранённых месяцев с сотрудниками.";
+          return;
+        }
+        for (const month of byMonth.keys()) select.add(new Option(months[month-1]+" "+year,month));
+        $("rosterPeriod").hidden = false;
+        select.onchange = () => {
+          const names = byMonth.get(select.value);
+          list.replaceChildren(...names.map(name=>{
+            const li = document.createElement("li");
+            li.textContent = name;
+            return li;
+          }));
+          list.hidden = !names.length;
+          list.scrollTop = 0;
+          status.textContent = names.length ? "Сотрудников: "+names.length : "За этот месяц в команде нет сотрудников.";
+        };
+        select.onchange();
+        select.focus();
+      } catch {
+        if (request.signal.aborted) return;
+        choose.disabled = false;
+        status.textContent = "Не удалось открыть состав. Проверьте файл-ключ и доступ CFO.";
+      }
+    };
+    rosterDialog.showModal();
+    if (!ambiguous) input.click();
+  }
+  $("chooseRosterKey").onclick = () => $("rosterKey").click();
+  window.addEventListener("pagehide",()=>rosterDialog.close());
+
   let transferRequest;
   $("lookupEmployeeCenters").onclick = () => $("transferKey").click();
   function clearTransfer() {
@@ -1362,15 +1445,32 @@ import {fillCenters} from "./center-select.js?v=1";
       if (!active.signal.aborted) status.textContent = error.message;
     }
   }
-  async function matchEmployeeCenters(file,year,month,people,signal) {
+  async function readPayrollSlots(file,year,signal) {
     if (file.size > 4096) throw Error();
     const {readKeyFile,reveal} = await import("./payroll-crypto.js");
-    const {normalize} = await import("./payroll-model.js");
     const key = await readKeyFile(await file.text());
     const snapshot = await (await api("/api/salaries/years/"+year,{signal})).json();
     const slots = await reveal(snapshot,key);
     const access = await (await api("/api/salaries/access",{signal})).json();
     if (snapshot.year !== year || access.owner !== snapshot.owner || signal.aborted) throw Error();
+    return slots;
+  }
+  async function teamRoster(file,year,center,signal) {
+    const slots = await readPayrollSlots(file,year,signal);
+    const byMonth = new Map();
+    // Keep only this team's names, not the decrypted payroll, while the dialog is open.
+    for (let month=12; month>=1; month--) {
+      const rows = slots[month]?.rows;
+      if (!rows) continue;
+      const names = rows.filter(row=>row.center?.trim() === center && row.name?.trim())
+        .map(row=>row.name.trim()).sort((a,b)=>a.localeCompare(b,"ru"));
+      byMonth.set(String(month),names);
+    }
+    return byMonth;
+  }
+  async function matchEmployeeCenters(file,year,month,people,signal) {
+    const {normalize} = await import("./payroll-model.js");
+    const slots = await readPayrollSlots(file,year,signal);
     const index = new Map();
     for (const [m,slot] of Object.entries(slots)) {
       for (const row of slot.rows || []) {

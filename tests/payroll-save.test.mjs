@@ -214,6 +214,80 @@ with pytest.MonkeyPatch.context() as patch:
   return {page,model,details};
 }
 
+test("team roster shows only saved month members, clears on close and keeps team actions separate",browserTest,async t=>{
+  const {page,model} = await transferPage(t);
+  const key = newKeyFile(), master = await readKeyFile(key);
+  const file = text=>({name:"test.key",mimeType:"application/octet-stream",buffer:Buffer.from(text)});
+  const slots = {
+    1:{rows:[{name:"Андреев Пётр",center:"Team 1"},{name:"Яковлев Антон",center:"Team 0"}]},
+    2:{rows:[{name:"Белов Николай",center:"Team 1"}]},
+    10:{rows:[{name:"Яковлев Антон",center:"Team 0",monthly:-123456},
+      {name:"Андреев Пётр",center:" Team 0 "},{name:"Белов Николай",center:"Team 1"}]},
+    11:{hours:168}
+  };
+  const snapshot = {months:await protect(slots,master,7,2027,1),owner:7,year:2027,revision:1,keyId:master.id};
+  const requests = [];
+  await page.route("**/api/salaries/**",route=>{
+    const request = route.request(), path = new URL(request.url()).pathname;
+    requests.push(request.method()+" "+path);
+    if (path === "/api/salaries/years/2027") return route.fulfill({json:snapshot});
+    if (path === "/api/salaries/access") return route.fulfill({json:{owner:7}});
+    return route.abort();
+  });
+  const team = model.items.find(item=>item.kind==="team" && item.name==="Team 0");
+  const button = page.getByRole("button",{name:"Состав команды: Team 0",exact:true});
+  await button.waitFor();
+  const eligible = model.items.filter(item=>item.kind==="team" && (!item.team_role || item.team_role==="company_achh"));
+  assert.equal(await page.locator("[data-roster]").count(),eligible.length);
+  const edit = page.locator('.team-name[data-edit="'+team.id+'"]');
+  const area = await edit.boundingBox();
+  assert.ok((await button.boundingBox()).x >= area.x+area.width-1);
+  const chooser = page.waitForEvent("filechooser");
+  await button.click();
+  await (await chooser).setFiles(file(newKeyFile()));
+  await page.getByText(/Не удалось открыть состав/).waitFor();
+  const names = page.locator("#rosterNames li");
+  assert.equal(await names.count(),0);
+  assert.equal(await page.locator("#editor").isVisible(),false);
+  await page.setInputFiles("#rosterKey",file(key));
+  await page.waitForSelector("#rosterMonth");
+  assert.deepEqual(await page.locator("#rosterMonth option").allTextContents(),["Октябрь 2027","Февраль 2027","Январь 2027"]);
+  assert.equal(await page.inputValue("#rosterMonth"),"10");
+  assert.deepEqual(await names.allTextContents(),["Андреев Пётр","Яковлев Антон"]);
+  assert.equal(await page.innerText("#rosterStatus"),"Сотрудников: 2");
+  assert.doesNotMatch(await page.innerText("#rosterDialog"),/123456|Белов/);
+  const reads = requests.length;
+  await page.selectOption("#rosterMonth","2");
+  assert.equal(await names.count(),0);
+  assert.match(await page.innerText("#rosterStatus"),/нет сотрудников/);
+  await page.setViewportSize({width:375,height:667});
+  await page.selectOption("#rosterMonth","1");
+  assert.deepEqual(await names.allTextContents(),["Яковлев Антон"]);
+  assert.ok(await page.locator("#rosterDialog").evaluate(el=>el.scrollWidth<=el.clientWidth));
+  assert.equal(requests.length,reads);
+  assert.ok(requests.every(url=>url.startsWith("GET ")));
+  await page.keyboard.press("Escape");
+  await names.first().waitFor({state:"detached"});
+  assert.equal(await page.inputValue("#rosterKey"),"");
+  const again = page.waitForEvent("filechooser");
+  await button.click();
+  await (await again).setFiles(file(key));
+  await names.first().waitFor();
+  await page.evaluate(()=>{
+    Object.defineProperty(document,"hidden",{value:true,configurable:true});
+    document.dispatchEvent(new Event("visibilitychange"));
+    delete document.hidden;
+  });
+  await names.first().waitFor({state:"detached"});
+  assert.equal(await page.locator("#rosterDialog").isVisible(),false);
+  const toggle = page.locator('[data-toggle="'+team.direction_id+'"]');
+  await toggle.click();
+  assert.equal(await button.isVisible(),false);
+  await toggle.click();
+  await edit.click();
+  await page.waitForSelector("#editor[open]");
+});
+
 test("CFO can open both monthly and annual transfers by employee center and product/project", browserTest, async t => {
   const {page,model,details} = await transferPage(t);
   const positive = page.locator(".team-cost.positive-cost");
