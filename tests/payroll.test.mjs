@@ -329,6 +329,38 @@ test("positive November adjustment replaces the accumulated expense without losi
   assert.equal(teamCostPreview(plan.changes[0]).difference,0n);
 });
 
+test("teams absent from payroll clear all months and transfers once, but not overhead or ambiguous teams",()=>{
+  const team = {id:"T",revision:2,name:"Пустая",rubles:Array(14).fill(-500)};
+  const staffed = {id:"S",revision:1,name:"А",rubles:Array(14).fill(0)};
+  const duplicate = {...team,name:"Дубль",id:"D"};
+  const overhead = {...overheadTeam,rubles:Array(14).fill(-500)};
+  const model = calculate(2027,{3:{rows:[{name:"A",center:"А",actual:0}]}});
+  const plan = planTeamCosts(model,2027,[staffed,team,duplicate,{...duplicate,id:"D2"}],overhead);
+  assert.deepEqual(teamCostPayload(9,plan).teams,[{id:"T",revision:2,rubles:Array(14).fill(0)}]);
+  assert.equal(teamCostPreview(plan.changes[0]).after,0n);
+  assert.equal(plan.skipped[0].name,"Дубль");
+  assert.equal(plan.unchanged,1);
+  const updated = {...team,rubles:Array(14).fill(0)};
+  assert.deepEqual(planTeamCosts(model,2027,[staffed,updated],overhead),{changes:[],skipped:[],unchanged:2});
+  for (const slots of [{},{2:{overhead:-500}},{4:{rows:[{name:"Отдел",center:""}]}}]) {
+    assert.deepEqual(planTeamCosts(calculate(2027,slots),2027,[team],overhead).changes,[]);
+  }
+});
+
+test("a move clears the former team's forecast, not earlier payroll, blank salaries or missing prior months",()=>{
+  const staff = (center,actual,monthly)=>({name:"A",center,actual,monthly});
+  const model = calculate(2027,{
+    2:{rows:[staff("X",-100,-100)]},4:{rows:[staff("Y",-300,-90)]},
+    6:{rows:[staff("X",null,null)]},8:{rows:[staff("Y",-500,-80)]},
+  });
+  const team = {id:"T",revision:1,name:"X",rubles:Array(14).fill(-500)};
+  const plan = planTeamCosts(model,2027,[team]);
+  assert.deepEqual(teamCostPayload(9,plan).teams[0].rubles,[
+    null,null,-100,-100,0,0,null,null,0,0,0,0,0,null,
+  ]);
+  assert.deepEqual([...plan.changes[0].empty],[4,5,8,9,10,11,12]);
+});
+
 test("no amount preserves the plan but an explicit zero resets a monthly cost",()=>{
   const model = calculate(2027,{11:{rows:[{name:"A",center:"X",actual:0,monthly:-15.25}]}});
   const team = {id:"T",revision:1,name:"X",rubles:Array(14).fill(-500)};

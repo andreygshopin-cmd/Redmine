@@ -53,7 +53,7 @@ async function payrollPage(t) {
   const key = newKeyFile();
   const state = {year:2027,owner:1,months:{},revision:0,keyId:null};
   const team = {id:"1",name:"Demo",direction:"Other",revision:1,rubles:Array(14).fill(0)};
-  const server = {conflict:false, writes:0, teamStatus:200};
+  const server = {conflict:false, writes:0, teamStatus:200,teams:[team]};
   const html = readFileSync("src/redmine/templates/salaries.html","utf8")
     .replaceAll("{{salary_assets}}","/static").replaceAll("{{year}}","2027").replaceAll("{{month}}","1");
   await page.route("**/*",route => {
@@ -77,7 +77,7 @@ async function payrollPage(t) {
     }
     if (pathname === "/api/year-model/team-costs") {
       if (request.method() === "PUT") server.published = request.postDataJSON();
-      return route.fulfill({status:server.teamStatus,json:{owner:1,year:2027,teams:[team],transfers:server.transfers,company_costs:server.company,updated:1}});
+      return route.fulfill({status:server.teamStatus,json:{owner:1,year:2027,teams:server.teams,transfers:server.transfers,company_costs:server.company,updated:1}});
     }
     return route.abort();
   });
@@ -514,6 +514,22 @@ test("a single month mismatch can be cancelled or resolved using either month", 
     await page.waitForSelector("#state:not(.dirty)");
   }
   assert.deepEqual(Object.keys(await reveal(state,await readKeyFile(key))),["1","2"]);
+});
+
+test("empty team resets are visible in the preview and sent only after confirmation",browserTest,async t=>{
+  const {page,server} = await payrollPage(t);
+  server.teams.push({id:"old",name:"Без сотрудников",direction:"Other",revision:3,rubles:Array(14).fill(-200)});
+  await page.setInputFiles("#file",monthFile(1,filledTemplate(await downloadTemplate(page))));
+  const row = page.locator("#teamPreview tr").filter({hasText:"Без сотрудников"});
+  await row.waitFor();
+  assert.match(await row.innerText(),/Нет сотрудников/);
+  assert.equal(await row.locator("td:nth-last-child(2)").innerText(),"0");
+  await row.getByRole("button").click();
+  assert.equal(await page.locator("#teamPreview .team-period:visible").count(),14);
+  assert.equal(server.published,undefined);
+  await page.click("#teamPublish");
+  await page.waitForSelector("#saveDialog[open]");
+  assert.deepEqual(server.published.teams.find(t=>t.id==="old"),{id:"old",revision:3,rubles:Array(14).fill(0)});
 });
 
 test("positive monthly correction appears in red before publishing the complete payroll",browserTest, async t=>{

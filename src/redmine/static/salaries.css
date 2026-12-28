@@ -116,6 +116,7 @@ table button:hover{text-decoration:underline}
 #teamTable tbody td:nth-last-child(2){color:#17625d;font-weight:600}
 #teamTable .difference{font-weight:600;color:#17436a}
 #teamTable button{padding:0;text-align:left;color:#17436a}
+#teamTable th small{display:block;color:#85500f;font-weight:400;padding-left:1em}
 #teamTable button::before{content:"▸";display:inline-block;width:1em}
 #teamTable button[aria-expanded=true]::before{content:"▾"}
 #teamTable .team-period>*{background:#f7fafc;font-weight:400}

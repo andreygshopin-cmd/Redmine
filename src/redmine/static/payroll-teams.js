@@ -166,7 +166,13 @@ export function planTeamCosts(model, year, teams, overheadTeam, source, company)
     });
     if (missing.size) skip(employee,"Не указан центр затрат",missing);
   }
-  function propose(team,values,months) {
+  // Each payroll import replaces the full roster until the next import.
+  let latest = 0;
+  const rosterMonth = model.periods.map((period,m)=>{
+    if (period.imported) latest = m;
+    return latest;
+  });
+  function propose(team,values,months,empty=new Set()) {
     const {name} = team;
     const amounts = values.map(rubles);
     if (amounts.every(value => value === null)) {
@@ -182,7 +188,7 @@ export function planTeamCosts(model, year, teams, overheadTeam, source, company)
       unchanged++;
       return;
     }
-    changes.push({team,changed});
+    changes.push({team,changed,empty});
   }
   const {rows,centerNames} = centerReport(model,year,{exactNames:true});
   for (const [i,row] of rows.entries()) {
@@ -194,7 +200,28 @@ export function planTeamCosts(model, year, teams, overheadTeam, source, company)
       skip(row[0],reason,sourceMonths.get(name));
       continue;
     }
-    propose(candidates[0],[...row.slice(1,CENTER_COLUMNS.annual),row[CENTER_COLUMNS.next]],sourceMonths.get(name));
+    const months = sourceMonths.get(name);
+    const values = [...row.slice(1,CENTER_COLUMNS.annual),row[CENTER_COLUMNS.next]];
+    const empty = new Set();
+    for (let m=1;m<=12;m++) {
+      if (values[m] == null && rosterMonth[m] && !months.has(rosterMonth[m])) {
+        values[m] = 0;
+        empty.add(m);
+      }
+    }
+    propose(candidates[0],values,months,empty);
+  }
+  // A team missing for the entire year has no row in the salary report.
+  if (sourceMonths.size) {
+    for (const [name,candidates] of index) {
+      if (sourceMonths.has(name)) continue;
+      if (candidates.length > 1) {
+        skip(name,"Несколько команд с таким названием");
+        continue;
+      }
+      const zeros = candidates[0].rubles.map(()=>0);
+      propose(candidates[0],zeros,null,new Set(zeros.keys()));
+    }
   }
   const overhead = overheadPeriods(model.periods);
   if (overhead.some(value => value != null)) {
@@ -282,13 +309,15 @@ export function showTeamPlan(plan,year) {
     const toggle = append(append(tr,"th"),"button",team.name);
     toggle.type = "button";
     toggle.setAttribute("aria-expanded",String(expanded));
+    if (change.empty?.size === 14) append(toggle.parentElement,"small","Нет сотрудников");
     append(tr,"td",team.direction);
     appendAmounts(tr,preview);
     const rows = preview.periods.map(period => {
       const row = body.insertRow();
       row.className = "team-period";
       row.hidden = !expanded;
-      append(row,"th",labels[period.index]).colSpan = 2;
+      const label = labels[period.index] + (change.empty?.has(period.index) ? " · нет сотрудников" : "");
+      append(row,"th",label).colSpan = 2;
       appendAmounts(row,period,salaryMonth(period));
       return row;
     });
