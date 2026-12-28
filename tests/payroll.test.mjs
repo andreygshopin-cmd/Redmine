@@ -45,22 +45,24 @@ test("Redmine hours without monthly payroll imports explain the gap without prop
   assert.deepEqual(plan.changes,[]);
 });
 
-test("Redmine exclusion filter counts only hours not transferred, grouping months by cause",()=>{
+test("Redmine exclusion filter hides internal hours and groups only problems by month",()=>{
   const person = {name:"X",redmine:"User",center:"A",monthly:-160000};
   const model = calculate(2026,{1:{rows:[person]},2:{rows:[{...person,center:"B"}]},3:{rows:[{...person,monthly:0}]}});
   const project = {center:"B",user:"User",user_id:11,monthly_hours:{1:"8",2:"2",3:"3",4:"4.5",5:"1"}};
   const unknown = {...project,user:"Other",user_id:12,monthly_hours:{1:"5"}};
   const missing = {...project,center:"",reason:"Нет привязки"};
   const ignored = {...project,user_id:13,center:"<центр затрат сотрудника>",reason:""};
-  const report = {items:[project,unknown,missing,ignored],destinations:{a:"one",b:"two"}};
+  const internal = {...project,center:"A2",monthly_hours:{1:"7"}};
+  const report = {items:[project,unknown,missing,ignored,internal],destinations:{a:"one",a2:"one",b:"two"}};
   const excluded = payrollExclusions(model,report);
   assert.equal(excluded.size,2);
+  assert.equal(excluded.has(internal),false);
   const records = [...excluded.get(project)];
-  assert.deepEqual(records.map(([,v])=>v.hours),[2,3,5.5]);
-  assert.deepEqual(records[2][1].months,["Апрель","Май"]);
-  assert.match(records[0][0],/одном направлении/);
-  assert.match(records[1][0],/стоимость часа/);
-  assert.match(records[2][0],/импорта зарплат/);
+  assert.deepEqual(records.map(([,v])=>v.hours),[3,5.5]);
+  assert.deepEqual(records[0][1].months,["Март"]);
+  assert.deepEqual(records[1][1].months,["Апрель","Май"]);
+  assert.match(records[0][0],/стоимость часа/);
+  assert.match(records[1][0],/импорта зарплат/);
   assert.match([...excluded.get(unknown).keys()][0],/Нет сотрудника/);
 });
 

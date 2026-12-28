@@ -64,7 +64,7 @@ function render(scrollTop=0) {
   $("totalLabel").colSpan = excluded ? 5 : 4;
   if (excluded) {
     $("scope").textContent = payrollRows
-      ? "Проверены привязки и сохранённые зарплаты. Показаны только исключённые часы по месяцам. Для пересчёта сумм нажмите «Заполнить модель года» в зарплатах."
+      ? "Проверены привязки и сохранённые зарплаты. Списания внутри одного направления не показаны. Для пересчёта сумм нажмите «Заполнить модель года» в зарплатах."
       : "Проверены привязки проектов к центрам и направлениям за год среза." +
         ($("checkPayroll") ? " Для проверки сотрудников и месяцев выберите файл-ключ CFO. Он останется в браузере." : " Проверка зарплат доступна только CFO.");
     $("scope").textContent += " Списания на «<центр затрат сотрудника>» не показаны.";
@@ -266,7 +266,7 @@ async function checkPayroll() {
     if (file.size > 4096) throw Error();
     const {readKeyFile,reveal} = await import("./payroll-crypto.js");
     const {calculate} = await import("./payroll-model.js");
-    const {payrollExclusions} = await import("./payroll-teams.js?v=2");
+    const {payrollExclusions} = await import("./payroll-teams.js?v=3");
     const key = await readKeyFile(await file.text());
     const snapshot = await request("/api/salaries/years/"+year);
     const slots = await reveal(snapshot,key);

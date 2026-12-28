@@ -34,7 +34,7 @@ function transferCheck(model, source) {
     const originCenter = normalize(entry.center);
     const origin = centers.get(originCenter);
     if (!origin) return {reason:"Не определено направление сотрудника: "+user+" ("+(entry.center || "нет центра")+")"};
-    if (origin === destination) return {internal:true,reason:"Проект и сотрудник в одном направлении."};
+    if (origin === destination) return {internal:true};
     if (!Number.isFinite(entry.hourly) || !entry.hourly || !(Number(hours)>0))
       return {reason:"Проверьте часы и стоимость часа: "+user};
     const amount = rubles(Math.abs(entry.hourly)*Number(hours));
