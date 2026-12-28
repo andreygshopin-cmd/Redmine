@@ -303,15 +303,38 @@ test("missing centers warn only for employees with a Redmine name in that specif
   assert.deepEqual(teamCostPayload(9,plan),{owner:9,teams:[]});
 });
 
+test("team matching combines payroll spelling variants without clearing the team or its forecast",()=>{
+  const team = {id:"T",revision:1,name:"ЗВК.NET",rubles:Array(14).fill(-500)};
+  const other = {...team,id:"U",name:"Группа  разработки"};
+  const slots = {
+    1:{rows:[{name:"A",center:"ЗВК.Net",actual:-100,monthly:-100},
+      {name:"B",center:" звк.NET ",actual:-200,monthly:-200},
+      {name:"C",center:" ГРУППА\u00a0  разработки ",actual:-25,monthly:-25}]},
+    3:{rows:[{name:"A",center:"ЗВК.NET",actual:-350,monthly:-150},
+      {name:"C",center:"Группа разработки",actual:-75,monthly:-25}]}
+  };
+  const model = calculate(2027,slots);
+  const plan = planTeamCosts(model,2027,[team,other]);
+  assert.deepEqual(plan.skipped,[]);
+  assert.equal(plan.changes.length,2);
+  const changes = new Map(teamCostPayload(9,plan).teams.map(t=>[t.id,t.rubles]));
+  assert.deepEqual(changes.get("T"),[null,-300,-300,...Array(10).fill(-150),null]);
+  assert.deepEqual(changes.get("U"),[null,...Array(12).fill(-25),null]);
+  const duplicate = {...other,id:"V",name:"группа разработки"};
+  const ambiguous = planTeamCosts(model,2027,[team,other,duplicate]);
+  assert.deepEqual(ambiguous.changes.map(c=>c.team.id),["T"]);
+  assert.deepEqual(ambiguous.skipped.map(s=>s.reason),["Несколько команд с таким названием. Источник: январь, март 2027."]);
+});
+
 test("positive payroll corrections are published but unmatched or duplicate teams are skipped",()=>{
   const rows = ["","X","x","XX","Y","Z"].map((center,i)=>({name:"P"+i,center,actual:center==="Z"?5:-100}));
   const teams = ["Без центра","X","Y","Y","Z"].map((name,i)=>({id:String(i),revision:1,name,rubles:Array(14).fill(0)}));
   const plan = planTeamCosts(calculate(2027,{1:{rows}}),2027,teams);
-  assert.equal(plan.skipped.length,3);
+  assert.deepEqual(plan.skipped.map(s=>s.name),["XX","Y"]);
   assert.ok(plan.skipped.every(item=>item.reason.endsWith("Источник: январь 2027.")));
   assert.equal(plan.changes.length,2);
   assert.equal(plan.changes[0].team.name,"X");
-  assert.equal(plan.changes[0].changed[1],-100);
+  assert.equal(plan.changes[0].changed[1],-200);
   assert.equal(plan.changes[1].team.name,"Z");
   assert.equal(plan.changes[1].changed[1],5);
 });
@@ -368,14 +391,14 @@ test("no amount preserves the plan but an explicit zero resets a monthly cost",(
   assert.deepEqual(result.teams[0].rubles,[...Array(11).fill(null),0,-15,null]);
 });
 
-test("company АХЧ only receives the exactly matching center, once",()=>{
+test("company АХЧ combines case variants but not different center names",()=>{
   const rows = ["АХЧ","АЧХ","ахч","АХЧ 2"].map((center,i)=>({name:"P"+i,center,actual:-100,office:1}));
   const team = {id:"office",name:"АХЧ",direction:"Компания",revision:2,rubles:Array(14).fill(0)};
   const model = calculate(2027,{1:{rows}});
   const plan = planTeamCosts(model,2027,[team]);
-  assert.equal(plan.skipped.length,3);
+  assert.deepEqual(plan.skipped.map(s=>s.name),["АЧХ","АХЧ 2"].sort(new Intl.Collator("ru").compare));
   assert.equal(plan.changes.length,1);
-  assert.equal(plan.changes[0].changed[1],-100);
+  assert.equal(plan.changes[0].changed[1],-200);
   const duplicate = planTeamCosts(model,2027,[team,{...team,id:"other",direction:"Alpha"}]);
   assert.equal(duplicate.changes.length,0);
 });

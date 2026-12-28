@@ -1,6 +1,7 @@
 import {appendNoteRule, checkedDeals, copyAmount, crmTemplate, dealActionScope, dealTopicName, decisionReference, linkedDeals, matchesDealChanges, newDealTopic, referenceChoices, sameCrmInputs, selectionAmount, styledNoteParts, visibleCrmReport, withDealLinks} from "./year-model-crm.js?v=14";
 
 import {fillCenters} from "./center-select.js?v=1";
+import {calculate,normalize} from "./payroll-model.js";
 
 (() => {
   "use strict";
@@ -1309,8 +1310,9 @@ import {fillCenters} from "./center-select.js?v=1";
     const formatRate = value=>value == null ? "—" : rosterRate.format(value);
     const formatTotal = (sum,count,unset)=>formatRate(count > 0 && count === unset ? null : sum);
     const body = teams.map(team=>{
-      const members = groups.get(team.name) || [];
-      const ambiguous = duplicates.has(team.name);
+      const key = normalize(team.name);
+      const members = groups.get(key) || [];
+      const ambiguous = duplicates.has(key);
       const subtotal = members.reduce((sum,member)=>sum+(member.rate ?? 0),0);
       const unset = members.filter(member=>member.rate == null).length;
       total += members.length;
@@ -1343,10 +1345,11 @@ import {fillCenters} from "./center-select.js?v=1";
     const seen = new Set(), duplicates = new Set();
     for (const team of model.items) {
       if (team.kind !== "team" || !hasRoster(team)) continue;
-      if (seen.has(team.name)) duplicates.add(team.name);
-      seen.add(team.name);
+      const key = normalize(team.name);
+      if (seen.has(key)) duplicates.add(key);
+      seen.add(key);
     }
-    const centers = new Set(teams.map(t=>t.name).filter(name=>!duplicates.has(name)));
+    const centers = new Set(teams.map(t=>normalize(t.name)).filter(key=>!duplicates.has(key)));
     choose.hidden = !centers.size;
     choose.disabled = false;
     status.textContent = !teams.length ? "Нет команд для просмотра."
@@ -1526,7 +1529,6 @@ import {fillCenters} from "./center-select.js?v=1";
   }
   async function teamRoster(credentials,year,centers,signal) {
     const {slots,owner} = await readPayrollSlots(credentials,year,signal);
-    const {calculate,normalize} = await import("./payroll-model.js");
     const {people} = calculate(year,slots);
     const byMonth = new Map();
     const order = new Intl.Collator("ru",{sensitivity:"base",numeric:true});
@@ -1540,7 +1542,7 @@ import {fillCenters} from "./center-select.js?v=1";
       for (const person of people) {
         const row = person.history[month];
         if (!row) continue;
-        const center = row.center?.trim(), name = row.name?.trim();
+        const center = normalize(row.center), name = row.name?.trim();
         if (!centers.has(center) || !name) continue;
         if (!groups.has(center)) groups.set(center,[]);
         const role = row.role?.trim() || "";
@@ -1552,7 +1554,6 @@ import {fillCenters} from "./center-select.js?v=1";
     return {byMonth,owner};
   }
   async function matchEmployeeCenters(file,year,month,people,signal) {
-    const {normalize} = await import("./payroll-model.js");
     const {slots} = await readPayrollSlots({key:await payrollKey(file)},year,signal);
     const index = new Map();
     for (const [m,slot] of Object.entries(slots)) {

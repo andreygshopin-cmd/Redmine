@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from src.redmine.dates import getSnapshotBusinessDate
 from src.redmine import year_model_store as store
-from src.redmine import redmine_hours, year_model_crm, year_model_transfers
+from src.redmine import cost_centers, redmine_hours, year_model_crm, year_model_transfers
 from src.redmine.year_model_references import NOTE_COMMENTS, NOTE_LIMITS, check_decisions, reference_key
 from src.redmine.config import loadConfig
 from src.redmine.user_access import CFO_ROLE
@@ -400,8 +400,8 @@ def payroll_teams(items):
 
 def prepare_team_costs(year, items, batch):
     by_name, overhead = payroll_teams(items)
-    counts = Counter(team["name"] for team in by_name)
-    teams = {team["id"]: team for team in by_name if counts[team["name"]] == 1}
+    counts = Counter(cost_centers.normalized(team["name"]) for team in by_name)
+    teams = {team["id"]: team for team in by_name if counts[cost_centers.normalized(team["name"])] == 1}
     if overhead:
         teams[overhead["id"]] = overhead
     changes = []

@@ -134,8 +134,9 @@ const costKeys = {duty:"extraCost",bonuses:"bonusCost",premium:"premiumCost"};
 export function planTeamCosts(model, year, teams, overheadTeam, source, company) {
   const index = new Map();
   for (const team of teams) {
-    if (!index.has(team.name)) index.set(team.name,[]);
-    index.get(team.name).push(team);
+    const key = normalize(team.name);
+    if (!index.has(key)) index.set(key,[]);
+    index.get(key).push(team);
   }
   const changes = [], skipped = [];
   let unchanged = 0;
@@ -153,7 +154,7 @@ export function planTeamCosts(model, year, teams, overheadTeam, source, company)
     let employee;
     history.forEach((row,month) => {
       if (!row) return;
-      const center = (row.center ?? "").trim();
+      const center = normalize(row.center);
       if (!center) {
         if (normalize(row.redmine)) {
           employee = row.name?.trim() || row.redmine.trim();
@@ -190,17 +191,17 @@ export function planTeamCosts(model, year, teams, overheadTeam, source, company)
     }
     changes.push({team,changed,empty});
   }
-  const {rows,centerNames} = centerReport(model,year,{exactNames:true});
+  const {rows,centerKeys} = centerReport(model,year);
   for (const [i,row] of rows.entries()) {
-    const name = centerNames[i];
-    if (!name) continue;
-    const candidates = index.get(name) ?? [];
+    const key = centerKeys[i];
+    if (!key) continue;
+    const candidates = index.get(key) ?? [];
+    const months = sourceMonths.get(key);
     if (candidates.length !== 1) {
       const reason = candidates.length ? "Несколько команд с таким названием" : "Нет команды с таким названием";
-      skip(row[0],reason,sourceMonths.get(name));
+      skip(row[0],reason,months);
       continue;
     }
-    const months = sourceMonths.get(name);
     const values = [...row.slice(1,CENTER_COLUMNS.annual),row[CENTER_COLUMNS.next]];
     const empty = new Set();
     for (let m=1;m<=12;m++) {
@@ -213,10 +214,10 @@ export function planTeamCosts(model, year, teams, overheadTeam, source, company)
   }
   // A team missing for the entire year has no row in the salary report.
   if (sourceMonths.size) {
-    for (const [name,candidates] of index) {
-      if (sourceMonths.has(name)) continue;
+    for (const [key,candidates] of index) {
+      if (sourceMonths.has(key)) continue;
       if (candidates.length > 1) {
-        skip(name,"Несколько команд с таким названием");
+        skip(candidates[0].name,"Несколько команд с таким названием");
         continue;
       }
       const zeros = candidates[0].rubles.map(()=>0);

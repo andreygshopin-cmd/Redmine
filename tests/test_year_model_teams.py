@@ -136,6 +136,14 @@ def test_overhead_is_independent_of_named_teams_and_checks_revision(environment)
     assert current["teams"] == preview["teams"]
 
 
+def test_payroll_rejects_new_ambiguity_even_if_case_and_whitespace_differ():
+    team = {"kind": "team", "name": "ЗВК.NET Центр", "id": "T", "direction_id": "Alpha", "revision": 1}
+    other = {**team, "id": "U", "direction_id": "Beta", "name": "ЗВК.Net\u00a0  центр"}
+    edit = year_model.TeamCosts(id="T", revision=1, rubles=[-100] * 14)
+    with pytest.raises(FileExistsError, match="Состав или затраты команд изменились"):
+        year_model.prepare_team_costs(2027, [team, other], [edit])
+
+
 def test_team_cost_batch_rejects_stale_ambiguous_and_invalid_edits_atomically(environment):
     client, user, _ = environment
     user.update(roles=["CFO"], id=7)

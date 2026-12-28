@@ -220,12 +220,12 @@ test("team roster reuses the verified key across teams, clears names and expires
   const key = newKeyFile(), master = await readKeyFile(key);
   const file = text=>({name:"test.key",mimeType:"application/octet-stream",buffer:Buffer.from(text)});
   const slots = {
-    1:{rows:[{name:"Андреев Пётр",center:"Team 1"},{name:"Яковлев Антон",center:"Team 0",role:"Инженер",rate:0.5}]},
+    1:{rows:[{name:"Андреев Пётр",center:"Team 1"},{name:"Яковлев Антон",center:"TEAM   0",role:"Инженер",rate:0.5}]},
     2:{rows:[{name:"Белов Николай",center:"Team 1"},{name:"Петров Иван",center:"Team 1"}]},
     10:{rates:{"андреев пётр":0.75},rows:[{name:"Яковлев Антон",center:"Team 0",monthly:-123456,role:"Аналитик"},
       {name:"Другая команда",center:"Team 2",rate:3},{name:"Абрамов Семён",center:"Team 0",role:" ",rate:0.25},
       {name:"Сидоров Иван",center:"Team 0",role:" Разработчик ",rate:0},
-      {name:"Андреев Пётр",center:" Team 0 ",role:"Разработчик",rate:1},{name:"Белов Николай",center:"Team 1",role:"Аналитик",rate:1}]},
+      {name:"Андреев Пётр",center:" tEaM  0 ",role:"Разработчик",rate:1},{name:"Белов Николай",center:"team\u00a01",role:"Аналитик",rate:1}]},
     11:{hours:168}
   };
   const snapshot = {months:await protect(slots,master,7,2027,1),owner:7,year:2027,revision:1,keyId:master.id};

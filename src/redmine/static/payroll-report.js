@@ -130,15 +130,15 @@ function addMonth(group, month, role, amount, assignment) {
 
 // Role metrics use salary alone. The overall median is computed from all
 // worked employee-months, never from a median of individual center medians.
-export function centerReport({people,periods},year,{exactNames=false} = {}) {
+export function centerReport({people,periods},year) {
   const groups = new Map(), roles = new Map(), overall = bucket("Итого");
   let officeSalary = 0;
   const order = new Intl.Collator("ru",{numeric:true,sensitivity:"base"});
   function centerOf(assignment) {
     const name = assignment.center.trim();
-    const key = exactNames ? name : normalize(name);
+    const key = normalize(name);
     if (!groups.has(key)) {
-      groups.set(key,{...bucket(name || "Без центра"),centerName:name});
+      groups.set(key,{...bucket(name || "Без центра"),centerKey:key});
     }
     return groups.get(key);
   }
@@ -203,7 +203,7 @@ export function centerReport({people,periods},year,{exactNames=false} = {}) {
     titles:["Центр затрат",String(year-1),...MONTHS,"Итого на зарплату","Итого с накладными",
       "Дежурства и переработки","Бонусы","Премии",String(year+1),"Итого на зарплату"],
     roles:sortedRoles.map(([,label])=>label),
-    centerNames:ordered.map(group=>group.centerName),
+    centerKeys:ordered.map(group=>group.centerKey),
     rows:ordered.map((group,i)=>finish(group,group.directSalary + shared * (shares[i] ?? 0))),
     totals:finish(overall,base + shared - unallocated), unallocated, overhead, shares,
   };
