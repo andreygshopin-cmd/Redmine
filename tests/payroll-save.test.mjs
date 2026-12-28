@@ -220,12 +220,12 @@ test("team roster reuses the verified key across teams, clears names and expires
   const key = newKeyFile(), master = await readKeyFile(key);
   const file = text=>({name:"test.key",mimeType:"application/octet-stream",buffer:Buffer.from(text)});
   const slots = {
-    1:{rows:[{name:"Андреев Пётр",center:"Team 1"},{name:"Яковлев Антон",center:"Team 0",role:"Инженер"}]},
-    2:{rows:[{name:"Белов Николай",center:"Team 1"}]},
-    10:{rows:[{name:"Яковлев Антон",center:"Team 0",monthly:-123456,role:"Аналитик"},
-      {name:"Другая команда",center:"Team 2"},{name:"Абрамов Семён",center:"Team 0",role:" "},
-      {name:"Сидоров Иван",center:"Team 0",role:" Разработчик "},
-      {name:"Андреев Пётр",center:" Team 0 ",role:"Разработчик"},{name:"Белов Николай",center:"Team 1",role:"Аналитик"}]},
+    1:{rows:[{name:"Андреев Пётр",center:"Team 1"},{name:"Яковлев Антон",center:"Team 0",role:"Инженер",rate:0.5}]},
+    2:{rows:[{name:"Белов Николай",center:"Team 1"},{name:"Петров Иван",center:"Team 1"}]},
+    10:{rates:{"андреев пётр":0.75},rows:[{name:"Яковлев Антон",center:"Team 0",monthly:-123456,role:"Аналитик"},
+      {name:"Другая команда",center:"Team 2",rate:3},{name:"Абрамов Семён",center:"Team 0",role:" ",rate:0.25},
+      {name:"Сидоров Иван",center:"Team 0",role:" Разработчик ",rate:0},
+      {name:"Андреев Пётр",center:" Team 0 ",role:"Разработчик",rate:1},{name:"Белов Николай",center:"Team 1",role:"Аналитик",rate:1}]},
     11:{hours:168}
   };
   const snapshot = {months:await protect(slots,master,7,2027,1),owner:7,year:2027,revision:1,keyId:master.id};
@@ -252,7 +252,10 @@ test("team roster reuses the verified key across teams, clears names and expires
   await (await chooser).setFiles(file(newKeyFile()));
   await page.getByText(/Не удалось открыть состав/).waitFor();
   const names = page.locator("#rosterNames tbody td:first-child");
-  const roles = page.locator("#rosterNames tbody td:last-child");
+  const roles = page.locator("#rosterNames tbody td:nth-child(2)");
+  const rates = page.locator("#rosterNames tbody td.roster-rate");
+  const total = page.locator("#rosterNames tfoot td");
+  const colors = ()=>page.locator("#rosterNames .roster-role").evaluateAll(els=>els.map(el=>getComputedStyle(el).backgroundColor));
   const sorted = ["Яковлев Антон","Андреев Пётр","Сидоров Иван","Абрамов Семён"];
   assert.equal(await names.count(),0);
   assert.equal(await page.locator("#editor").isVisible(),false);
@@ -262,36 +265,62 @@ test("team roster reuses the verified key across teams, clears names and expires
   assert.equal(await page.inputValue("#rosterMonth"),"10");
   assert.deepEqual(await names.allTextContents(),sorted);
   assert.deepEqual(await roles.allTextContents(),["Аналитик","Разработчик","Разработчик","Без роли"]);
+  assert.deepEqual(await rates.allTextContents(),["0,5","0,75","0","0,25"]);
+  assert.equal(await total.innerText(),"1,5");
+  assert.equal(await page.innerText("#rosterNames tfoot th"),"Итого по команде");
+  const [analyst,developer,otherDeveloper] = await colors();
+  assert.notEqual(analyst,developer);
+  assert.equal(developer,otherDeveloper);
   assert.equal(await page.innerText("#rosterStatus"),"Сотрудников: 4");
   assert.doesNotMatch(await page.innerText("#rosterDialog"),/123456|Белов/);
   const reads = requests.length;
   await page.selectOption("#rosterMonth","2");
   assert.equal(await names.count(),0);
   assert.match(await page.innerText("#rosterStatus"),/нет сотрудников/);
+  assert.equal(await total.innerText(),"0");
   await page.setViewportSize({width:375,height:667});
   await page.selectOption("#rosterMonth","1");
   assert.deepEqual(await names.allTextContents(),["Яковлев Антон"]);
   assert.deepEqual(await roles.allTextContents(),["Инженер"]);
+  assert.equal(await total.innerText(),"0,5");
   assert.ok(await page.locator("#rosterDialog").evaluate(el=>el.scrollWidth<=el.clientWidth));
   assert.equal(requests.length,reads);
   assert.ok(requests.every(url=>url.startsWith("GET ")));
   await page.keyboard.press("Escape");
   await names.first().waitFor({state:"detached"});
   assert.equal(await page.inputValue("#rosterKey"),"");
-  const all = page.getByRole("button",{name:"Состав всех: Alpha",exact:true});
+  const all = page.getByRole("button",{name:"Состав всех команд: Alpha",exact:true});
+  assert.equal(await all.innerText(),"Состав всех команд");
   assert.ok(await all.evaluate(el=>el.previousElementSibling.hasAttribute("data-export-direction")));
   await all.click();
   await names.first().waitFor();
   const sizes = page.locator("#rosterNames tbody th span");
+  const subtotals = page.locator("#rosterNames tbody th.roster-rate");
   assert.deepEqual(await sizes.allTextContents(),["4","1"]);
+  assert.deepEqual(await subtotals.allTextContents(),["1,5","1"]);
+  assert.equal(await total.innerText(),"2,5");
+  assert.equal(await page.innerText("#rosterNames tfoot th"),"Итого по направлению");
+  assert.deepEqual(await colors(),[analyst,developer,developer,analyst]);
+  assert.ok(await page.locator("#rosterNames").evaluate(el=>{
+    el.style.maxHeight="190px";
+    const footer = el.querySelector("tfoot td");
+    const pinned = ()=>Math.abs(footer.getBoundingClientRect().bottom-el.getBoundingClientRect().bottom)<2;
+    if (el.scrollWidth>el.clientWidth || el.scrollHeight<=el.clientHeight || !pinned()) return false;
+    el.scrollTop=el.scrollHeight;
+    return pinned();
+  }));
   assert.deepEqual(await names.allTextContents(),[...sorted,"Белов Николай"]);
   assert.deepEqual(await roles.allTextContents(),["Аналитик","Разработчик","Разработчик","Без роли","Аналитик"]);
   assert.equal(await page.innerText("#rosterStatus"),"Команд: 2 · Сотрудников: 5");
   assert.equal(prompts,1);
   assert.deepEqual(requests.slice(reads),["GET /api/salaries/years/2027","GET /api/salaries/access"]);
   await page.selectOption("#rosterMonth","2");
-  assert.deepEqual(await sizes.allTextContents(),["0","1"]);
-  assert.deepEqual(await names.allTextContents(),["Белов Николай"]);
+  assert.deepEqual(await sizes.allTextContents(),["0","2"]);
+  assert.deepEqual(await names.allTextContents(),["Белов Николай","Петров Иван"]);
+  assert.deepEqual(await rates.allTextContents(),["1","—"]);
+  assert.equal(await page.innerText("#rosterNames tfoot small"),"Без ставки: 1");
+  assert.deepEqual(await subtotals.allTextContents(),["0","1"]);
+  assert.equal(await total.innerText(),"1");
   await page.keyboard.press("Escape");
   await names.first().waitFor({state:"detached"});
   const afterAll = requests.length;
@@ -301,6 +330,8 @@ test("team roster reuses the verified key across teams, clears names and expires
   assert.equal(prompts,1);
   assert.equal(await page.inputValue("#rosterMonth"),"10");
   assert.deepEqual(await names.allTextContents(),["Белов Николай"]);
+  assert.equal(await total.innerText(),"1");
+  assert.deepEqual(await colors(),[analyst]);
   assert.deepEqual(requests.slice(afterAll),["GET /api/salaries/years/2027","GET /api/salaries/access"]);
   await page.evaluate(()=>{
     Object.defineProperty(document,"hidden",{value:true,configurable:true});

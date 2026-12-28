@@ -430,7 +430,7 @@ import {fillCenters} from "./center-select.js?v=1";
     const teamLabels = direction.teams.map(teamLabel).join("");
     const rosterAction = $("salaryUpload") && direction.teams.some(hasRoster)
       ? `<button type="button" class="button" data-direction-roster="${esc(direction.id)}" aria-haspopup="dialog"
-          aria-label="Состав всех: ${esc(direction.name)}">Состав всех</button>` : "";
+          aria-label="Состав всех команд: ${esc(direction.name)}">Состав всех команд</button>` : "";
     const totalLabel = direction.company ? "Затраты всех команд" : "Итого";
     const totalHint = direction.company ? "Сумма итогов всех направлений, кроме «Компании»" : "Сумма затрат всех команд направления с учётом переводов и распределённых расходов";
     const costs = direction.teams.map(team=>teamRow(team)).join("");
@@ -1302,20 +1302,33 @@ import {fillCenters} from "./center-select.js?v=1";
     rosterExpires = Date.now()+rosterIdleLimit;
     rosterTimer = setTimeout(lockRoster,rosterIdleLimit);
   }
+  const rosterRate = new Intl.NumberFormat("ru-RU",{maximumFractionDigits:4});
   function renderRoster(teams,groups,duplicates,grouped) {
     const list = $("rosterNames");
-    let total = 0;
+    let total = 0, rateTotal = 0, missing = 0;
+    const formatRate = value=>value == null ? "—" : rosterRate.format(value);
+    const formatTotal = (sum,count,unset)=>formatRate(count > 0 && count === unset ? null : sum);
     const body = teams.map(team=>{
       const members = groups.get(team.name) || [];
+      const ambiguous = duplicates.has(team.name);
+      const subtotal = members.reduce((sum,member)=>sum+(member.rate ?? 0),0);
+      const unset = members.filter(member=>member.rate == null).length;
       total += members.length;
-      const count = duplicates.has(team.name) ? "Неоднозначное название" : members.length;
-      const heading = grouped ? `<tr><th scope="rowgroup" colspan="2"><div>${esc(team.name)}<span>${count}</span></div></th></tr>` : "";
-      const rows = members.map(({name,role})=>
-        `<tr><td>${esc(name)}</td><td>${role ? esc(role) : "<em>Без роли</em>"}</td></tr>`).join("");
+      rateTotal += subtotal;
+      missing += unset;
+      const count = ambiguous ? "Неоднозначное название" : members.length;
+      const heading = grouped ? `<tr><th scope="rowgroup" colspan="2"><div>${esc(team.name)}<span>${count}</span></div></th>
+        <th class="roster-rate">${ambiguous ? "—" : formatTotal(subtotal,members.length,unset)}</th></tr>` : "";
+      const rows = members.map(({name,role,hue,rate})=>
+        `<tr><td>${esc(name)}</td><td>${role ? `<span class="roster-role" style="--role-hue:${hue}">${esc(role)}</span>` : "<em>Без роли</em>"}</td>
+          <td class="roster-rate">${formatRate(rate)}</td></tr>`).join("");
       return `<tbody>${heading}${rows}</tbody>`;
     }).join("");
-    list.hidden = !grouped && !total;
-    list.innerHTML = list.hidden ? "" : `<table><thead><tr><th>Сотрудник</th><th>Роль на проекте</th></tr></thead>${body}</table>`;
+    const label = grouped ? "Итого по направлению" : "Итого по команде";
+    list.hidden = false;
+    list.innerHTML = `<table><thead><tr><th>Сотрудник</th><th>Роль на проекте</th><th class="roster-rate">Ставка</th></tr></thead>${body}
+      <tfoot><tr><th scope="row" colspan="2">${label}${missing ? `<small>Без ставки: ${missing}</small>` : ""}</th>
+        <td class="roster-rate">${formatTotal(rateTotal,total,missing)}</td></tr></tfoot></table>`;
     list.scrollTop = 0;
     $("rosterStatus").textContent = grouped ? "Команд: "+teams.length+" · Сотрудников: "+total
       : total ? "Сотрудников: "+total : "За этот месяц в команде нет сотрудников.";
@@ -1513,19 +1526,25 @@ import {fillCenters} from "./center-select.js?v=1";
   }
   async function teamRoster(credentials,year,centers,signal) {
     const {slots,owner} = await readPayrollSlots(credentials,year,signal);
+    const {calculate,normalize} = await import("./payroll-model.js");
+    const {people} = calculate(year,slots);
     const byMonth = new Map();
     const order = new Intl.Collator("ru",{sensitivity:"base",numeric:true});
     const compare = (a,b)=>Number(!a.role)-Number(!b.role) || order.compare(a.role,b.role) || order.compare(a.name,b.name);
-    // Keep only names and project roles for the requested teams, not the decrypted payroll.
+    // Assign colors across the whole year before filtering by team or month.
+    const roles = new Set(people.flatMap(person=>person.history.map(row=>normalize(row.role))).filter(Boolean));
+    const hues = new Map([...roles].sort(order.compare).map((role,i)=>[role,(205+i*137.508)%360]));
     for (let month=12; month>=1; month--) {
-      const rows = slots[month]?.rows;
-      if (!rows) continue;
+      if (!slots[month]?.rows) continue;
       const groups = new Map();
-      for (const row of rows) {
+      for (const person of people) {
+        const row = person.history[month];
+        if (!row) continue;
         const center = row.center?.trim(), name = row.name?.trim();
         if (!centers.has(center) || !name) continue;
         if (!groups.has(center)) groups.set(center,[]);
-        groups.get(center).push({name,role:row.role?.trim() || ""});
+        const role = row.role?.trim() || "";
+        groups.get(center).push({name,role,hue:hues.get(normalize(role)),rate:person.calendar[month].rate});
       }
       for (const members of groups.values()) members.sort(compare);
       byMonth.set(String(month),groups);
