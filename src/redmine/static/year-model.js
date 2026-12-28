@@ -1278,12 +1278,24 @@ import {fillCenters} from "./center-select.js?v=1";
     }
   });
   const rosterDialog = $("rosterDialog");
+  const rosterIdleLimit = 15*60*1000;
+  let rosterSession = null, rosterTimer, rosterExpires = 0;
+  function lockRoster() {
+    clearTimeout(rosterTimer);
+    rosterSession = null;
+    rosterDialog.close();
+  }
+  function renewRoster() {
+    clearTimeout(rosterTimer);
+    rosterExpires = Date.now()+rosterIdleLimit;
+    rosterTimer = setTimeout(lockRoster,rosterIdleLimit);
+  }
   function showRoster(team) {
     const year = model.year;
     const input = $("rosterKey"), choose = $("chooseRosterKey"), status = $("rosterStatus");
     const select = $("rosterMonth"), list = $("rosterNames");
     const request = new AbortController();
-    const timeout = setTimeout(()=>rosterDialog.close(),15*60*1000);
+    if (rosterSession && Date.now() >= rosterExpires) lockRoster();
     $("rosterTitle").textContent = "Состав команды · "+team.name;
     const ambiguous = model.items.filter(t=>t.kind === "team" && hasRoster(t) && t.name === team.name).length > 1;
     choose.hidden = ambiguous;
@@ -1295,7 +1307,6 @@ import {fillCenters} from "./center-select.js?v=1";
       if (document.hidden && choose.disabled) rosterDialog.close();
     },{signal:request.signal});
     rosterDialog.onclose = () => {
-      clearTimeout(timeout);
       request.abort();
       rosterDialog.onclose = null;
       input.onchange = select.onchange = null;
@@ -1306,24 +1317,26 @@ import {fillCenters} from "./center-select.js?v=1";
       status.textContent = "";
       refreshOnNewDay();
     };
-    input.onchange = async () => {
-      const file = input.files[0];
-      input.value = "";
-      if (!file) return;
+    async function loadRoster(file) {
       choose.disabled = true;
+      choose.hidden = true;
       status.textContent = "Загружаю состав…";
       try {
-        const byMonth = await teamRoster(file,year,team.name,request.signal);
+        const credentials = file ? {key:await payrollKey(file)} : rosterSession;
+        const {byMonth,owner} = await teamRoster(credentials,year,team.name,request.signal);
         if (request.signal.aborted || !rosterDialog.open) return;
         if (document.hidden) return rosterDialog.close();
-        choose.hidden = true;
+        // Only reuse a verified, non-extractable key for this owner in this tab.
+        rosterSession = owner == null ? null : {key:credentials.key,owner};
         if (!byMonth.size) {
+          renewRoster();
           status.textContent = "За "+year+" год нет сохранённых месяцев с сотрудниками.";
           return;
         }
         for (const month of byMonth.keys()) select.add(new Option(months[month-1]+" "+year,month));
         $("rosterPeriod").hidden = false;
-        select.onchange = () => {
+        function displayMonth() {
+          renewRoster();
           const names = byMonth.get(select.value);
           list.replaceChildren(...names.map(name=>{
             const li = document.createElement("li");
@@ -1333,20 +1346,30 @@ import {fillCenters} from "./center-select.js?v=1";
           list.hidden = !names.length;
           list.scrollTop = 0;
           status.textContent = names.length ? "Сотрудников: "+names.length : "За этот месяц в команде нет сотрудников.";
-        };
-        select.onchange();
+        }
+        select.onchange = () => Date.now() >= rosterExpires ? lockRoster() : displayMonth();
+        displayMonth();
         select.focus();
       } catch {
-        if (request.signal.aborted) return;
-        choose.disabled = false;
+        if (request.signal.aborted || !rosterDialog.open) return;
+        rosterSession = null;
+        clearTimeout(rosterTimer);
+        choose.disabled = choose.hidden = false;
         status.textContent = "Не удалось открыть состав. Проверьте файл-ключ и доступ CFO.";
       }
+    }
+    input.onchange = () => {
+      const file = input.files[0];
+      input.value = "";
+      if (file) loadRoster(file);
     };
     rosterDialog.showModal();
-    if (!ambiguous) input.click();
+    if (ambiguous) return;
+    if (rosterSession) loadRoster();
+    else input.click();
   }
   $("chooseRosterKey").onclick = () => $("rosterKey").click();
-  window.addEventListener("pagehide",()=>rosterDialog.close());
+  window.addEventListener("pagehide",lockRoster);
 
   let transferRequest;
   $("lookupEmployeeCenters").onclick = () => $("transferKey").click();
@@ -1445,18 +1468,22 @@ import {fillCenters} from "./center-select.js?v=1";
       if (!active.signal.aborted) status.textContent = error.message;
     }
   }
-  async function readPayrollSlots(file,year,signal) {
+  async function payrollKey(file) {
     if (file.size > 4096) throw Error();
-    const {readKeyFile,reveal} = await import("./payroll-crypto.js");
-    const key = await readKeyFile(await file.text());
+    const {readKeyFile} = await import("./payroll-crypto.js");
+    return readKeyFile(await file.text());
+  }
+  async function readPayrollSlots({key,owner},year,signal) {
+    const {reveal} = await import("./payroll-crypto.js");
     const snapshot = await (await api("/api/salaries/years/"+year,{signal})).json();
+    if (snapshot.year !== year || (owner != null && snapshot.owner !== owner)) throw Error();
     const slots = await reveal(snapshot,key);
     const access = await (await api("/api/salaries/access",{signal})).json();
-    if (snapshot.year !== year || access.owner !== snapshot.owner || signal.aborted) throw Error();
-    return slots;
+    if (access.owner !== snapshot.owner || signal.aborted) throw Error();
+    return {slots,owner:snapshot.keyId ? snapshot.owner : null};
   }
-  async function teamRoster(file,year,center,signal) {
-    const slots = await readPayrollSlots(file,year,signal);
+  async function teamRoster(credentials,year,center,signal) {
+    const {slots,owner} = await readPayrollSlots(credentials,year,signal);
     const byMonth = new Map();
     // Keep only this team's names, not the decrypted payroll, while the dialog is open.
     for (let month=12; month>=1; month--) {
@@ -1466,11 +1493,11 @@ import {fillCenters} from "./center-select.js?v=1";
         .map(row=>row.name.trim()).sort((a,b)=>a.localeCompare(b,"ru"));
       byMonth.set(String(month),names);
     }
-    return byMonth;
+    return {byMonth,owner};
   }
   async function matchEmployeeCenters(file,year,month,people,signal) {
     const {normalize} = await import("./payroll-model.js");
-    const slots = await readPayrollSlots(file,year,signal);
+    const {slots} = await readPayrollSlots({key:await payrollKey(file)},year,signal);
     const index = new Map();
     for (const [m,slot] of Object.entries(slots)) {
       for (const row of slot.rows || []) {

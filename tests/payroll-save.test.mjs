@@ -214,8 +214,9 @@ with pytest.MonkeyPatch.context() as patch:
   return {page,model,details};
 }
 
-test("team roster shows only saved month members, clears on close and keeps team actions separate",browserTest,async t=>{
+test("team roster reuses the verified key across teams, clears names and expires on idle or account change",browserTest,async t=>{
   const {page,model} = await transferPage(t);
+  await page.clock.install();
   const key = newKeyFile(), master = await readKeyFile(key);
   const file = text=>({name:"test.key",mimeType:"application/octet-stream",buffer:Buffer.from(text)});
   const slots = {
@@ -227,11 +228,13 @@ test("team roster shows only saved month members, clears on close and keeps team
   };
   const snapshot = {months:await protect(slots,master,7,2027,1),owner:7,year:2027,revision:1,keyId:master.id};
   const requests = [];
+  let owner = 7, prompts = 0;
+  page.on("filechooser",()=>prompts++);
   await page.route("**/api/salaries/**",route=>{
     const request = route.request(), path = new URL(request.url()).pathname;
     requests.push(request.method()+" "+path);
     if (path === "/api/salaries/years/2027") return route.fulfill({json:snapshot});
-    if (path === "/api/salaries/access") return route.fulfill({json:{owner:7}});
+    if (path === "/api/salaries/access") return route.fulfill({json:{owner}});
     return route.abort();
   });
   const team = model.items.find(item=>item.kind==="team" && item.name==="Team 0");
@@ -240,8 +243,8 @@ test("team roster shows only saved month members, clears on close and keeps team
   const eligible = model.items.filter(item=>item.kind==="team" && (!item.team_role || item.team_role==="company_achh"));
   assert.equal(await page.locator("[data-roster]").count(),eligible.length);
   const edit = page.locator('.team-name[data-edit="'+team.id+'"]');
-  const area = await edit.boundingBox();
-  assert.ok((await button.boundingBox()).x >= area.x+area.width-1);
+  assert.ok(await button.evaluate(el=>
+    el.getBoundingClientRect().left >= el.previousElementSibling.getBoundingClientRect().right-1));
   const chooser = page.waitForEvent("filechooser");
   await button.click();
   await (await chooser).setFiles(file(newKeyFile()));
@@ -269,10 +272,13 @@ test("team roster shows only saved month members, clears on close and keeps team
   await page.keyboard.press("Escape");
   await names.first().waitFor({state:"detached"});
   assert.equal(await page.inputValue("#rosterKey"),"");
-  const again = page.waitForEvent("filechooser");
-  await button.click();
-  await (await again).setFiles(file(key));
+  const second = page.getByRole("button",{name:"Состав команды: Team 1",exact:true});
+  await second.click();
   await names.first().waitFor();
+  assert.equal(prompts,1);
+  assert.equal(await page.inputValue("#rosterMonth"),"10");
+  assert.deepEqual(await names.allTextContents(),["Белов Николай"]);
+  assert.deepEqual(requests.slice(reads),["GET /api/salaries/years/2027","GET /api/salaries/access"]);
   await page.evaluate(()=>{
     Object.defineProperty(document,"hidden",{value:true,configurable:true});
     document.dispatchEvent(new Event("visibilitychange"));
@@ -280,6 +286,25 @@ test("team roster shows only saved month members, clears on close and keeps team
   });
   await names.first().waitFor({state:"detached"});
   assert.equal(await page.locator("#rosterDialog").isVisible(),false);
+  owner = 8;
+  await button.click();
+  await page.getByText(/Не удалось открыть состав/).waitFor();
+  assert.equal(await names.count(),0);
+  await page.keyboard.press("Escape");
+  owner = 7;
+  const retry = page.waitForEvent("filechooser");
+  await button.click();
+  await (await retry).setFiles(file(key));
+  await names.first().waitFor();
+  await page.keyboard.press("Escape");
+  await names.first().waitFor({state:"detached"});
+  await page.clock.fastForward(15*60*1000+1000);
+  const afterIdle = page.waitForEvent("filechooser");
+  await second.click();
+  await (await afterIdle).setFiles([]);
+  assert.equal(prompts,3);
+  assert.equal(await names.count(),0);
+  await page.keyboard.press("Escape");
   const toggle = page.locator('[data-toggle="'+team.direction_id+'"]');
   await toggle.click();
   assert.equal(await button.isVisible(),false);
