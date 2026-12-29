@@ -1,4 +1,4 @@
-import {annualTotals, calculatePeriods, distribute, incomeDetails, parseMoney, parseRules, periodAmount, yearSum} from "./bdds-calc.js";
+import {annualTotals, calculatePeriods, distribute, editAmount, excelRange, incomeDetails, parseMoney, parseRules, periodAmount, yearSum} from "./bdds-calc.js";
 
 const $ = id => document.getElementById(id);
 const money = new Intl.NumberFormat("ru-RU", {minimumFractionDigits: 2, maximumFractionDigits: 2});
@@ -169,11 +169,53 @@ function updateTotals() {
   display(annual, "year");
 }
 
+function inMillions(key) {
+  return key in report.columns.finance || key in report.columns.expenses;
+}
+
 function formatInput(input, amount) {
   input.value = amount === null ? "" : compact(amount);
   input.title = (amount === null ? "" : fmt(amount) + " ₽. ") +
-    (input.readOnly ? "Для ввода нажмите «На сегодня»" : "Ввод в рублях");
+    (input.readOnly ? "Для ввода нажмите «На сегодня»" : inMillions(input.dataset.key) ? "Ввод в млн ₽" : "Ввод в рублях");
   input.style.width = Math.max(6, input.value.length + 1) + "ch";
+}
+
+function pasteRange(input, text) {
+  const rows = excelRange(text);
+  const start = input.closest("td");
+  const body = start.closest("tbody");
+  const changes = [];
+  // Follow the visible grid, including the read-only total column and annual row.
+  for (const [dy, row] of rows.entries()) {
+    const targetRow = body.rows[start.parentElement.sectionRowIndex + dy];
+    for (const [dx, raw] of row.entries()) {
+      const target = targetRow?.cells[start.cellIndex + dx]?.querySelector("input");
+      if (!target || target.readOnly) {
+        throw new Error("Диапазон выходит за пределы редактируемых ячеек. Проверьте строки и столбцы итогов.");
+      }
+      const {key, period} = target.dataset;
+      try {
+        changes.push({target, key, period, amount: parseMoney(raw, inMillions(key))});
+      } catch (error) {
+        throw new Error(target.getAttribute("aria-label") + ". " + error.message);
+      }
+    }
+  }
+  for (const {target, key, period, amount} of changes) {
+    report.plan.values[key][period] = amount;
+    target.setCustomValidity("");
+    if (target === input) {
+      input.value = editAmount(amount, inMillions(key));
+      input.select();
+    } else {
+      formatInput(target, amount);
+    }
+  }
+  valuesChanged = true;
+  markChanged();
+  updateTotals();
+  status("Вставлено: " + rows.length + " × " + rows[0].length + ". Нажмите «Сохранить».");
+  return changes.length;
 }
 
 function offerExpenseFill(key, period) {
@@ -192,7 +234,7 @@ function offerExpenseFill(key, period) {
   const names = periods => periods.map(m => months[m - 1].toLowerCase()).join(", ");
   const warning = replaced.length ? "\nБудут заменены введённые суммы: " + names(replaced) + "." : "";
   if (!confirm("Заполнить расходы «" + columns.expenses[key] + "» на следующие месяцы до декабря " + year +
-      " года включительно?\n\nПо " + fmt(amount) + " ₽ в месяц.\nИзменятся: " + names(targets) + "." + warning)) return;
+      " года включительно?\n\nПо " + editAmount(amount, true) + " млн ₽ в месяц.\nИзменятся: " + names(targets) + "." + warning)) return;
   for (const m of targets) {
     values[m] = amount;
     formatInput($("amount-" + key + "-" + m), amount);
@@ -215,8 +257,10 @@ function manualCell(key, period, label, end) {
   }
   const input = el("input");
   input.id = "amount-" + key + "-" + period;
+  input.dataset.key = key;
+  input.dataset.period = period;
   input.setAttribute("aria-label", label);
-  input.setAttribute("aria-description", "Отображение в миллионах рублей, ввод в рублях.");
+  input.setAttribute("aria-description", inMillions(key) ? "Ввод в миллионах рублей." : "Отображение в миллионах рублей, ввод в рублях.");
   input.inputMode = "decimal";
   input.readOnly = report.as_of !== report.today;
   formatInput(input, values[period]);
@@ -224,13 +268,25 @@ function manualCell(key, period, label, end) {
   input.onfocus = () => {
     if (!input.readOnly && input.validity.valid) {
       original = values[period];
-      input.value = values[period] === null ? "" : fmt(values[period]).replace(/\s/g, "");
+      input.value = editAmount(values[period], inMillions(key));
       input.select();
+    }
+  };
+  input.onpaste = event => {
+    event.preventDefault();
+    if (busy || input.readOnly) return;
+    $("error").textContent = "";
+    try {
+      const count = pasteRange(input, event.clipboardData.getData("text/plain"));
+      if (count > 1) original = values[period];
+    } catch (error) {
+      $("error").textContent = "Ничего не вставлено. " + error.message;
+      $("error").scrollIntoView({block: "nearest"});
     }
   };
   input.oninput = () => {
     try {
-      values[period] = parseMoney(input.value);
+      values[period] = parseMoney(input.value, inMillions(key));
       input.setCustomValidity("");
       updateTotals();
     } catch (error) {
@@ -320,7 +376,7 @@ function draw(calculated = distribute(report.rows, report.plan.categories)) {
     Object.values(fields).forEach(name => labels.append(el("th", name)));
     labels.lastElementChild.classList.add("block-end");
   }
-  group("Период", 0, "period");
+  group("Период, млн ₽", 0, "period");
   group("Доходы", categories.length || 1, "income");
   if (!categories.length) {
     const th = el("th", "", "empty");

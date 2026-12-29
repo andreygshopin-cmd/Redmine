@@ -1,9 +1,34 @@
-export function parseMoney(input) {
+export function parseMoney(input, inMillions = false) {
   const clean = input.replace(/\s/g, "").replace(",", ".").replace("−", "-");
   if (!clean) return null;
-  const match = /^([+-]?)(\d{1,12})(?:\.(\d{0,2}))?$/.exec(clean);
-  if (!match) throw new Error("Введите сумму в рублях: до 12 цифр и не более двух знаков после запятой.");
-  return (match[1] === "-" ? -1 : 1) * (Number(match[2]) * 100 + Number((match[3] || "").padEnd(2, "0")));
+  const places = inMillions ? 8 : 2;
+  const match = /^([+-]?)(\d*)(?:\.(\d*))?$/.exec(clean);
+  const fraction = (match?.[3] || "").replace(/0+$/, "");
+  if (!match || !(match[2] || match[3]) || Number(match[2]) >= 10 ** (14 - places) || fraction.length > places) {
+    throw new Error(inMillions
+      ? "Введите сумму в млн ₽: до 6 цифр и не более 8 знаков после запятой."
+      : "Введите сумму в рублях: до 12 цифр и не более двух знаков после запятой.");
+  }
+  // Both units share the same integer kopeck storage, including pasted Excel cells.
+  return (match[1] === "-" ? -1 : 1) * Number(match[2] + fraction.padEnd(places, "0"));
+}
+
+export function editAmount(kopecks, inMillions) {
+  if (kopecks === null) return "";
+  const places = inMillions ? 8 : 2;
+  const digits = String(Math.abs(kopecks)).padStart(places + 1, "0");
+  const fraction = digits.slice(-places).replace(/0+$/, "");
+  return (kopecks < 0 ? "-" : "") + digits.slice(0, -places) + (fraction ? "," + fraction : "");
+}
+
+export function excelRange(text) {
+  if (!text) throw new Error("Скопируйте диапазон чисел из Excel.");
+  // Excel terminates the last row with CRLF. Preserve trailing empty cells and rows.
+  const rows = text.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n").map(line => line.split("\t"));
+  if (rows.some(row => row.length !== rows[0].length)) {
+    throw new Error("Строки разной длины. Скопируйте прямоугольный диапазон из Excel.");
+  }
+  return rows;
 }
 
 // Only * is special. Literal substrings avoid interpreting CRM names as regular expressions.

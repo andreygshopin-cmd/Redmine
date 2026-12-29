@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {createRequire} from "node:module";
 import test from "node:test";
-import {annualTotals, calculatePeriods, distribute, incomeDetails, parseMoney, parseRules, yearSum} from "../src/redmine/static/bdds-calc.js";
+import {annualTotals, calculatePeriods, distribute, editAmount, excelRange, incomeDetails, parseMoney, parseRules, yearSum} from "../src/redmine/static/bdds-calc.js";
 
 const columns = {
   finance: {credit: "Кредиты", deposit: "Депозиты"},
@@ -92,6 +92,23 @@ test("signed cash flows and balances use kopecks, including zero and December", 
   assert.equal(rows[12].check,-1);
   assert.equal(rows[0].check,null);
   assert.equal(rows[13].check,null);
+});
+
+test("BDDS: precise millions and Excel rows with blank and zero cells", () => {
+  assert.equal(parseMoney("−1 234,56",true),-123456000000);
+  assert.equal(parseMoney("1.25",true),125000000);
+  assert.equal(parseMoney(",00000001",true),1);
+  assert.equal(parseMoney("0",true),0);
+  assert.equal(parseMoney("",true),null);
+  for (const n of [-99999999999999,-123456789,0,1,125000000,99999999999999]) {
+    for (const unit of [true,false]) assert.equal(parseMoney(editAmount(n,unit),unit),n);
+  }
+  for (const bad of ["1000000","1,000000001","+",".","=1+2","abc"]) {
+    assert.throws(() => parseMoney(bad,true));
+  }
+  assert.deepEqual(excelRange("1\t2\t\r\n\t0\t\r\n"),[["1","2",""],["","0",""]]);
+  assert.deepEqual(excelRange("1\r\n\r\n"),[["1"],[""]]);
+  assert.throws(() => excelRange("1\t2\n3"));
 });
 
 let chromium;
@@ -209,7 +226,7 @@ test("BDDS: historical view, picker, category changes, current version and persi
   assert.equal(writes[0].values,undefined);
   await page.click("#today");
   await page.waitForSelector("#budget input:not([readonly])");
-  await salary.fill("-1,02");
+  await salary.fill("-0,00000102");
   assert.equal(await page.getAttribute("#annual-salary","title"),"-1,02 ₽");
   assert.equal(await page.getAttribute("#totalyear","title"),"2,01 ₽");
   assert.equal(await page.getAttribute("#checkyear","title"),"2,01 ₽");
@@ -277,12 +294,12 @@ test("BDDS: insert, move and save categories, remember the prompt setting and pr
   await page.click("#today");
   await page.waitForSelector("#budget input:not([readonly])");
   const salary = page.getByLabel("Январь: з/п");
-  await salary.fill("-1234567,89");
+  await salary.fill("-1,23456789");
   await salary.blur();
   assert.equal(await salary.inputValue(),"-1,2");
   assert.equal(await page.innerText("#annual-salary"),"-1,2");
   await salary.focus();
-  assert.equal(await salary.inputValue(),"-1234567,89");
+  assert.equal(await salary.inputValue(),"-1,23456789");
   await salary.blur();
   await page.click("#save");
   await page.getByText("Сохранено",{exact:true}).waitFor();
@@ -308,26 +325,27 @@ test("BDDS: offer to repeat only monthly expenses through December, with replace
   }
   await enter("Январь: Кредиты","125");
   await enter("Январь: Сбер","80");
-  await enter("2025: НДС и др. налоги","-5");
-  await enter("2027: НДС и др. налоги","-9");
-  await enter("Декабрь: НДС и др. налоги","-100000");
+  await enter("2025: НДС и др. налоги","-0,000005");
+  await enter("2027: НДС и др. налоги","-0,000009");
+  await enter("Декабрь: НДС и др. налоги","-0,1");
   assert.equal(prompts.length,0);
-  await enter("Октябрь: НДС и др. налоги","-155000,11");
+  await enter("Октябрь: НДС и др. налоги","-0,15500011");
   assert.equal(prompts.length,1);
+  assert.match(prompts[0],/-0,15500011 млн ₽/);
   assert.match(prompts[0],/Изменятся: ноябрь, декабрь/);
   assert.match(prompts[0],/Будут заменены введённые суммы: декабрь/);
   assert.equal(await page.inputValue("#amount-tax-11"),"");
   assert.equal(await page.inputValue("#amount-tax-12"),"-0,1");
   accept = true;
-  await enter("Октябрь: НДС и др. налоги","-155000,12");
+  await enter("Октябрь: НДС и др. налоги","-0,15500012");
   assert.equal(prompts.length,2);
-  assert.equal(await page.inputValue("#amount-tax-11"),"-155000,12");
+  assert.equal(await page.inputValue("#amount-tax-11"),"-0,15500012");
   await page.locator("#amount-tax-11").blur();
   assert.equal(await page.inputValue("#amount-tax-12"),"-0,2");
   assert.equal(await page.innerText("#annual-tax"),"-0,5");
   assert.equal(await page.innerText("#total12"),"-0,2");
   assert.equal(await page.innerText("#check12"),"-0,2");
-  await enter("Сентябрь: НДС и др. налоги","-155000,12");
+  await enter("Сентябрь: НДС и др. налоги","-0,15500012");
   await enter("Сентябрь: НДС и др. налоги","");
   assert.equal(prompts.length,2);
   assert.equal(writes.length,0);
@@ -336,5 +354,65 @@ test("BDDS: offer to repeat only monthly expenses through December, with replace
   assert.deepEqual(writes[0].values.tax,[-500,...Array(9).fill(null),...Array(3).fill(-15500012),-900]);
   assert.equal(writes[0].values.credit[2],null);
   assert.equal(writes[0].values.sber[2],null);
+  assert.deepEqual(errors,[]);
+});
+
+test("BDDS: Excel paste from active cell is atomic, respects units, and never fills unrelated months", {skip:!chromium}, async t => {
+  const {page,errors,writes} = await openBudget(t,[category("Категория")]);
+  const prompts = [];
+  page.on("dialog", async d => { prompts.push(d.message()); await d.dismiss(); });
+  async function paste(id, text) {
+    const field = page.locator("#amount-" + id);
+    await field.focus();
+    await field.evaluate((input, value) => {
+      const data = new DataTransfer();
+      data.setData("text/plain",value);
+      input.dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:data}));
+    },text);
+  }
+  await paste("credit-1","1\t2");
+  assert.equal(await page.inputValue("#amount-credit-1"),"");
+  assert.equal(await page.isDisabled("#save"),true);
+  await page.click("#today");
+  await page.waitForSelector("#budget input:not([readonly])");
+  await page.fill("#amount-credit-1","1,25");
+  await page.fill("#amount-deposit-3","0,7");
+  await paste("deposit-2","0,12\t-1,23456789\t-0.1\r\n\t-2\t0\r\n");
+  assert.equal(await page.inputValue("#amount-deposit-2"),"0,12");
+  assert.equal(await page.innerText("#total2"),"-1,2");
+  assert.equal(await page.innerText("#total3"),"-2,0");
+  assert.equal(await page.inputValue("#amount-deposit-3"),"");
+  assert.equal(await page.inputValue("#amount-overtime-3"),"0,0");
+  await paste("salary-4","-1\n-2\n-3\n");
+  await paste("sber-1","1 200,50\t23.45\n0\t-30\n");
+  assert.equal(await page.inputValue("#amount-sber-1"),"1200,5");
+  await paste("salary-3","-9\t-5\n-4\tтекст\n");
+  assert.match(await page.innerText("#error"),/Ничего не вставлено.*Апрель: переработки/);
+  assert.equal(await page.inputValue("#amount-salary-3"),"-2");
+  await paste("tax-1","-1\t-2");
+  assert.match(await page.innerText("#error"),/Диапазон выходит/);
+  assert.equal(await page.inputValue("#amount-tax-1"),"");
+  await paste("credit-12","5\n6");
+  assert.match(await page.innerText("#error"),/Диапазон выходит/);
+  assert.equal(await page.inputValue("#amount-credit-12"),"");
+  await paste("raiff-7","5\t6");
+  assert.equal(await page.inputValue("#amount-raiff-7"),"");
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  const v = writes[0].values;
+  assert.equal(v.credit[1],125000000);
+  assert.equal(v.deposit[2],12000000);
+  assert.equal(v.deposit[3],null);
+  assert.deepEqual(v.salary.slice(1,8),[null,-123456789,-200000000,-100000000,-200000000,-300000000,null]);
+  assert.deepEqual(v.overtime.slice(2,5),[-10000000,0,null]);
+  assert.deepEqual(v.sber.slice(1,3),[120050,0]);
+  assert.deepEqual(v.raiff.slice(1,3),[2345,-3000]);
+  assert.deepEqual(prompts,[]);
+  await page.reload();
+  await page.waitForSelector("#budget input");
+  await page.click("#today");
+  await page.waitForSelector("#budget input:not([readonly])");
+  await page.focus("#amount-salary-2");
+  assert.equal(await page.inputValue("#amount-salary-2"),"-1,23456789");
   assert.deepEqual(errors,[]);
 });
