@@ -87,6 +87,13 @@ th, td {
 #budget input:focus { outline-offset: -2px; background: #fff8dd; }
 #budget input:invalid, #budget td.invalid { color: var(--error); background: #ffdfde; font-weight: 600; }
 #budget .income { color: #145659; background: #f1faf9; }
+#budget td.income { padding: 0; }
+.income-link {
+  display: block; width: 100%; padding: 9px 8px; text-align: right;
+  text-decoration: underline dotted; text-underline-offset: 3px;
+}
+.income-link:hover { background: #d7eeed; text-decoration-style: solid; }
+.income-link:focus-visible { outline-offset: -2px; }
 #budget .total { background: #e6eff6; font-weight: 700; }
 #budget .adjacent > * { background: var(--pale); }
 #budget tr:last-child > * { border-bottom: none; }
@@ -108,6 +115,26 @@ dialog {
   padding: 0; color: var(--ink); box-shadow: 0 18px 70px #112c4533;
 }
 dialog::backdrop { background: #0c223660; }
+#incomeDetails[open] {
+  display: flex; flex-direction: column; width: min(990px, 96vw);
+  gap: 12px; padding: clamp(12px, 2vw, 22px);
+}
+#incomeDetails .row { flex-wrap: nowrap; }
+#incomeTitle { overflow-wrap: anywhere; }
+#incomeMeta { color: var(--muted); font-size: 14px; }
+#incomeDetails .grid { min-height: 0; max-height: 60dvh; }
+#incomeDetails thead { position: sticky; top: 0; z-index: 1; }
+#incomeDetails thead th { background: var(--blue); color: white; }
+#incomeDetails :is(th,td):not(:last-child) { text-align: left; }
+#incomeDetails :is(th,td):is(:nth-child(2),:nth-child(3)):not(:last-child) {
+  white-space: normal; overflow-wrap: anywhere; min-width: 130px;
+}
+#incomeDetails .deal > * { font-weight: 600; background: #e0f3f1; }
+#incomeDetails tr:not(.deal) td:nth-child(2) { padding-left: 20px; }
+#incomeDetails footer {
+  justify-content: space-between; padding: 10px 12px; font-size: 17px;
+  color: #145659; background: #e0f3f1; border-radius: 9px; font-weight: 600;
+}
 dialog form { display: grid; gap: 16px; padding: 22px; }
 .row .dismiss { font-size: 26px; width: 32px; }
 .name-field label { flex: 1 1 200px; min-width: 0; }

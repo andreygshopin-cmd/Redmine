@@ -42,6 +42,7 @@ export const yearSum = amounts => sum(amounts.slice(1, 13));
 export function distribute(rows, categories) {
   const rules = categories.map(category => parseRules(category.note));
   const income = categories.map(() => Array(14).fill(0));
+  const sources = categories.map(() => []);
   const missing = [], overlaps = [];
   for (const row of rows) {
     const names = {product: row.product.toLowerCase(), deal: row.deal.toLowerCase()};
@@ -49,6 +50,7 @@ export function distribute(rows, categories) {
     rules.forEach((list, i) => {
       if (!list.some(rule => rule.matches(names.product) || rule.matches(names.deal))) return;
       matched.push(categories[i].name);
+      sources[i].push(row);
       row.amounts.forEach((amount, p) => { income[i][p] += amount; });
     });
     if (matched.length === 1 || !row.amounts.slice(1, 13).some(Boolean)) continue;
@@ -56,7 +58,26 @@ export function distribute(rows, categories) {
     (matched.length ? overlaps : missing).push(issue);
   }
   const total = Array.from({length: 14}, (_, p) => sum(income.map(column => column[p])));
-  return {income, total, missing, overlaps};
+  return {income, total, missing, overlaps, sources};
+}
+
+export function incomeDetails(sources, period) {
+  const deals = new Map();
+  for (const row of sources) {
+    const invoices = row.invoices.filter(invoice => invoice.period === period);
+    if (!invoices.length) continue;
+    const id = row.deal_id || null;
+    if (!deals.has(id)) {
+      deals.set(id, {id, title: id ? row.deal : "Без привязки к сделке", total: 0, invoices: []});
+    }
+    const group = deals.get(id);
+    group.total += row.amounts[period];
+    for (const invoice of invoices) group.invoices.push({...invoice, product: row.product});
+  }
+  for (const group of deals.values()) {
+    group.invoices.sort((a, b) => a.due.localeCompare(b.due) || a.id - b.id);
+  }
+  return [...deals.values()].sort((a, b) => Number(!a.id) - Number(!b.id) || a.title.localeCompare(b.title, "ru"));
 }
 
 export function calculatePeriods(income, values, columns) {

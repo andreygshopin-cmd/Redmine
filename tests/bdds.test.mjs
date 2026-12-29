@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {createRequire} from "node:module";
 import test from "node:test";
-import {calculatePeriods, distribute, parseMoney, parseRules, yearSum} from "../src/redmine/static/bdds-calc.js";
+import {calculatePeriods, distribute, incomeDetails, parseMoney, parseRules, yearSum} from "../src/redmine/static/bdds-calc.js";
 
 const columns = {
   finance: {credit: "Кредиты", deposit: "Депозиты"},
@@ -12,8 +12,15 @@ const columns = {
 };
 const empty = () => Object.fromEntries(Object.keys({...columns.finance, ...columns.expenses, ...columns.balances})
   .map(k => [k, Array(k in columns.balances ? 13 : 14).fill(null)]));
-const a = {product:"КОТ", deal:"Лицензия (А+Б)", amounts:[500, 101, ...Array(11).fill(0), 200]};
-const b = {product:"КОТ сервис", deal:"Продление", amounts:[0, 0, 202, ...Array(11).fill(0)]};
+const a = {product:"КОТ", deal:"Лицензия (А+Б)", deal_id: 42, amounts:[500, 101, ...Array(11).fill(0), 200],
+  invoices:[
+    {id: 5, title:"Предыдущий год", period:0, due:"2025-11-30", amount:500},
+    {id: 6, title:"Аванс", period:1, due:"2026-01-02", amount:40},
+    {id: 7, title:"Остаток", period:1, due:"2026-01-30", amount:61},
+    {id: 8, title:"Следующий год", period:13, due:"2027-01-01", amount:200},
+  ]};
+const b = {product:"КОТ сервис", deal:"Продление", deal_id: 50, amounts:[0, 0, 202, ...Array(11).fill(0)],
+  invoices:[{id: 9, title:"Услуги", period:2, due:"2026-02-01", amount:202}]};
 const c = {product:"Другое", deal:"Обучение", amounts:[0, 101, ...Array(12).fill(0)]};
 const category = name => ({name, note:"CRM: Продукт = " + name});
 
@@ -29,6 +36,20 @@ test("year reconciliation: wildcard, literal names, overlaps even when missing o
   assert.equal(yearSum(distribute([a,b], [category("про*л*е")]).total), 202);
   assert.throws(() => parseRules("CRM: Продукт =  "));
   assert.equal(distribute([{...a,amounts:[23,...Array(13).fill(0)]}],[]).missing.length,0);
+});
+
+test("income details keep only matching products and periods, grouping by deal ID once", () => {
+  const service = {...a, product:"Поддержка", amounts:[0,-101,...Array(12).fill(0)],
+    invoices:[{id:10, title:"Корректировка", period:1, due:"2026-01-15", amount:-101}]};
+  const orphan = {...c, deal_id:null, invoices:[{id:11, period:1, due:"2026-01-16", amount:101}]};
+  const dist = distribute([a,b,service,orphan],[category("КОТ"),{name:"Всё",note:"CRM: Продукт = *\nCRM: Продукт = КОТ"}]);
+  const ids = (index,p) => incomeDetails(dist.sources[index],p).flatMap(d => d.invoices.map(i => i.id));
+  assert.deepEqual(ids(0,1),[6,7]);
+  assert.deepEqual(ids(1,1),[6,10,7,11]);
+  assert.deepEqual(ids(1,0),[5]);
+  assert.deepEqual(ids(1,13),[8]);
+  assert.deepEqual(ids(1,12),[]);
+  assert.deepEqual(incomeDetails(dist.sources[1],1).map(d => [d.id,d.total]),[[42,0],[null,101]]);
 });
 
 test("signed cash flows and balances use kopecks, including zero and December", () => {
@@ -83,7 +104,7 @@ test("BDDS: historical view, picker, category changes, current version and persi
     const current = searchParams.has("current");
     const today = "2026-12-29", snapshot = "2026-12-26";
     return route.fulfill({json:{year:2026,dates:[snapshot],today,as_of:current?today:snapshot,current,snapshot,
-      rows:[a,b], report_total:303, plan, columns}});
+      rows:[a,b], portal:"https://crm.example.org", report_total:303, plan, columns}});
   });
   await page.goto("https://bdds.test/");
   await page.waitForSelector("#budget input");
@@ -105,6 +126,21 @@ test("BDDS: historical view, picker, category changes, current version and persi
   assert.equal(await page.locator("#budget td.thick").count(),14);
   assert.equal(await page.innerText("#total1"),"1,01");
   assert.equal(await page.locator("#issues details").count(),0);
+  await page.getByRole("button",{name:/Январь: КОТ;/}).click();
+  assert.match(await page.innerText("#incomeTitle"),/Январь 2026/);
+  assert.match(await page.innerText("#incomeMeta"),/26.12.2026.*Сделок: 1.*Счетов: 2/);
+  assert.equal(await page.innerText("#incomeTotal"),"1,01 ₽");
+  assert.deepEqual(await page.locator("#incomeRows a").evaluateAll(links => links.map(l => [l.href,l.target])),[
+    ["https://crm.example.org/crm/deal/details/42/","_blank"],
+    ["https://crm.example.org/crm/type/31/details/6/","_blank"],
+    ["https://crm.example.org/crm/type/31/details/7/","_blank"],
+  ]);
+  assert.match(await page.innerText("#incomeRows"),/Аванс.*02.01.2026.*0,40/);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button",{name:/2027: КОТ;/}).click();
+  assert.equal(await page.locator("#incomeRows a").last().innerText(),"8");
+  await page.click("#incomeDetails .dismiss");
+  assert.equal(writes.length,0);
   await page.click("#save");
   await page.getByText("Сохранено",{exact:true}).waitFor();
   assert.equal(writes[0].values,undefined);

@@ -45,7 +45,7 @@ __BITRIX_TOP_NAV__
       <div class="grid" tabindex="0" role="region" aria-label="Таблица БДДС">
         <table id="budget" aria-label="Бюджет движения денежных средств"></table>
       </div>
-      <p class="hint">Нажмите на название категории, чтобы изменить или удалить её. Проверка = остатки прошлого периода + итого за месяц − остатки за месяц. Пустые ячейки считаются нулями.</p>
+      <p class="hint">Нажмите на сумму доходов, чтобы увидеть сделки и счета, или на название категории, чтобы изменить её. Проверка = остатки прошлого периода + итого за месяц − остатки за месяц. Пустые ячейки считаются нулями.</p>
       <section id="reconciliation" aria-label="Проверка доходов">
         <h2>Проверка доходов</h2>
         <div id="comparison" role="status"></div>
@@ -53,6 +53,22 @@ __BITRIX_TOP_NAV__
       </section>
     </section>
   </main>
+  <dialog id="incomeDetails" aria-labelledby="incomeTitle">
+    <div class="row">
+      <h2 id="incomeTitle"></h2>
+      <button type="button" class="dismiss" aria-label="Закрыть" autofocus>×</button>
+    </div>
+    <p id="incomeMeta"></p>
+    <div class="grid" tabindex="0" role="region" aria-label="Расшифровка доходов">
+      <table>
+        <thead><tr>
+          <th>ID</th><th>Сделка / Счёт</th><th>Продукт</th><th>Срок оплаты</th><th>Сумма с НДС, ₽</th>
+        </tr></thead>
+        <tbody id="incomeRows"></tbody>
+      </table>
+    </div>
+    <footer><span>Итого</span><strong id="incomeTotal"></strong></footer>
+  </dialog>
   <dialog id="category" aria-labelledby="editorTitle">
     <form id="editor">
       <div class="row"><h2 id="editorTitle">Категория доходов</h2>

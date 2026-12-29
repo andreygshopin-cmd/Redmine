@@ -6497,6 +6497,7 @@ def getBitrixInvoiceSummary(
     pipelineStages: Sequence[str] | None = None,
     amountMode: str = "with_vat",
     includeAdjacentYears: bool = False,
+    includeInvoices: bool = False,
 ) -> dict[str, object]:
     if engine is None:
         raise RuntimeError("DATABASE_URL is not set")
@@ -6562,9 +6563,11 @@ def getBitrixInvoiceSummary(
 
         whereSql = " AND ".join(whereClauses)
         dealTitleExpression = f"COALESCE({BITRIX_INVOICE_DEAL_TITLE_SQL}, CAST(deal_id AS TEXT), '—')"
+        detailFields = "item_id, title," if includeInvoices else ""
         query = text(
             f"""
             SELECT
+                {detailFields}
                 kot_products, products, energy_products, deal_products, deal_product_labels,
                 deal_id,
                 {dealTitleExpression} AS deal_title,
@@ -6598,6 +6601,10 @@ def getBitrixInvoiceSummary(
             },
         )
         amount = float(row["amount"] or 0)
+        if includeInvoices:
+            summaryRow.setdefault("invoices", []).append({
+                "id": row["item_id"], "title": row["title"], "date": row["invoice_date"], "amount": amount,
+            })
         # Cash flow uses the same snapshot and grouping, but its outer rows
         # must not contribute to the invoice report's twelve-month total.
         if row["invoice_date"].year != safeYear:

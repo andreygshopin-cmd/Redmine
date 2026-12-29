@@ -1,4 +1,4 @@
-import {calculatePeriods, distribute, parseMoney, parseRules, yearSum} from "./bdds-calc.js";
+import {calculatePeriods, distribute, incomeDetails, parseMoney, parseRules, yearSum} from "./bdds-calc.js";
 
 const $ = id => document.getElementById(id);
 const money = new Intl.NumberFormat("ru-RU", {minimumFractionDigits: 2, maximumFractionDigits: 2});
@@ -192,6 +192,50 @@ function manualCell(key, period, label, end) {
   return cell;
 }
 
+function bitrixId(id, isDeal) {
+  const cell = el("td");
+  if (!id) return cell;
+  const link = el("a", String(id));
+  link.href = report.portal + "/crm/" + (isDeal ? "deal" : "type/31") + "/details/" + encodeURIComponent(id) + "/";
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.setAttribute("aria-label", (isDeal ? "Сделка " : "Счёт ") + id + " в Bitrix");
+  cell.append(link);
+  return cell;
+}
+
+function showIncome(index, period, label) {
+  const deals = incomeDetails(allocation.sources[index], period);
+  const periodName = period === 0 || period === 13 ? label + " год" : label + " " + report.year;
+  $("incomeTitle").textContent = report.plan.categories[index].name + " · " + periodName;
+  const body = $("incomeRows");
+  body.replaceChildren();
+  let count = 0;
+  for (const deal of deals) {
+    const header = body.insertRow();
+    header.className = "deal";
+    const title = el("th", deal.title);
+    title.colSpan = 3;
+    title.scope = "row";
+    header.append(bitrixId(deal.id, true), title, el("td", fmt(deal.total)));
+    for (const invoice of deal.invoices) {
+      count++;
+      body.insertRow().append(bitrixId(invoice.id, false), el("td", invoice.title || "Счёт без названия"),
+        el("td", invoice.product), el("td", dateLabel(invoice.due)), el("td", fmt(invoice.amount)));
+    }
+  }
+  if (!count) {
+    const empty = el("td", "За этот период в категории нет счетов.");
+    empty.colSpan = 5;
+    body.insertRow().append(empty);
+  }
+  const snapshot = report.snapshot ? "Срез счетов: " + dateLabel(report.snapshot) : "Нет среза счетов";
+  $("incomeMeta").textContent = snapshot + " · Сделок: " + deals.filter(d => d.id).length + " · Счетов: " + count;
+  $("incomeTotal").textContent = fmt(allocation.income[index][period]) + " ₽";
+  $("incomeDetails").showModal();
+  body.closest(".grid").scrollTo(0, 0);
+}
+
 function draw(calculated = distribute(report.rows, report.plan.categories)) {
   allocation = calculated;
   const {year, columns, plan: {categories}} = report;
@@ -240,8 +284,16 @@ function draw(calculated = distribute(report.rows, report.plan.categories)) {
     period.scope = "row";
     tr.append(period);
     if (!categories.length) tr.append(el("td", "—", "empty"));
-    categories.forEach((category, i) => tr.append(el("td", fmt(allocation.income[i][p]),
-      category.border ? "income thick" : "income")));
+    categories.forEach((category, i) => {
+      const cell = el("td", "", category.border ? "income thick" : "income");
+      const button = el("button", fmt(allocation.income[i][p]), "income-link");
+      button.title = "Показать сделки и счета";
+      button.setAttribute("aria-haspopup", "dialog");
+      button.setAttribute("aria-label", label + ": " + category.name + ", " + button.textContent + " ₽");
+      button.onclick = () => showIncome(i, p, label);
+      cell.append(button);
+      tr.append(cell);
+    });
     function manual(fields) {
       const keys = Object.keys(fields);
       keys.forEach((key, index) => tr.append(manualCell(key, p, label + ": " + fields[key], index === keys.length - 1)));

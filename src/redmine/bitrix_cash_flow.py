@@ -140,7 +140,8 @@ def cash_flow(year, captured_for_date, current):
         raise HTTPException(422, "Выберите срез или режим «На сегодня».")
     summary = db.getBitrixInvoiceSummary(
         year, dateField="close_date", amountMode="with_vat",
-        capturedForDate=captured_for_date.isoformat() if captured_for_date else None, includeAdjacentYears=True,
+        capturedForDate=captured_for_date.isoformat() if captured_for_date else None,
+        includeAdjacentYears=True, includeInvoices=True,
     )
     run = summary["snapshot_run"]
     if captured_for_date and not run:
@@ -151,11 +152,18 @@ def cash_flow(year, captured_for_date, current):
     for row in summary["rows"]:
         amounts = [row.get("previous_year", 0), *(row["months"][str(m)] for m in range(1, 13)),
                    row.get("next_year", 0)]
+        invoices = []
+        for invoice in row["invoices"]:
+            due = invoice["date"]
+            period = due.month if due.year == year else (0 if due.year < year else 13)
+            invoices.append({"id": invoice["id"], "title": invoice["title"], "due": due,
+                             "period": period, "amount": _kopecks(invoice["amount"])})
         rows.append({"product": row["product"], "deal": row["deal_title"], "deal_id": row["deal_id"],
-                     "amounts": [_kopecks(value) for value in amounts]})
+                     "amounts": [_kopecks(value) for value in amounts], "invoices": invoices})
     return {
         "year": year, "dates": summary["available_dates"],
         "snapshot": snapshot, "as_of": as_of, "today": today, "current": current or not snapshot,
+        "portal": db.config.bitrixPortalUrl.rstrip("/"),
         "rows": rows, "report_total": _kopecks(summary["totals"]["year_total"]),
         "columns": {"finance": FINANCE, "expenses": EXPENSES, "balances": BALANCES},
         "plan": read_plan(year, as_of),

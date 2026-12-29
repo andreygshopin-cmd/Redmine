@@ -97,6 +97,7 @@ def test_both_invoice_exports_use_the_same_resolved_product(invoices):
 
 def test_bdds_uses_due_dates_vat_and_adjacent_years_in_one_snapshot(invoices):
     with db.engine.begin() as conn:
+        conn.exec_driver_sql("UPDATE bitrix_crm_snapshot_items SET title = 'Счёт за курс' WHERE item_id = 1")
         conn.exec_driver_sql("""INSERT INTO bitrix_crm_snapshot_items
             (snapshot_run_id, entity_type, item_id, deal_id, close_date, opportunity, products) VALUES
             (2, 'invoice', 6, 42, '2025-01-01', 11.12, 'Обучения'),
@@ -113,7 +114,15 @@ def test_bdds_uses_due_dates_vat_and_adjacent_years_in_one_snapshot(invoices):
     assert by_product["Обучения"]["amounts"] == [1112] + [0] * 9 + [18000, 0, 1, 3210]
     assert by_product["КОТ"]["amounts"] == [0] * 13 + [1200]
     assert by_product["Обучения"]["deal"] == "Курс"
+    assert by_product["Обучения"]["deal_id"] == 42
+    bills = {bill["id"]: bill for bill in by_product["Обучения"]["invoices"]}
+    assert set(bills) == {1, 2, 6, 7, 10}
+    assert bills[1] == {"id": 1, "title": "Счёт за курс", "due": "2026-10-01", "period": 10, "amount": 12000}
+    for row in data["rows"]:
+        for period, amount in enumerate(row["amounts"]):
+            assert amount == sum(b["amount"] for b in row["invoices"] if b["period"] == period)
     reference = db.getBitrixInvoiceSummary(2026, dateField="close_date", capturedForDate="2026-10-24")
+    assert all("invoices" not in row for row in reference["rows"])
     assert data["report_total"] == round(reference["totals"]["year_total"] * 100) == 18001
     assert invoices.get("/api/bitrix/bdds?year=2026&captured_for_date=2026-01-01").status_code == 404
 
