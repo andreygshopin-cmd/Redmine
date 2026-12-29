@@ -1,4 +1,4 @@
-import {calculatePeriods, distribute, incomeDetails, parseMoney, parseRules, yearSum} from "./bdds-calc.js";
+import {annualTotals, calculatePeriods, distribute, incomeDetails, parseMoney, parseRules, periodAmount, yearSum} from "./bdds-calc.js";
 
 const $ = id => document.getElementById(id);
 const money = new Intl.NumberFormat("ru-RU", {minimumFractionDigits: 2, maximumFractionDigits: 2});
@@ -137,15 +137,27 @@ async function save() {
 
 function updateTotals() {
   const periods = calculatePeriods(allocation.total, report.plan.values, report.columns);
-  periods.forEach(({total, check}, i) => {
+  const annual = annualTotals(periods, report.plan.values, report.columns);
+  for (const [key, amount] of Object.entries(annual.amounts)) {
+    $("annual-" + key).textContent = amount === null ? "—" : fmt(amount);
+  }
+  function display({total, check}, i) {
     $("total" + i).textContent = fmt(total);
     const cell = $("check" + i);
     cell.textContent = check === null ? "—" : fmt(check);
     cell.classList.toggle("invalid", Boolean(check));
-  });
+  }
+  periods.forEach(display);
+  display(annual, "year");
 }
 
 function manualCell(key, period, label, end) {
+  if (period === "year") {
+    const cell = el("td", "", end ? "block-end" : "");
+    cell.id = "annual-" + key;
+    if (key in report.columns.balances) cell.title = "Остаток на конец декабря";
+    return cell;
+  }
   const values = report.plan.values[key];
   const cell = el("td", "", end ? "amount block-end" : "amount");
   if (period >= values.length) {
@@ -183,7 +195,9 @@ function manualCell(key, period, label, end) {
   input.onkeydown = event => {
     if (event.key === "Enter" && input.reportValidity()) {
       event.preventDefault();
-      const next = cell.parentElement.nextElementSibling?.cells[cell.cellIndex]?.querySelector("input");
+      let nextRow = cell.parentElement.nextElementSibling;
+      if (nextRow?.classList.contains("annual")) nextRow = nextRow.nextElementSibling;
+      const next = nextRow?.cells[cell.cellIndex]?.querySelector("input");
       if (next) next.focus();
       else input.blur();
     }
@@ -231,7 +245,7 @@ function showIncome(index, period, label) {
   }
   const snapshot = report.snapshot ? "Срез счетов: " + dateLabel(report.snapshot) : "Нет среза счетов";
   $("incomeMeta").textContent = snapshot + " · Сделок: " + deals.filter(d => d.id).length + " · Счетов: " + count;
-  $("incomeTotal").textContent = fmt(allocation.income[index][period]) + " ₽";
+  $("incomeTotal").textContent = fmt(periodAmount(allocation.income[index], period)) + " ₽";
   $("incomeDetails").showModal();
   body.closest(".grid").scrollTo(0, 0);
 }
@@ -277,16 +291,17 @@ function draw(calculated = distribute(report.rows, report.plan.categories)) {
   manualHeaders("Остатки на счетах", columns.balances, "balance");
   group("Проверка");
   const body = table.createTBody();
-  [String(year - 1), ...months, String(year + 1)].forEach((label, p) => {
+  function drawPeriod(label, p) {
     const tr = body.insertRow();
     if (p === 0 || p === 13) tr.className = "adjacent";
+    if (p === "year") tr.className = "annual";
     const period = el("th", label, "period");
     period.scope = "row";
     tr.append(period);
     if (!categories.length) tr.append(el("td", "—", "empty"));
     categories.forEach((category, i) => {
       const cell = el("td", "", category.border ? "income thick" : "income");
-      const button = el("button", fmt(allocation.income[i][p]), "income-link");
+      const button = el("button", fmt(periodAmount(allocation.income[i], p)), "income-link");
       button.title = "Показать сделки и счета";
       button.setAttribute("aria-haspopup", "dialog");
       button.setAttribute("aria-label", label + ": " + category.name + ", " + button.textContent + " ₽");
@@ -306,7 +321,11 @@ function draw(calculated = distribute(report.rows, report.plan.categories)) {
     tr.append(total);
     manual(columns.balances);
     tr.append(check);
-  });
+  }
+  drawPeriod(String(year - 1), 0);
+  months.forEach((month, i) => drawPeriod(month, i + 1));
+  drawPeriod("Итого за год", "year");
+  drawPeriod(String(year + 1), 13);
   updateTotals();
   reconcile();
 }
@@ -423,6 +442,19 @@ $("copy").onclick = () => {
 };
 
 document.querySelector(".format").onclick = () => {
+  const taken = new Set();
+  function markProducts(rows) {
+    for (const row of rows) taken.add(row.product.toLowerCase());
+  }
+  allocation.sources.forEach((rows, i) => {
+    if (i !== editingIndex) markProducts(rows);
+  });
+  try {
+    markProducts(distribute(report.rows, [{note: $("note").value}]).sources[0]);
+  } catch (error) {
+    $("editorError").textContent = error.message;
+    return;
+  }
   const options = $("options");
   options.replaceChildren();
   $("search").value = "";
@@ -442,6 +474,7 @@ document.querySelector(".format").onclick = () => {
     Number(y.has("Продукт")) - Number(x.has("Продукт")) || collator.compare(a, b));
   for (const [value, kinds] of sorted) {
     const label = el("label", "", "checkbox");
+    if (kinds.has("Продукт") && !taken.has(value.toLowerCase())) label.classList.add("free-product");
     const box = el("input");
     box.type = "checkbox";
     box.value = value;

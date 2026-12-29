@@ -38,6 +38,7 @@ export function parseRules(note) {
 
 export const sum = amounts => amounts.reduce((total, value) => total + (value ?? 0), 0);
 export const yearSum = amounts => sum(amounts.slice(1, 13));
+export const periodAmount = (amounts, period) => period === "year" ? yearSum(amounts) : amounts[period];
 
 export function distribute(rows, categories) {
   const rules = categories.map(category => parseRules(category.note));
@@ -64,14 +65,16 @@ export function distribute(rows, categories) {
 export function incomeDetails(sources, period) {
   const deals = new Map();
   for (const row of sources) {
-    const invoices = row.invoices.filter(invoice => invoice.period === period);
+    const invoices = row.invoices.filter(invoice => period === "year"
+      ? invoice.period >= 1 && invoice.period <= 12
+      : invoice.period === period);
     if (!invoices.length) continue;
     const id = row.deal_id || null;
     if (!deals.has(id)) {
       deals.set(id, {id, title: id ? row.deal : "Без привязки к сделке", total: 0, invoices: []});
     }
     const group = deals.get(id);
-    group.total += row.amounts[period];
+    group.total += periodAmount(row.amounts, period);
     for (const invoice of invoices) group.invoices.push({...invoice, product: row.product});
   }
   for (const group of deals.values()) {
@@ -89,4 +92,13 @@ export function calculatePeriods(income, values, columns) {
       : null;
     return {total, check};
   });
+}
+
+export function annualTotals(periods, values, columns) {
+  const amounts = {};
+  for (const [key, entries] of Object.entries(values)) {
+    // Balances are stocks at year end, not a sum of monthly flows.
+    amounts[key] = key in columns.balances ? entries[12] : yearSum(entries);
+  }
+  return {amounts, total: yearSum(periods.map(p => p.total)), check: yearSum(periods.map(p => p.check))};
 }

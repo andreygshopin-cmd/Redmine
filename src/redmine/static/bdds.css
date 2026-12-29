@@ -96,6 +96,9 @@ th, td {
 .income-link:focus-visible { outline-offset: -2px; }
 #budget .total { background: #e6eff6; font-weight: 700; }
 #budget .adjacent > * { background: var(--pale); }
+#budget .annual > * { background: #dcebf4; font-weight: 700; border-top: 2px solid var(--blue); }
+#budget .annual .income { background: #cfeae7; }
+#budget .annual .income-link { font-weight: inherit; }
 #budget tr:last-child > * { border-bottom: none; }
 #budget tbody tr:hover > * { box-shadow: inset 0 0 0 100px #4880a00d; }
 .hint { margin: 10px 0 20px; }
@@ -145,6 +148,7 @@ textarea { resize: vertical; }
 .checkbox input { min-height: 0; width: 17px; height: 17px; flex-shrink: 0; accent-color: var(--blue); }
 #options { max-height: 45dvh; overflow-y: auto; }
 #options label { padding: 7px 0; border-bottom: 1px solid var(--line); }
+#picker .free-product:not(:has(:checked)) { color: #075ac5; font-weight: 600; }
 #options label[hidden], [hidden] { display: none !important; }
 #editorError:empty { display: none; }
 footer { justify-content: flex-end; }
