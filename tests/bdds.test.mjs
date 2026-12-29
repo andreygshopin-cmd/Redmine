@@ -98,7 +98,7 @@ let chromium;
 try { ({chromium} = createRequire(import.meta.url)("playwright")); }
 catch (error) { if (error.code !== "MODULE_NOT_FOUND") throw error; }
 
-test("BDDS: historical view, picker, category changes, current version and persistence", {skip:!chromium}, async t => {
+async function openBudget(t, categories = [], rows = [a,b]) {
   const browser = await chromium.launch({channel:"chrome"});
   t.after(() => browser.close());
   const page = await browser.newPage({offline:true,viewport:{width:1366,height:800}});
@@ -107,7 +107,7 @@ test("BDDS: historical view, picker, category changes, current version and persi
   page.setDefaultTimeout(5000);
   const html = readFileSync("src/redmine/templates/bitrix_cash_flow.html","utf8")
     .replace("__BITRIX_TOP_NAV__","").replace("__BITRIX_TOP_NAV_CSS__","");
-  const plan = {revision:0, values:empty(), categories:[], values_date:null};
+  const plan = {revision:0, values:empty(), categories, values_date:null};
   await page.route("**/*",route => {
     const req = route.request();
     const {pathname,origin,searchParams} = new URL(req.url());
@@ -124,10 +124,15 @@ test("BDDS: historical view, picker, category changes, current version and persi
     const current = searchParams.has("current");
     const today = "2026-12-29", snapshot = "2026-12-26";
     return route.fulfill({json:{year:2026,dates:[snapshot],today,as_of:current?today:snapshot,current,snapshot,
-      rows:[a,b], portal:"https://crm.example.org", report_total:303, plan, columns}});
+      rows, portal:"https://crm.example.org", report_total:rows.reduce((total,row) => total + yearSum(row.amounts),0), plan, columns}});
   });
   await page.goto("https://bdds.test/");
   await page.waitForSelector("#budget input");
+  return {page,errors,writes};
+}
+
+test("BDDS: historical view, picker, category changes, current version and persistence", {skip:!chromium}, async t => {
+  const {page,errors,writes} = await openBudget(t);
   assert.equal(await page.locator("#budget tbody tr").count(),15);
   assert.deepEqual((await page.locator("#budget tbody th").allTextContents()).slice(-3),["Декабрь","Итого за год","2027"]);
   assert.equal(await page.locator("#budget input").count(),166);
@@ -136,12 +141,16 @@ test("BDDS: historical view, picker, category changes, current version and persi
   await page.click("#addCategory");
   assert.equal(await page.isChecked("#border"),false);
   await page.click(".format");
+  assert.equal(await page.isChecked("#onlyProducts"),true);
+  assert.equal(await page.isChecked("#onlyFree"),true);
+  assert.equal(await page.locator("#options label:visible").count(),2);
   const free = () => page.locator("#options label.free-product").allTextContents();
   assert.deepEqual(await free(),["Продукт: КОТ","Продукт: КОТ сервис"]);
   const productColor = () => page.getByLabel("Продукт: КОТ",{exact:true}).evaluate(box => getComputedStyle(box.parentElement).color);
   assert.equal(await productColor(),"rgb(7, 90, 197)");
   await page.getByLabel("Продукт: КОТ", {exact:true}).check();
   assert.notEqual(await productColor(),"rgb(7, 90, 197)");
+  await page.uncheck("#onlyProducts");
   await page.fill("#search","Продление");
   await page.getByLabel("Сделка: Продление").check();
   await page.click("#insert");
@@ -149,8 +158,11 @@ test("BDDS: historical view, picker, category changes, current version and persi
   assert.equal(await page.inputValue("#name"),"КОТ; Продление");
   await page.check("#border");
   await page.click("#editor [type=submit]");
+  await page.check("#skipPrompt");
+  await page.click("#savePrompt [value=later]");
   assert.equal(await page.locator("#budget td.thick").count(),15);
-  assert.equal(await page.innerText(".annual .income-link"),"3,03");
+  assert.equal(await page.innerText(".annual .income-link"),"<0,1");
+  assert.equal(await page.locator("#budget td.income:empty").count(),10);
   await page.click(".annual .income-link");
   assert.match(await page.innerText("#incomeTitle"),/Итого за год 2026/);
   assert.equal(await page.innerText("#incomeTotal"),"3,03 ₽");
@@ -159,15 +171,23 @@ test("BDDS: historical view, picker, category changes, current version and persi
   await page.click("#addCategory");
   await page.click(".format");
   assert.deepEqual(await free(),[]);
+  assert.equal(await page.isVisible("#noOptions"),true);
+  await page.uncheck("#onlyFree");
+  assert.equal(await page.locator("#options label:visible").count(),2);
+  await page.uncheck("#onlyProducts");
+  assert.equal(await page.locator("#options label:visible").count(),4);
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await page.click(".edit");
   await page.fill("#note","CRM: Продукт = кот с*");
   await page.click(".format");
   assert.deepEqual(await free(),["Продукт: КОТ"]);
+  assert.equal(await page.locator("#options label:visible").count(),1);
+  await page.uncheck("#onlyProducts");
+  assert.deepEqual(await page.locator("#options label:visible").allTextContents(),["Продукт: КОТ","Сделка: Лицензия (А+Б)"]);
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
-  assert.equal(await page.innerText("#total1"),"1,01");
+  assert.equal(await page.innerText("#total1"),"<0,1");
   assert.equal(await page.locator("#issues details").count(),0);
   await page.getByRole("button",{name:/Январь: КОТ;/}).click();
   assert.match(await page.innerText("#incomeTitle"),/Январь 2026/);
@@ -190,10 +210,10 @@ test("BDDS: historical view, picker, category changes, current version and persi
   await page.click("#today");
   await page.waitForSelector("#budget input:not([readonly])");
   await salary.fill("-1,02");
-  assert.equal(await page.innerText("#annual-salary"),"-1,02");
-  assert.equal(await page.innerText("#totalyear"),"2,01");
-  assert.equal(await page.innerText("#checkyear"),"2,01");
-  assert.equal(await page.innerText("#total1"),"-0,01");
+  assert.equal(await page.getAttribute("#annual-salary","title"),"-1,02 ₽");
+  assert.equal(await page.getAttribute("#totalyear","title"),"2,01 ₽");
+  assert.equal(await page.getAttribute("#checkyear","title"),"2,01 ₽");
+  assert.equal(await page.getAttribute("#total1","title"),"-0,01 ₽");
   assert.equal(await page.locator("#check1.invalid").count(),1);
   await page.getByLabel("2025: Сбер").fill("0,01");
   assert.equal(await page.locator("#check1.invalid").count(),0);
@@ -216,7 +236,105 @@ test("BDDS: historical view, picker, category changes, current version and persi
   for (const width of [1366,390]) {
     await page.setViewportSize({width,height:800});
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-    assert.equal(await page.locator(".grid").first().evaluate(e => e.scrollWidth > e.clientWidth), true);
+    const scrolls = await page.getByRole("region",{name:"Таблица БДДС"}).evaluate(e => e.scrollWidth > e.clientWidth);
+    assert.equal(scrolls,width === 390);
   }
+  assert.deepEqual(errors,[]);
+});
+
+test("BDDS: insert, move and save categories, remember the prompt setting and preserve precise amounts", {skip:!chromium}, async t => {
+  const big = {...a, amounts:[50100000,125000000,...Array(11).fill(0),100000000]};
+  const {page,errors,writes} = await openBudget(t,[category("КОТ"),category("Конец")],[big,b]);
+  const headers = () => page.locator("#budget .edit").allTextContents();
+  assert.equal(await page.locator("#reconciliation").evaluate(e => e.nextElementSibling.querySelector("#budget") !== null),true);
+  assert.equal(await page.innerText("#budget .annual .income-link"),"1,3");
+  assert.equal(await page.innerText("#total1"),"1,3");
+  assert.equal(await page.locator("#budget .adjacent .income-link").first().evaluate(e => getComputedStyle(e).color),"rgb(112, 119, 128)");
+  await page.click("#addCategory");
+  await page.fill("#name","Сервис");
+  await page.fill("#note","CRM: Продукт = КОТ сервис");
+  await page.selectOption("#position","1");
+  await page.click("#editor [type=submit]");
+  await page.check("#skipPrompt");
+  await page.click("#savePrompt [value=save]");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.deepEqual(writes[0].categories.map(c => c.name),["КОТ","Сервис","Конец"]);
+  await page.reload();
+  await page.waitForSelector("#budget .edit");
+  assert.deepEqual(await headers(),["КОТ","Сервис","Конец"]);
+  await page.getByRole("button",{name:"Конец",exact:true}).click();
+  await page.selectOption("#position","0");
+  await page.click("#editor [type=submit]");
+  assert.deepEqual(await headers(),["Конец","КОТ","Сервис"]);
+  assert.equal(await page.isVisible("#savePrompt"),false);
+  assert.equal(writes.length,1);
+  await page.getByRole("button",{name:"Конец",exact:true}).click();
+  await page.check("#askAgain");
+  await page.click("#editor [type=submit]");
+  await page.click("#savePrompt [value=save]");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.deepEqual(writes[1].categories.map(c => c.name),["Конец","КОТ","Сервис"]);
+  await page.click("#today");
+  await page.waitForSelector("#budget input:not([readonly])");
+  const salary = page.getByLabel("Январь: з/п");
+  await salary.fill("-1234567,89");
+  await salary.blur();
+  assert.equal(await salary.inputValue(),"-1,2");
+  assert.equal(await page.innerText("#annual-salary"),"-1,2");
+  await salary.focus();
+  assert.equal(await salary.inputValue(),"-1234567,89");
+  await salary.blur();
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.equal(writes[2].values.salary[1],-123456789);
+  assert.deepEqual(errors,[]);
+});
+
+test("BDDS: offer to repeat only monthly expenses through December, with replacement warning", {skip:!chromium}, async t => {
+  const {page,errors,writes} = await openBudget(t);
+  const prompts = [];
+  let accept = false;
+  page.on("dialog", async dialog => {
+    prompts.push(dialog.message());
+    if (accept) await dialog.accept();
+    else await dialog.dismiss();
+  });
+  await page.click("#today");
+  await page.waitForSelector("#budget input:not([readonly])");
+  async function enter(label, value) {
+    const input = page.getByLabel(label,{exact:true});
+    await input.fill(value);
+    await input.press("Enter");
+  }
+  await enter("Январь: Кредиты","125");
+  await enter("Январь: Сбер","80");
+  await enter("2025: НДС и др. налоги","-5");
+  await enter("2027: НДС и др. налоги","-9");
+  await enter("Декабрь: НДС и др. налоги","-100000");
+  assert.equal(prompts.length,0);
+  await enter("Октябрь: НДС и др. налоги","-155000,11");
+  assert.equal(prompts.length,1);
+  assert.match(prompts[0],/Изменятся: ноябрь, декабрь/);
+  assert.match(prompts[0],/Будут заменены введённые суммы: декабрь/);
+  assert.equal(await page.inputValue("#amount-tax-11"),"");
+  assert.equal(await page.inputValue("#amount-tax-12"),"-0,1");
+  accept = true;
+  await enter("Октябрь: НДС и др. налоги","-155000,12");
+  assert.equal(prompts.length,2);
+  assert.equal(await page.inputValue("#amount-tax-11"),"-155000,12");
+  await page.locator("#amount-tax-11").blur();
+  assert.equal(await page.inputValue("#amount-tax-12"),"-0,2");
+  assert.equal(await page.innerText("#annual-tax"),"-0,5");
+  assert.equal(await page.innerText("#total12"),"-0,2");
+  assert.equal(await page.innerText("#check12"),"-0,2");
+  await enter("Сентябрь: НДС и др. налоги","-155000,12");
+  await enter("Сентябрь: НДС и др. налоги","");
+  assert.equal(prompts.length,2);
+  assert.equal(writes.length,0);
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.deepEqual(writes[0].values.tax,[-500,...Array(9).fill(null),...Array(3).fill(-15500012),-900]);
+  assert.equal(writes[0].values.credit[2],null);
+  assert.equal(writes[0].values.sber[2],null);
   assert.deepEqual(errors,[]);
 });

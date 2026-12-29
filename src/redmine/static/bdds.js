@@ -3,10 +3,28 @@ import {annualTotals, calculatePeriods, distribute, incomeDetails, parseMoney, p
 const $ = id => document.getElementById(id);
 const money = new Intl.NumberFormat("ru-RU", {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const fmt = value => money.format(value / 100);
+const millions = new Intl.NumberFormat("ru-RU", {minimumFractionDigits: 1, maximumFractionDigits: 1});
+function compact(amount) {
+  if (amount === null) return "—";
+  // Keep small, nonzero receipts and discrepancies distinguishable from zero.
+  if (amount && Math.abs(amount) < 5_000_000) return amount < 0 ? ">−0,1" : "<0,1";
+  return millions.format(amount / 100_000_000);
+}
+function setAmount(cell, amount, hint = "") {
+  cell.textContent = compact(amount);
+  cell.title = [hint, amount === null ? "" : fmt(amount) + " ₽"].filter(Boolean).join(": ");
+}
 const dateLabel = value => value.split("-").reverse().join(".");
 const months = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
   "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
 const api = "/api/bitrix/bdds";
+const skipPromptKey = "bdds.skipCategorySavePrompt";
+let skipPrompt = false;
+try { skipPrompt = localStorage.getItem(skipPromptKey) === "true"; } catch { /* Storage is optional. */ }
+function setSkipPrompt(value) {
+  skipPrompt = value;
+  try { localStorage.setItem(skipPromptKey, String(value)); } catch { /* Keep the tab preference. */ }
+}
 let report, allocation, editingIndex, dirty = false, valuesChanged = false, busy = false;
 
 function el(tag, text = "", className = "") {
@@ -139,23 +157,54 @@ function updateTotals() {
   const periods = calculatePeriods(allocation.total, report.plan.values, report.columns);
   const annual = annualTotals(periods, report.plan.values, report.columns);
   for (const [key, amount] of Object.entries(annual.amounts)) {
-    $("annual-" + key).textContent = amount === null ? "—" : fmt(amount);
+    setAmount($("annual-" + key), amount, key in report.columns.balances ? "Остаток на конец декабря" : "");
   }
   function display({total, check}, i) {
-    $("total" + i).textContent = fmt(total);
+    setAmount($("total" + i), total);
     const cell = $("check" + i);
-    cell.textContent = check === null ? "—" : fmt(check);
+    setAmount(cell, check);
     cell.classList.toggle("invalid", Boolean(check));
   }
   periods.forEach(display);
   display(annual, "year");
 }
 
+function formatInput(input, amount) {
+  input.value = amount === null ? "" : compact(amount);
+  input.title = (amount === null ? "" : fmt(amount) + " ₽. ") +
+    (input.readOnly ? "Для ввода нажмите «На сегодня»" : "Ввод в рублях");
+  input.style.width = Math.max(6, input.value.length + 1) + "ch";
+}
+
+function offerExpenseFill(key, period) {
+  const {year, columns, plan} = report;
+  if (!(key in columns.expenses) || period < 1 || period >= 12) return;
+  const values = plan.values[key];
+  const amount = values[period];
+  if (amount === null) return;
+  const targets = [];
+  for (let m = period + 1; m <= 12; m++) {
+    if (!$("amount-" + key + "-" + m).validity.valid) return;
+    if (values[m] !== amount) targets.push(m);
+  }
+  if (!targets.length) return;
+  const replaced = targets.filter(m => values[m] !== null);
+  const names = periods => periods.map(m => months[m - 1].toLowerCase()).join(", ");
+  const warning = replaced.length ? "\nБудут заменены введённые суммы: " + names(replaced) + "." : "";
+  if (!confirm("Заполнить расходы «" + columns.expenses[key] + "» на следующие месяцы до декабря " + year +
+      " года включительно?\n\nПо " + fmt(amount) + " ₽ в месяц.\nИзменятся: " + names(targets) + "." + warning)) return;
+  for (const m of targets) {
+    values[m] = amount;
+    formatInput($("amount-" + key + "-" + m), amount);
+  }
+  updateTotals();
+  status("Расходы заполнены до декабря. Нажмите «Сохранить».");
+}
+
 function manualCell(key, period, label, end) {
   if (period === "year") {
     const cell = el("td", "", end ? "block-end" : "");
     cell.id = "annual-" + key;
-    if (key in report.columns.balances) cell.title = "Остаток на конец декабря";
     return cell;
   }
   const values = report.plan.values[key];
@@ -165,18 +214,17 @@ function manualCell(key, period, label, end) {
     return cell;
   }
   const input = el("input");
+  input.id = "amount-" + key + "-" + period;
   input.setAttribute("aria-label", label);
+  input.setAttribute("aria-description", "Отображение в миллионах рублей, ввод в рублях.");
   input.inputMode = "decimal";
   input.readOnly = report.as_of !== report.today;
-  function format() {
-    input.value = values[period] === null ? "" : fmt(values[period]);
-    input.title = input.readOnly ? "Для ввода нажмите «На сегодня»" : input.value;
-    input.style.width = Math.max(14, input.value.length + 2) + "ch";
-  }
-  format();
+  formatInput(input, values[period]);
+  let original;
   input.onfocus = () => {
-    if (!input.readOnly) {
-      input.value = input.value.replace(/\s/g, "");
+    if (!input.readOnly && input.validity.valid) {
+      original = values[period];
+      input.value = values[period] === null ? "" : fmt(values[period]).replace(/\s/g, "");
       input.select();
     }
   };
@@ -191,7 +239,11 @@ function manualCell(key, period, label, end) {
     valuesChanged = true;
     markChanged();
   };
-  input.onblur = () => { if (input.validity.valid) format(); };
+  input.onblur = () => {
+    if (input.readOnly || !input.validity.valid) return;
+    formatInput(input, values[period]);
+    if (values[period] !== original) offerExpenseFill(key, period);
+  };
   input.onkeydown = event => {
     if (event.key === "Enter" && input.reportValidity()) {
       event.preventDefault();
@@ -298,16 +350,18 @@ function draw(calculated = distribute(report.rows, report.plan.categories)) {
     const period = el("th", label, "period");
     period.scope = "row";
     tr.append(period);
-    if (!categories.length) tr.append(el("td", "—", "empty"));
+    if (!categories.length) tr.append(el("td", "", "empty"));
     categories.forEach((category, i) => {
       const cell = el("td", "", category.border ? "income thick" : "income");
-      const button = el("button", fmt(periodAmount(allocation.income[i], p)), "income-link");
-      button.title = "Показать сделки и счета";
+      tr.append(cell);
+      const amount = periodAmount(allocation.income[i], p);
+      if (!amount) return;
+      const button = el("button", compact(amount), "income-link");
+      button.title = fmt(amount) + " ₽. Показать сделки и счета";
       button.setAttribute("aria-haspopup", "dialog");
-      button.setAttribute("aria-label", label + ": " + category.name + ", " + button.textContent + " ₽");
+      button.setAttribute("aria-label", label + ": " + category.name + ", " + fmt(amount) + " ₽");
       button.onclick = () => showIncome(i, p, label);
       cell.append(button);
-      tr.append(cell);
     });
     function manual(fields) {
       const keys = Object.keys(fields);
@@ -349,7 +403,6 @@ function reconcile() {
   ]) {
     if (!rows.length) continue;
     const details = el("details");
-    details.open = true;
     details.append(el("summary", title + ": " + rows.length, "bad"));
     const grid = el("div", "", "grid");
     const table = el("table");
@@ -377,6 +430,12 @@ function edit(index = -1) {
   $("editorTitle").textContent = category ? "Изменить категорию доходов" : "Новая категория доходов";
   $("name").value = category?.name || "";
   $("note").value = category?.note || "";
+  const others = report.plan.categories.filter((_, i) => i !== index);
+  $("position").replaceChildren(...others.map((c, i) => new Option((i + 1) + ". Перед «" + c.name + "»", i)),
+    new Option((others.length + 1) + ". В конец", others.length));
+  $("position").selectedIndex = category ? index : others.length;
+  $("restorePrompt").hidden = !skipPrompt;
+  $("askAgain").checked = false;
   $("border").checked = Boolean(category?.border);
   $("remove").hidden = !category;
   preview();
@@ -405,7 +464,22 @@ function applyCategory() {
   $("category").close();
   markChanged();
   draw();
+  if ($("askAgain").checked) setSkipPrompt(false);
+  if (!skipPrompt) {
+    $("saveMessage").textContent = "Будут сохранены все изменения категорий за " + report.year + " год" +
+      (valuesChanged ? " и введённые вручную суммы." : ".");
+    $("skipPrompt").checked = false;
+    $("savePrompt").returnValue = "";
+    $("savePrompt").showModal();
+  }
 }
+
+$("savePrompt").onclose = () => {
+  const action = $("savePrompt").returnValue;
+  if (!action) return;
+  setSkipPrompt($("skipPrompt").checked);
+  if (action === "save") save();
+};
 
 $("editor").onsubmit = event => {
   event.preventDefault();
@@ -419,7 +493,8 @@ $("editor").onsubmit = event => {
       throw new Error("Категория с таким названием уже есть.");
     }
     if (editingIndex < 0 && categories.length >= 300) throw new Error("Можно добавить не более 300 категорий.");
-    categories[editingIndex < 0 ? categories.length : editingIndex] = {name, note, border: $("border").checked};
+    if (editingIndex >= 0) categories.splice(editingIndex, 1);
+    categories.splice(Number($("position").value), 0, {name, note, border: $("border").checked});
   } catch (error) {
     $("editorError").textContent = error.message;
     return;
@@ -443,14 +518,17 @@ $("copy").onclick = () => {
 
 document.querySelector(".format").onclick = () => {
   const taken = new Set();
-  function markProducts(rows) {
-    for (const row of rows) taken.add(row.product.toLowerCase());
+  function markTaken(rows) {
+    for (const row of rows) {
+      taken.add(row.product.toLowerCase());
+      taken.add(row.deal.toLowerCase());
+    }
   }
   allocation.sources.forEach((rows, i) => {
-    if (i !== editingIndex) markProducts(rows);
+    if (i !== editingIndex) markTaken(rows);
   });
   try {
-    markProducts(distribute(report.rows, [{note: $("note").value}]).sources[0]);
+    markTaken(distribute(report.rows, [{note: $("note").value}]).sources[0]);
   } catch (error) {
     $("editorError").textContent = error.message;
     return;
@@ -458,6 +536,7 @@ document.querySelector(".format").onclick = () => {
   const options = $("options");
   options.replaceChildren();
   $("search").value = "";
+  $("onlyProducts").checked = $("onlyFree").checked = true;
   $("choiceError").textContent = "";
   $("insert").disabled = true;
   const names = new Map();
@@ -474,19 +553,32 @@ document.querySelector(".format").onclick = () => {
     Number(y.has("Продукт")) - Number(x.has("Продукт")) || collator.compare(a, b));
   for (const [value, kinds] of sorted) {
     const label = el("label", "", "checkbox");
-    if (kinds.has("Продукт") && !taken.has(value.toLowerCase())) label.classList.add("free-product");
+    label.classList.toggle("product", kinds.has("Продукт"));
+    label.classList.toggle("free", !taken.has(value.toLowerCase()));
+    if (label.matches(".product.free")) label.classList.add("free-product");
     const box = el("input");
     box.type = "checkbox";
     box.value = value;
     label.append(box, el("span", [...kinds].join(" / ") + ": " + value));
     options.append(label);
   }
+  filterOptions();
   $("picker").showModal();
 };
-$("search").oninput = () => {
+function filterOptions() {
   const query = $("search").value.toLowerCase().trim();
-  for (const label of $("options").children) label.hidden = !label.textContent.toLowerCase().includes(query);
-};
+  const options = $("options");
+  let visible = 0;
+  for (const label of options.children) {
+    label.hidden = ($("onlyProducts").checked && !label.classList.contains("product")) ||
+      ($("onlyFree").checked && !label.classList.contains("free")) ||
+      !label.textContent.toLowerCase().includes(query);
+    if (!label.hidden) visible++;
+  }
+  $("noOptions").hidden = !options.childElementCount || visible > 0;
+}
+$("search").oninput = filterOptions;
+$("onlyProducts").onchange = $("onlyFree").onchange = filterOptions;
 $("options").onchange = () => {
   $("choiceError").textContent = "";
   $("insert").disabled = !$("options").querySelector(":checked");

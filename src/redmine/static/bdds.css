@@ -52,7 +52,9 @@ select { cursor: pointer; }
 .caption a { margin-left: auto; }
 .version { font-size: 14px; margin-bottom: 12px; color: var(--blue); }
 .version.archive { color: #854508; }
-#budget .amount:has(input) { min-width: 126px; }
+#budget { width: auto; font-size: 13px; line-height: 1.25; }
+#budget :is(th,td) { padding: 5px 4px; }
+#budget .amount:has(input) { min-width: 6.5ch; }
 #budget input[readonly] { color: var(--muted); }
 #budget .empty { color: var(--muted); text-align: center; }
 #budget tbody .empty { background: #f7fafb; }
@@ -65,49 +67,57 @@ th, td {
   padding: 8px; text-align: right; white-space: nowrap; background: white;
 }
 #budget thead { position: sticky; top: 0; z-index: 3; }
-#budget thead th { text-align: center; }
-#budget thead tr:first-child th { background: var(--blue); color: white; padding: 9px; }
+#budget thead th { text-align: center; font-size: 12px; white-space: normal; }
+#budget thead tr:first-child th { background: var(--blue); color: white; padding: 6px 4px; }
 #budget thead tr:first-child .income { background: #166f77; }
 #budget thead tr:first-child .expense { background: #53687b; }
 #budget thead tr:first-child .balance { background: #254560; }
-#budget thead tr:nth-child(2) th { background: var(--pale); white-space: normal; min-width: 115px; }
+#budget thead tr:nth-child(2) th { background: var(--pale); max-width: 10ch; overflow-wrap: anywhere; hyphens: auto; }
 #budget thead tr:nth-child(2) .income { background: #e0f3f1; }
-#budget .period { position: sticky; left: 0; z-index: 1; background: #f3f7fa; text-align: left; min-width: 114px; }
-#budget .edit { text-decoration: underline dotted; text-underline-offset: 3px; font-weight: 600; width: 100%; max-width: 190px; overflow-wrap: anywhere; }
+#budget .period { position: sticky; left: 0; z-index: 1; background: #f3f7fa; text-align: left; padding-inline: 7px; }
+#budget .edit { text-decoration: underline dotted; text-underline-offset: 2px; font-weight: 600; max-width: 11ch; overflow-wrap: anywhere; }
 #budget .edit:hover { color: #006975; }
 #budget .thick { border-right: 4px solid var(--ink); }
 #budget .block-end { border-right: 2px solid #a1b9ca; }
-#budget td { min-width: 115px; }
-#budget .amount { padding: 0; }
+#budget td { min-width: 6ch; }
+#budget td.amount { padding: 0; }
 #budget input {
-  text-align: right; font: inherit; padding: 7px; border: 0; border-radius: 0;
-  background: transparent; min-height: 36px; min-width: 100%;
+  text-align: right; font: inherit; padding: 4px; border: 0; border-radius: 0;
+  background: transparent; min-height: 29px; min-width: 100%;
 }
 #budget input:hover { background: #e3f2fc; }
 #budget input:focus { outline-offset: -2px; background: #fff8dd; }
+#budget input:not([readonly]):focus { width: 16ch !important; color: var(--ink); }
 #budget input:invalid, #budget td.invalid { color: var(--error); background: #ffdfde; font-weight: 600; }
 #budget .income { color: #145659; background: #f1faf9; }
 #budget td.income { padding: 0; }
 .income-link {
-  display: block; width: 100%; padding: 9px 8px; text-align: right;
+  display: block; width: 100%; padding: 6px 4px; text-align: right;
   text-decoration: underline dotted; text-underline-offset: 3px;
 }
 .income-link:hover { background: #d7eeed; text-decoration-style: solid; }
 .income-link:focus-visible { outline-offset: -2px; }
 #budget .total { background: #e6eff6; font-weight: 700; }
 #budget .adjacent > * { background: var(--pale); }
+#budget .adjacent td, #budget .adjacent input:not(:invalid) { color: #707780; }
 #budget .annual > * { background: #dcebf4; font-weight: 700; border-top: 2px solid var(--blue); }
 #budget .annual .income { background: #cfeae7; }
 #budget .annual .income-link { font-weight: inherit; }
 #budget tr:last-child > * { border-bottom: none; }
 #budget tbody tr:hover > * { box-shadow: inset 0 0 0 100px #4880a00d; }
 .hint { margin: 10px 0 20px; }
-#reconciliation { padding-top: 16px; border-top: 1px solid var(--line); }
-#comparison { display: flex; flex-wrap: wrap; gap: 10px 30px; margin: 12px 0; font-variant-numeric: tabular-nums; }
+#reconciliation {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 22px;
+  padding: 10px 12px; margin-bottom: 12px; border-left: 3px solid var(--blue); background: var(--pale);
+}
+#reconciliation h2 { font-size: 16px; }
+#comparison { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 14px; font-variant-numeric: tabular-nums; }
+#issues { flex-basis: 100%; min-width: 0; font-size: 14px; }
+#issues:empty { display: none; }
 .ok { color: #056b59; }
 [role="alert"], .bad { color: var(--error); }
 #error:not(:empty) { margin-top: 10px; }
-details { margin-top: 12px; }
+details + details { margin-top: 6px; }
 summary { cursor: pointer; font-weight: 600; }
 #issues .grid { max-height: 340px; margin: 10px 0 16px; }
 #issues thead { position: sticky; top: 0; }
@@ -138,7 +148,12 @@ dialog::backdrop { background: #0c223660; }
   justify-content: space-between; padding: 10px 12px; font-size: 17px;
   color: #145659; background: #e0f3f1; border-radius: 9px; font-weight: 600;
 }
-dialog form { display: grid; gap: 16px; padding: 22px; }
+dialog form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 22px; }
+#position { min-width: 0; text-overflow: ellipsis; }
+#savePrompt { width: min(475px, 96vw); }
+#savePrompt .hint { margin: 0; }
+.picker-filters { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+#noOptions { margin: 0; }
 .row .dismiss { font-size: 26px; width: 32px; }
 .name-field label { flex: 1 1 200px; min-width: 0; }
 textarea { resize: vertical; }
@@ -161,7 +176,7 @@ footer { justify-content: flex-end; }
   .title { gap: 4px 10px; margin: 12px 0; }
   .title p { font-size: 15px; }
   .save-group, .caption a { margin-left: 0; }
-  #budget .period { min-width: 88px; }
+  #budget .period { padding-inline: 5px; }
   .grid { max-height: 70dvh; }
   dialog form { padding: 16px; gap: 12px; }
   .button { padding: 0 12px; }

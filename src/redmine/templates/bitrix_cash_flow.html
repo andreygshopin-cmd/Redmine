@@ -38,19 +38,19 @@ __BITRIX_TOP_NAV__
     <section id="report" hidden>
       <div class="caption">
         <strong id="periodTitle"></strong>
-        <span>Суммы с НДС по сроку оплаты, ₽. Расходы вводите со знаком минус.</span>
+        <span>Суммы с НДС по сроку оплаты, <strong>млн ₽</strong>. Ввод в рублях, расходы со знаком минус.</span>
         <a href="/Bitrix/invoices/summary" target="_blank" rel="noopener">Сводный отчёт по счетам</a>
       </div>
       <p class="version" id="version"></p>
-      <div class="grid" tabindex="0" role="region" aria-label="Таблица БДДС">
-        <table id="budget" aria-label="Бюджет движения денежных средств"></table>
-      </div>
-      <p class="hint">Нажмите на сумму доходов, чтобы увидеть сделки и счета, или на название категории, чтобы изменить её. Проверка = остатки прошлого периода + итого за месяц − остатки за месяц. Пустые ячейки считаются нулями.</p>
       <section id="reconciliation" aria-label="Проверка доходов">
         <h2>Проверка доходов</h2>
         <div id="comparison" role="status"></div>
         <div id="issues"></div>
       </section>
+      <div class="grid" tabindex="0" role="region" aria-label="Таблица БДДС">
+        <table id="budget" aria-label="Бюджет движения денежных средств"></table>
+      </div>
+      <p class="hint">Нажмите на сумму доходов, чтобы увидеть сделки и счета, или на название категории, чтобы изменить её. Проверка = остатки прошлого периода + итого за месяц − остатки за месяц. Пустые ячейки считаются нулями.</p>
     </section>
   </main>
   <dialog id="incomeDetails" aria-labelledby="incomeTitle">
@@ -78,6 +78,7 @@ __BITRIX_TOP_NAV__
         <label>Название<input id="name" required maxlength="250" autofocus></label>
         <button type="button" class="button" id="copy">Скопировать из CRM</button>
       </div>
+      <label>Позиция столбца<select id="position"></select></label>
       <label>Примечание<textarea id="note" rows="5" maxlength="20000" placeholder="CRM: Продукт = АСУРЭО*"></textarea></label>
       <div class="legend">
         <strong>Форматы CRM</strong>
@@ -85,12 +86,25 @@ __BITRIX_TOP_NAV__
         <p>Нажмите на формат, чтобы выбрать продукты или сделки. Каждое правило ищет по обоим названиям. * заменяет любое число символов, включая ноль. Правила пишите с новой строки, достаточно одного совпадения.</p>
       </div>
       <label class="checkbox"><input type="checkbox" id="border">Толстая правая граница</label>
+      <label class="checkbox" id="restorePrompt" hidden><input type="checkbox" id="askAgain">Снова предлагать сохранить после изменений</label>
       <p id="preview"></p>
       <p id="editorError" role="alert"></p>
       <footer>
         <button class="button remove" id="remove" type="button">Удалить</button>
         <button class="button dismiss" type="button">Отмена</button>
         <button class="button primary" type="submit">Применить</button>
+      </footer>
+    </form>
+  </dialog>
+  <dialog id="savePrompt" aria-labelledby="saveTitle">
+    <form method="dialog">
+      <h2 id="saveTitle">Сохранить изменения БДДС?</h2>
+      <p id="saveMessage"></p>
+      <label class="checkbox"><input type="checkbox" id="skipPrompt">Не спрашивать в следующий раз</label>
+      <p class="hint">Если отключить вопрос, следующие изменения нужно будет сохранять кнопкой «Сохранить».</p>
+      <footer>
+        <button class="button" value="later" autofocus>Позже</button>
+        <button class="button save" value="save">Сохранить</button>
       </footer>
     </form>
   </dialog>
@@ -101,7 +115,12 @@ __BITRIX_TOP_NAV__
       </div>
       <p class="free-product">Синим отмечены продукты, по которым ни одна сделка не входит в категории доходов.</p>
       <input id="search" type="search" placeholder="Поиск по названию" aria-label="Поиск по названию" autofocus>
+      <div class="picker-filters">
+        <label class="checkbox"><input id="onlyProducts" type="checkbox" checked>Только продукты</label>
+        <label class="checkbox"><input id="onlyFree" type="checkbox" checked>Только свободные</label>
+      </div>
       <div id="options"></div>
+      <p id="noOptions" class="hint" hidden>Нет совпадений. Измените поиск или снимите фильтры.</p>
       <p id="choiceError" role="alert"></p>
       <footer>
         <button class="button dismiss" type="button">Отмена</button>
