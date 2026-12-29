@@ -1,4 +1,5 @@
 from collections.abc import Mapping, Sequence
+from datetime import date
 import json
 from threading import Lock
 
@@ -12,22 +13,51 @@ from src.redmine.user_access import authorize_user_change, provision_cfo
 
 config = loadConfig()
 SNAPSHOT_INSERT_BATCH_SIZE = 200
-BITRIX_INVOICE_PRODUCT_SQL = """
-CASE
-    WHEN LENGTH(COALESCE(kot_products, '')) >= LENGTH(COALESCE(products, ''))
-     AND LENGTH(COALESCE(kot_products, '')) >= LENGTH(COALESCE(energy_products, ''))
-        THEN NULLIF(kot_products, '')
-    WHEN LENGTH(COALESCE(products, '')) >= LENGTH(COALESCE(energy_products, ''))
-        THEN NULLIF(products, '')
-    ELSE NULLIF(energy_products, '')
-END
+BITRIX_UNKNOWN_PRODUCT = "Продукт не определён"
+
+
+def _reportProductNames(value: object) -> str:
+    # Snapshot fields can combine resolved names and unresolved Bitrix option IDs.
+    values = value if isinstance(value, list) else str(value or "").split(",")
+    parts = (str(part or "").strip() for part in values)
+    return ", ".join(part for part in parts if not part.isdecimal()
+                     and part.casefold() not in {"", "—", "-", "не выбрано", "не заполнено"})
+
+
+def bitrixInvoiceReportProduct(item: Mapping[str, object]) -> str:
+    """Prefer the longest named invoice field, preserving the original order for ties."""
+    names = (_reportProductNames(item.get(key)) for key in ("kot_products", "products", "energy_products"))
+    invoice = max(names, key=len)
+    if invoice:
+        return invoice
+    labels = item.get("deal_product_labels")
+    if isinstance(labels, str):
+        labels = json.loads(labels)
+    return _reportProductNames(labels or item.get("deal_products")) or BITRIX_UNKNOWN_PRODUCT
+
+
+# Use the latest deal snapshot on or before the invoice snapshot, including historical reports.
+BITRIX_INVOICE_PRODUCT_JOIN = """
+LEFT JOIN (
+    SELECT deal_id AS source_deal_id, products AS deal_products, product_labels AS deal_product_labels
+    FROM bitrix_deal_snapshot_items
+    WHERE snapshot_run_id = (
+        SELECT id FROM bitrix_deal_snapshot_runs
+        WHERE captured_for_date <= :as_of
+        ORDER BY captured_for_date DESC, id DESC LIMIT 1
+    )
+) linked ON linked.source_deal_id = bitrix_crm_snapshot_items.deal_id
 """
 
 
-def bitrixInvoiceReportProduct(item: Mapping[str, object]) -> str | None:
-    """Same product grouping as BITRIX_INVOICE_PRODUCT_SQL, including tie order."""
-    values = [str(item.get(key) or "") for key in ("kot_products", "products", "energy_products")]
-    return max(values, key=len) or None
+def _invoiceReportProducts(connection: Connection, run: Mapping[str, object]) -> dict[int, str]:
+    rows = connection.execute(text(f"""
+        SELECT item_id, kot_products, products, energy_products, deal_products, deal_product_labels
+        FROM bitrix_crm_snapshot_items
+        {BITRIX_INVOICE_PRODUCT_JOIN}
+        WHERE snapshot_run_id = :run_id AND entity_type = 'invoice'
+    """), {"run_id": run["id"], "as_of": run["captured_for_date"]}).mappings()
+    return {row["item_id"]: bitrixInvoiceReportProduct(row) for row in rows}
 
 
 BITRIX_INVOICE_STAGE_SQL = """
@@ -6283,6 +6313,21 @@ def listBitrixCrmSnapshotDates(entityType: str) -> list[str]:
     return [str(row["captured_for_date"]) for row in listBitrixCrmSnapshotRuns(entityType, 500)]
 
 
+def _crmSnapshotRun(connection: Connection, entityType: str, capturedForDate: str | None):
+    params = {"entity_type": entityType}
+    dateCondition = ""
+    if capturedForDate:
+        params["captured_for_date"] = date.fromisoformat(capturedForDate)
+        dateCondition = "AND captured_for_date = :captured_for_date"
+    return connection.execute(text(f"""
+        SELECT id, entity_type, captured_for_date, captured_at, total_items
+        FROM bitrix_crm_snapshot_runs
+        WHERE entity_type = :entity_type {dateCondition}
+        ORDER BY captured_for_date DESC, captured_at DESC, id DESC
+        LIMIT 1
+    """), params).mappings().first()
+
+
 def _getBitrixCrmSnapshotFilterOptions(
     connection: Connection,
     *,
@@ -6299,7 +6344,6 @@ def _getBitrixCrmSnapshotFilterOptions(
         optionExpressions["kot_products"] = "kot_products"
         optionExpressions["products"] = "products"
         optionExpressions["energy_products"] = "energy_products"
-        optionExpressions["product"] = BITRIX_INVOICE_PRODUCT_SQL
 
     options: dict[str, list[str]] = {}
     for fieldName, expression in optionExpressions.items():
@@ -6347,34 +6391,7 @@ def getBitrixCrmSnapshotItems(
     filterValues = dict(filters or {})
 
     with engine.connect() as connection:
-        if capturedForDate:
-            params["captured_for_date"] = capturedForDate
-            run = connection.execute(
-                text(
-                    """
-                    SELECT id, entity_type, captured_for_date, captured_at, total_items
-                    FROM bitrix_crm_snapshot_runs
-                    WHERE entity_type = :entity_type
-                      AND captured_for_date = CAST(:captured_for_date AS DATE)
-                    ORDER BY captured_at DESC, id DESC
-                    LIMIT 1
-                    """
-                ),
-                params,
-            ).mappings().first()
-        else:
-            run = connection.execute(
-                text(
-                    """
-                    SELECT id, entity_type, captured_for_date, captured_at, total_items
-                    FROM bitrix_crm_snapshot_runs
-                    WHERE entity_type = :entity_type
-                    ORDER BY captured_for_date DESC, captured_at DESC, id DESC
-                    LIMIT 1
-                    """
-                ),
-                params,
-            ).mappings().first()
+        run = _crmSnapshotRun(connection, entityType, capturedForDate)
 
         if run is None:
             return {
@@ -6393,6 +6410,15 @@ def getBitrixCrmSnapshotItems(
             snapshotRunId=int(run["id"]),
             entityType=entityType,
         )
+        productsById = {}
+        productFilter = str(filterValues.get("product") or "").strip().casefold()
+        if entityType == "invoice":
+            productsById = _invoiceReportProducts(connection, run)
+            filterOptions["product"] = sorted(set(productsById.values()), key=str.casefold)
+            if productFilter:
+                params["product_ids"] = [itemId for itemId, name in productsById.items()
+                                         if productFilter in name.casefold()]
+                whereClauses.append("item_id IN :product_ids")
         for fieldName, columnName in {
             "item_id": "CAST(item_id AS TEXT)",
             "title": "title",
@@ -6416,7 +6442,6 @@ def getBitrixCrmSnapshotItems(
             "kot_products": "kot_products",
             "products": "products",
             "energy_products": "energy_products",
-            "product": BITRIX_INVOICE_PRODUCT_SQL,
             "created_time": "CAST(created_time AS TEXT)",
             "updated_time": "CAST(updated_time AS TEXT)",
         }.items():
@@ -6427,36 +6452,35 @@ def getBitrixCrmSnapshotItems(
                 params[paramName] = f"%{value.lower()}%"
 
         whereSql = " AND ".join(["snapshot_run_id = :snapshot_run_id", "entity_type = :entity_type", *whereClauses])
-        totalCount = int(
-            connection.execute(
-                text(f"SELECT COUNT(*) FROM bitrix_crm_snapshot_items WHERE {whereSql}"),
-                params,
-            ).scalar_one()
+        countQuery = text(f"SELECT COUNT(*) FROM bitrix_crm_snapshot_items WHERE {whereSql}")
+        itemsQuery = text(
+            f"""
+            SELECT id, snapshot_run_id, entity_type, item_id, title, status_id, status_name,
+                   assigned_by_id, assigned_by_name, opportunity, amount_includes_vat, amount_without_vat,
+                   currency_id, deal_id, company_id,
+                   company_name, category_id, category_name, begin_date, close_date,
+                   kot_products, products, energy_products, stage_group, pipeline_stage_invoice,
+                   {BITRIX_INVOICE_STAGE_SQL} AS invoice_stage,
+                   {BITRIX_INVOICE_DEAL_TITLE_SQL} AS deal_title,
+                   created_time, updated_time
+            FROM bitrix_crm_snapshot_items
+            WHERE {whereSql}
+            ORDER BY item_id DESC
+            LIMIT :limit_value OFFSET :offset_value
+            """
         )
-        rows = connection.execute(
-            text(
-                f"""
-                SELECT id, snapshot_run_id, entity_type, item_id, title, status_id, status_name,
-                       assigned_by_id, assigned_by_name, opportunity, amount_includes_vat, amount_without_vat,
-                       currency_id, deal_id, company_id,
-                       company_name, category_id, category_name, begin_date, close_date,
-                       kot_products, products, energy_products, stage_group, pipeline_stage_invoice,
-                       {BITRIX_INVOICE_STAGE_SQL} AS invoice_stage,
-                       {BITRIX_INVOICE_DEAL_TITLE_SQL} AS deal_title,
-                       {BITRIX_INVOICE_PRODUCT_SQL} AS product,
-                       created_time, updated_time
-                FROM bitrix_crm_snapshot_items
-                WHERE {whereSql}
-                ORDER BY item_id DESC
-                LIMIT :limit_value OFFSET :offset_value
-                """
-            ),
-            params,
-        )
+        if "product_ids" in params:
+            ids = bindparam("product_ids", expanding=True)
+            countQuery = countQuery.bindparams(ids)
+            itemsQuery = itemsQuery.bindparams(ids)
+        totalCount = int(connection.execute(countQuery, params).scalar_one())
+        items = [dict(row) for row in connection.execute(itemsQuery, params).mappings()]
+        for item in items:
+            item["product"] = productsById.get(item["item_id"])
 
     return {
         "snapshot_run": dict(run),
-        "items": [dict(row._mapping) for row in rows],
+        "items": items,
         "available_dates": listBitrixCrmSnapshotDates(entityType),
         "filter_options": filterOptions,
         "page": safePage,
@@ -6495,38 +6519,12 @@ def getBitrixInvoiceSummary(
     ]
     params: dict[str, object] = {
         "entity_type": "invoice",
-        "year_value": safeYear,
+        "year_start": date(safeYear, 1, 1),
+        "year_end": date(safeYear, 12, 31),
     }
 
     with engine.connect() as connection:
-        if capturedForDate:
-            params["captured_for_date"] = capturedForDate
-            run = connection.execute(
-                text(
-                    """
-                    SELECT id, entity_type, captured_for_date, captured_at, total_items
-                    FROM bitrix_crm_snapshot_runs
-                    WHERE entity_type = :entity_type
-                      AND captured_for_date = CAST(:captured_for_date AS DATE)
-                    ORDER BY captured_at DESC, id DESC
-                    LIMIT 1
-                    """
-                ),
-                params,
-            ).mappings().first()
-        else:
-            run = connection.execute(
-                text(
-                    """
-                    SELECT id, entity_type, captured_for_date, captured_at, total_items
-                    FROM bitrix_crm_snapshot_runs
-                    WHERE entity_type = :entity_type
-                    ORDER BY captured_for_date DESC, captured_at DESC, id DESC
-                    LIMIT 1
-                    """
-                ),
-                params,
-            ).mappings().first()
+        run = _crmSnapshotRun(connection, "invoice", capturedForDate)
 
         if run is None:
             return {
@@ -6549,11 +6547,11 @@ def getBitrixInvoiceSummary(
         )
         pipelineStageOptions = filterOptions.get("pipeline_stage_invoice") or []
         params["snapshot_run_id"] = snapshotRunId
+        params["as_of"] = run["captured_for_date"]
         whereClauses = [
             "snapshot_run_id = :snapshot_run_id",
             "entity_type = :entity_type",
-            f"{dateField} IS NOT NULL",
-            f"EXTRACT(YEAR FROM {dateField}) = :year_value",
+            f"{dateField} BETWEEN :year_start AND :year_end",
         ]
         bindParams = []
         if selectedPipelineStages:
@@ -6562,25 +6560,19 @@ def getBitrixInvoiceSummary(
             bindParams.append(bindparam("pipeline_stages", expanding=True))
 
         whereSql = " AND ".join(whereClauses)
-        monthExpression = f"CAST(EXTRACT(MONTH FROM {dateField}) AS INTEGER)"
-        productExpression = f"COALESCE({BITRIX_INVOICE_PRODUCT_SQL}, '—')"
         dealTitleExpression = f"COALESCE({BITRIX_INVOICE_DEAL_TITLE_SQL}, CAST(deal_id AS TEXT), '—')"
         query = text(
             f"""
             SELECT
-                {productExpression} AS product,
+                kot_products, products, energy_products, deal_products, deal_product_labels,
                 deal_id,
                 {dealTitleExpression} AS deal_title,
-                {monthExpression} AS month_number,
-                SUM(COALESCE({amountExpression}, 0)) AS amount
+                {dateField} AS invoice_date,
+                COALESCE({amountExpression}, 0) AS amount
             FROM bitrix_crm_snapshot_items
+            {BITRIX_INVOICE_PRODUCT_JOIN}
             WHERE {whereSql}
-            GROUP BY
-                {productExpression},
-                deal_id,
-                {dealTitleExpression},
-                {monthExpression}
-            ORDER BY product ASC, deal_title ASC, deal_id ASC, month_number ASC
+            ORDER BY deal_title ASC, deal_id ASC, invoice_date ASC
             """
         )
         if bindParams:
@@ -6590,7 +6582,7 @@ def getBitrixInvoiceSummary(
     summaryRowsByKey: dict[tuple[str, object, str], dict[str, object]] = {}
     totals = {"months": {str(month): 0.0 for month in range(1, 13)}, "year_total": 0.0}
     for row in rows:
-        product = str(row["product"] or "—")
+        product = bitrixInvoiceReportProduct(row)
         dealId = row["deal_id"]
         dealTitle = str(row["deal_title"] or dealId or "—")
         key = (product, dealId, dealTitle)
@@ -6604,9 +6596,7 @@ def getBitrixInvoiceSummary(
                 "year_total": 0.0,
             },
         )
-        monthNumber = int(row["month_number"] or 0)
-        if monthNumber < 1 or monthNumber > 12:
-            continue
+        monthNumber = row["invoice_date"].month
         amount = float(row["amount"] or 0)
         monthKey = str(monthNumber)
         months = summaryRow["months"]
@@ -6624,7 +6614,7 @@ def getBitrixInvoiceSummary(
         "available_dates": listBitrixCrmSnapshotDates("invoice"),
         "pipeline_stage_options": pipelineStageOptions,
         "selected_pipeline_stages": selectedPipelineStages,
-        "rows": list(summaryRowsByKey.values()),
+        "rows": sorted(summaryRowsByKey.values(), key=lambda row: row["product"].casefold()),
         "totals": totals,
     }
 

@@ -193,17 +193,22 @@ def test_invoice_without_deal_is_included_in_product_total(crm):
     assert row["invoices"][0]["deal_id"] is None
 
 
-@pytest.mark.parametrize("product_values", [(None, None, None), ("", "", ""), ("A", "B", "C"),
-                                          ("A", "Long", "Long"), ("A", "B", "Longer"),
-                                          ("Первый", "Другой", ""), (" ", "", None)])
-def test_invoice_product_python_rule_matches_summary_sql(product_values):
-    params = dict(zip(("kot_products", "products", "energy_products"), product_values))
-    engine = create_engine("sqlite://")
-    with engine.connect() as connection:
-        expected = connection.execute(text(f"SELECT {db.BITRIX_INVOICE_PRODUCT_SQL} FROM "
-            "(SELECT :kot_products AS kot_products, :products AS products, :energy_products AS energy_products)"), params).scalar_one()
-    engine.dispose()
-    assert db.bitrixInvoiceReportProduct(params) == expected
+@pytest.mark.parametrize("kot, products, energy, deal, expected", [
+    (None, None, None, None, "Продукт не определён"),
+    (" ", "0", "643", "0, 391", "Продукт не определён"),
+    ("0", "643", None, "Обучения", "Обучения"),
+    ("Не заполнено", "не выбрано", "—", "Сервис", "Сервис"),
+    ("0", None, "", "0, КОТ РАБОТЫ", "КОТ РАБОТЫ"),
+    ("КОТ", "1513", None, "Длинное название", "КОТ"),
+    ("A", "B", "C", None, "A"),
+    ("A", "Long", "Longer", None, "Longer"),
+    ("Первый", "Другой", "", None, "Первый"),
+    ("", "643, Postgres, 701, 1С", None, "Сделка", "Postgres, 1С"),
+    ("", None, None, "СУПА, 0, Postgres", "СУПА, Postgres"),
+])
+def test_invoice_product_priority(kot, products, energy, deal, expected):
+    item = dict(kot_products=kot, products=products, energy_products=energy, deal_products=deal)
+    assert db.bitrixInvoiceReportProduct(item) == expected
 
 
 def test_missing_invoice_product_metadata_is_not_a_zero_total(crm):
