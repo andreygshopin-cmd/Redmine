@@ -6496,6 +6496,7 @@ def getBitrixInvoiceSummary(
     capturedForDate: str | None = None,
     pipelineStages: Sequence[str] | None = None,
     amountMode: str = "with_vat",
+    includeAdjacentYears: bool = False,
 ) -> dict[str, object]:
     if engine is None:
         raise RuntimeError("DATABASE_URL is not set")
@@ -6519,8 +6520,8 @@ def getBitrixInvoiceSummary(
     ]
     params: dict[str, object] = {
         "entity_type": "invoice",
-        "year_start": date(safeYear, 1, 1),
-        "year_end": date(safeYear, 12, 31),
+        "year_start": date(safeYear - int(includeAdjacentYears), 1, 1),
+        "year_end": date(safeYear + int(includeAdjacentYears), 12, 31),
     }
 
     with engine.connect() as connection:
@@ -6596,8 +6597,14 @@ def getBitrixInvoiceSummary(
                 "year_total": 0.0,
             },
         )
-        monthNumber = row["invoice_date"].month
         amount = float(row["amount"] or 0)
+        # Cash flow uses the same snapshot and grouping, but its outer rows
+        # must not contribute to the invoice report's twelve-month total.
+        if row["invoice_date"].year != safeYear:
+            period = "previous_year" if row["invoice_date"].year < safeYear else "next_year"
+            summaryRow[period] = summaryRow.get(period, 0) + amount
+            continue
+        monthNumber = row["invoice_date"].month
         monthKey = str(monthNumber)
         months = summaryRow["months"]
         if isinstance(months, dict):

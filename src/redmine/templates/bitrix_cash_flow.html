@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>БДДС · Bitrix</title>
+  <link rel="icon" href="https://sms-it.ru/favicon.ico" sizes="any">
+  <link rel="stylesheet" href="/static/bdds.css">
+  <style>
+__BITRIX_TOP_NAV_CSS__
+  </style>
+  <script type="module" src="/static/bdds.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <a class="brand" href="/" aria-label="На главную">
+        <img src="https://sms-it.ru/wp-content/themes/smsit_template/images/logo.svg" alt="СМС-ИТ">
+      </a>
+__BITRIX_TOP_NAV__
+    </header>
+    <div class="title">
+      <h1>БДДС</h1>
+      <p>Бюджет движения денежных средств</p>
+    </div>
+    <form id="filters">
+      <label>Год<input type="number" id="year" required min="2000" max="2100"></label>
+      <label>Дата среза<select id="snapshot"></select></label>
+      <button class="button" type="submit">Показать</button>
+      <button class="button" id="today" type="button">На сегодня</button>
+      <button class="button primary" id="addCategory" type="button" disabled>+ Категория доходов</button>
+      <div class="save-group">
+        <span id="status" role="status">Загружаю БДДС...</span>
+        <button class="button save" id="save" type="button" disabled>Сохранить</button>
+      </div>
+    </form>
+    <p id="error" role="alert"></p>
+    <section id="report" hidden>
+      <div class="caption">
+        <strong id="periodTitle"></strong>
+        <span>Суммы с НДС по сроку оплаты, ₽. Расходы вводите со знаком минус.</span>
+        <a href="/Bitrix/invoices/summary" target="_blank" rel="noopener">Сводный отчёт по счетам</a>
+      </div>
+      <p class="version" id="version"></p>
+      <div class="grid" tabindex="0" role="region" aria-label="Таблица БДДС">
+        <table id="budget" aria-label="Бюджет движения денежных средств"></table>
+      </div>
+      <p class="hint">Нажмите на название категории, чтобы изменить или удалить её. Проверка = остатки прошлого периода + итого за месяц − остатки за месяц. Пустые ячейки считаются нулями.</p>
+      <section id="reconciliation" aria-label="Проверка доходов">
+        <h2>Проверка доходов</h2>
+        <div id="comparison" role="status"></div>
+        <div id="issues"></div>
+      </section>
+    </section>
+  </main>
+  <dialog id="category" aria-labelledby="editorTitle">
+    <form id="editor">
+      <div class="row"><h2 id="editorTitle">Категория доходов</h2>
+        <button type="button" class="dismiss" aria-label="Закрыть">×</button>
+      </div>
+      <div class="name-field">
+        <label>Название<input id="name" required maxlength="250" autofocus></label>
+        <button type="button" class="button" id="copy">Скопировать из CRM</button>
+      </div>
+      <label>Примечание<textarea id="note" rows="5" maxlength="20000" placeholder="CRM: Продукт = АСУРЭО*"></textarea></label>
+      <div class="legend">
+        <strong>Форматы CRM</strong>
+        <button type="button" class="format">CRM: Продукт = Имя продукта</button>
+        <p>Нажмите на формат, чтобы выбрать продукты или сделки. Каждое правило ищет по обоим названиям. * заменяет любое число символов, включая ноль. Правила пишите с новой строки, достаточно одного совпадения.</p>
+      </div>
+      <label class="checkbox"><input type="checkbox" id="border">Толстая правая граница</label>
+      <p id="preview"></p>
+      <p id="editorError" role="alert"></p>
+      <footer>
+        <button class="button remove" id="remove" type="button">Удалить</button>
+        <button class="button dismiss" type="button">Отмена</button>
+        <button class="button primary" type="submit">Применить</button>
+      </footer>
+    </form>
+  </dialog>
+  <dialog id="picker" aria-labelledby="pickerTitle">
+    <form id="choice">
+      <div class="row"><h2 id="pickerTitle">Продукты и сделки</h2>
+        <button type="button" class="dismiss" aria-label="Закрыть">×</button>
+      </div>
+      <input id="search" type="search" placeholder="Поиск по названию" aria-label="Поиск по названию" autofocus>
+      <div id="options"></div>
+      <p id="choiceError" role="alert"></p>
+      <footer>
+        <button class="button dismiss" type="button">Отмена</button>
+        <button class="button primary" id="insert" type="submit" disabled>Добавить в примечание</button>
+      </footer>
+    </form>
+  </dialog>
+</body>
+</html>

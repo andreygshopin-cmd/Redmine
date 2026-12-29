@@ -44,6 +44,7 @@ from src.redmine.bitrix_analysis import (
     buildBitrixSalesAnalysisReport,
 )
 from src.redmine.year_model import register_year_model
+from src.redmine.bitrix_cash_flow import register_cash_flow
 from src.redmine.salaries import register_salaries, register_salary_assets
 from src.redmine.user_access import AccountAccessDenied, CFO_ROLE
 from src.redmine.sync_notifications import SyncReport, notify_sync, safe_error
@@ -496,7 +497,7 @@ async def accountAccessDenied(request: Request, error: AccountAccessDenied):
 async def authMiddleware(request: Request, call_next):
     path = request.url.path
     if request.method not in {"GET", "HEAD", "OPTIONS"} and path.startswith(
-            ("/api/admin/users", "/api/salaries", "/api/auth/")):
+            ("/api/admin/users", "/api/salaries", "/api/auth/", "/api/bitrix/bdds")):
         origin = request.headers.get("origin")
         if (origin and origin != str(request.base_url).rstrip("/")) or request.headers.get("sec-fetch-site") == "cross-site":
             return JSONResponse({"detail": "Недопустимый источник запроса"}, status_code=403)
@@ -13026,6 +13027,7 @@ BITRIX_PAGE_HTML = """<!doctype html>
         <a class="button button-primary" href="/Bitrix/deal-snapshots/compare">Сравнение срезов сделок</a>
         <a class="button button-secondary" href="/Bitrix/leads">Лиды</a>
         <a class="button button-secondary" href="/Bitrix/invoices">Счета</a>
+        <a class="button button-secondary" href="/Bitrix/bdds">БДДС</a>
         <a class="button button-secondary" href="/health">Проверить health endpoint</a>
       </div>
 
@@ -23664,4 +23666,5 @@ def databaseHealth() -> dict[str, object]:
 
 
 register_year_model(app, _requireAuthenticatedUser, _hasAnyRole, _renderHtmlPage)
+register_cash_flow(app, _requireBitrixAccess, renderBitrixTopNavPage, _renderHtmlPage)
 register_salaries(app, _requireAuthenticatedUser, _hasRole)

@@ -10,7 +10,7 @@ from src.redmine import app, db
 
 @pytest.fixture
 def invoices(monkeypatch):
-    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={
+    engine = create_engine("sqlite://", poolclass=StaticPool, native_datetime=True, connect_args={
         "check_same_thread": False, "detect_types": sqlite3.PARSE_DECLTYPES,
     })
     monkeypatch.setattr(db, "engine", engine)
@@ -94,3 +94,91 @@ def test_both_invoice_exports_use_the_same_resolved_product(invoices):
     detail = invoices.get(base + "export?captured_for_date=2026-10-24&product=Обучения")
     assert detail.status_code == 200
     assert ";0;643;;Обучения;" in detail.content.decode("cp1251")
+
+def test_bdds_uses_due_dates_vat_and_adjacent_years_in_one_snapshot(invoices):
+    with db.engine.begin() as conn:
+        conn.exec_driver_sql("""INSERT INTO bitrix_crm_snapshot_items
+            (snapshot_run_id, entity_type, item_id, deal_id, close_date, opportunity, products) VALUES
+            (2, 'invoice', 6, 42, '2025-01-01', 11.12, 'Обучения'),
+            (2, 'invoice', 7, 42, '2027-12-31', 32.10, 'Обучения'),
+            (2, 'invoice', 8, 42, '2024-12-31', 555, 'Обучения'),
+            (2, 'invoice', 9, 42, '2028-01-01', 666, 'Обучения'),
+            (2, 'invoice', 10, 42, '2026-12-31', 0.01, 'Обучения')""")
+    response = invoices.get("/api/bitrix/bdds?year=2026&captured_for_date=2026-10-24")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["snapshot"] == data["as_of"] == "2026-10-24"
+    assert data["dates"][0] == "2026-12-26"
+    by_product = {row["product"]: row for row in data["rows"]}
+    assert by_product["Обучения"]["amounts"] == [1112] + [0] * 9 + [18000, 0, 1, 3210]
+    assert by_product["КОТ"]["amounts"] == [0] * 13 + [1200]
+    assert by_product["Обучения"]["deal"] == "Курс"
+    reference = db.getBitrixInvoiceSummary(2026, dateField="close_date", capturedForDate="2026-10-24")
+    assert data["report_total"] == round(reference["totals"]["year_total"] * 100) == 18001
+    assert invoices.get("/api/bitrix/bdds?year=2026&captured_for_date=2026-01-01").status_code == 404
+
+
+def test_bdds_versioned_amounts_and_annual_categories(invoices, monkeypatch):
+    from datetime import date
+    from src.redmine import bitrix_cash_flow as flow
+
+    base = "/api/bitrix/bdds"
+    today = date(2026, 10, 24)
+    monkeypatch.setattr(flow, "getSnapshotBusinessDate", lambda now=None: today)
+    initial = invoices.get(base).json()
+    assert initial["year"] == 2026 and initial["snapshot"] == "2026-12-26"
+    assert initial["plan"]["revision"] == 0
+    values = initial["plan"]["values"]
+    assert len(values["sber"]) == len(values["raiff"]) == 13
+    assert all(len(values[k]) == 14 for k in flow.EXPENSES | flow.FINANCE)
+    values["sber"][0], values["salary"][1], values["credit"][1] = 100, -500, 300
+    payload = {"revision": 0, "categories": [], "values": values}
+    url = base + "?year=2026&as_of=2026-10-24"
+    assert invoices.put(url, json=payload).status_code == 200
+    assert invoices.put(url, json=payload).status_code == 409
+    today = date(2026, 12, 29)
+    payload["revision"] = 1
+    assert invoices.put(url, json=payload).status_code == 409
+    url = base + "?year=2026&as_of=2026-12-29"
+    payload["categories"] = [{"name": "Курсы", "note": "CRM: Продукт = Обуч*", "border": True}]
+    values["sber"][0], values["salary"][1], values["credit"][1] = 0, -800, None
+    assert invoices.put(url, json=payload).status_code == 200
+    payload["revision"] = 2
+    values["sber"][0] = 600
+    assert invoices.put(url, json=payload).status_code == 200
+    last = invoices.get(base).json()
+    assert last["snapshot"] == last["as_of"] == "2026-12-26"
+    assert last["plan"]["values_date"] == "2026-10-24"
+    old = last["plan"]["values"]
+    assert (old["sber"][0], old["salary"][1], old["credit"][1]) == (100, -500, 300)
+    assert last["plan"]["categories"] == payload["categories"]
+    assert invoices.get(base + "?captured_for_date=2026-09-01").json()["plan"]["values_date"] is None
+    categories = [{"name": "Другое", "note": "CRM: Продукт = *", "border": False}]
+    assert invoices.put(base + "?year=2026&as_of=2026-12-26",
+                        json={"revision": 3, "categories": categories}).status_code == 200
+    current = invoices.get(base + "?current=true").json()
+    assert current["snapshot"] == "2026-12-26" and current["as_of"] == "2026-12-29"
+    assert current["plan"]["values"] == values and current["plan"]["categories"] == categories
+    assert invoices.get(base + "?year=2027&current=true").json()["plan"]["revision"] == 0
+
+
+def test_bdds_access_validation_and_empty_snapshot(invoices, monkeypatch):
+    page, api = "/Bitrix/bdds", "/api/bitrix/bdds"
+    assert 'href="/Bitrix/bdds">БДДС' in invoices.get("/Bitrix").text
+    assert "Бюджет движения денежных средств" in invoices.get(page).text
+    with db.engine.begin() as conn:
+        conn.exec_driver_sql("DELETE FROM bitrix_crm_snapshot_runs")
+    empty = invoices.get(api).json()
+    assert empty["current"] and not empty["rows"] and empty["snapshot"] is None
+    url = api + "?year=2026&as_of=" + empty["today"]
+    category = {"name": "А", "note": "CRM: Продукт = *"}
+    for change in ({"categories": [category, category]}, {"values": {}},
+                   {"categories": [{"name": "А", "note": "CRM: Продукт = "}]},
+                   {"values": {**empty["plan"]["values"], "sber": [None] * 14}},
+                   {"values": {**empty["plan"]["values"], "tax": [1.01] * 14}}):
+        assert invoices.put(url, json={"revision": 0, "categories": [], **change}).status_code == 422
+    assert invoices.put(url, json={"revision": 0, "categories": []},
+                        headers={"Origin": "https://other.invalid"}).status_code == 403
+    monkeypatch.setattr(app, "_getCurrentUser", lambda _: {"login": "tester", "roles": ["User"]})
+    assert invoices.get(page).status_code == invoices.get(api).status_code == 403
+    assert invoices.put(url, json={"revision": 0, "categories": []}).status_code == 403
