@@ -826,6 +826,99 @@ test("BDDS: Undo reverses typing, autofill, category changes and pasting into an
   assert.deepEqual(errors,[]);
 });
 
+test("BDDS: Ctrl+Y replays range paste and deletion in order, preserving notes, precision and totals", {skip:!chromium}, async t => {
+  const {page,errors,writes} = await openBudget(t);
+  await page.click("#today");
+  const first = page.locator("#amount-credit-1"), last = page.locator("#amount-deposit-2");
+  await first.click();
+  await pasteText(first,"1,23456789 //Аванс\t0\n\t-0,1 //Комиссия");
+  await last.click({modifiers:["Shift"]});
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Control+z");
+  assert.equal(await page.isDisabled("#save"),true);
+  await page.keyboard.press("Control+y");
+  assert.equal(await page.locator("td.commented.unsaved").count(),2);
+  assert.equal(await page.inputValue("#amount-deposit-1"),"0,0");
+  assert.equal(await page.inputValue("#amount-credit-2"),"");
+  assert.equal(await page.innerText("#totalyear"),"1,1");
+  assert.equal(await page.innerText("#check2"),"-0,1");
+  assert.match(await last.getAttribute("title"),/Комиссия/);
+  await last.evaluate(input => input.dispatchEvent(new KeyboardEvent("keydown", {
+    key:"н",code:"KeyY",ctrlKey:true,bubbles:true,cancelable:true
+  })));
+  assert.equal(await page.locator("td.unsaved").count(),0);
+  assert.equal(await page.innerText("#totalyear"),"0,0");
+  assert.equal(await page.isDisabled("#save"),true);
+  await page.keyboard.press("Control+z");
+  assert.equal(writes.length,0);
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.equal(writes[0].values.credit[1],123456789);
+  assert.deepEqual(writes[0].comments,{"credit-1":"Аванс","deposit-2":"Комиссия"});
+  await first.click();
+  await page.keyboard.press("Control+y");
+  assert.equal(await first.inputValue(),"1,2");
+  assert.equal(await page.isDisabled("#save"),true);
+  assert.deepEqual(errors,[]);
+});
+
+test("BDDS: redo works after undoing active input; only a new change discards redo", {skip:!chromium}, async t => {
+  const {page,errors} = await openBudget(t);
+  await page.click("#today");
+  const field = page.locator("#amount-credit-1");
+  await field.click();
+  await page.keyboard.type("12,5");
+  await page.keyboard.press("Control+z");
+  assert.equal(await field.inputValue(),"");
+  await page.keyboard.press("Control+y");
+  assert.equal(await field.inputValue(),"12,5");
+  assert.equal(await field.isEditable(),false);
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Delete");
+  await pasteText(field,"ошибка\t3");
+  await field.press("Enter");
+  await page.keyboard.press("Control+y");
+  assert.equal(await field.inputValue(),"12,5");
+  await page.keyboard.press("Control+z");
+  await page.keyboard.type("9");
+  await page.keyboard.press("Control+y");
+  assert.equal(await field.inputValue(),"9");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Control+y");
+  assert.equal(await field.inputValue(),"9,0");
+  await page.keyboard.press("Control+z");
+  assert.equal(await field.inputValue(),"");
+  assert.deepEqual(errors,[]);
+});
+
+test("BDDS: redo restores autofill and categories without prompting or saving", {skip:!chromium}, async t => {
+  const {page,errors,writes} = await openBudget(t);
+  const prompts = [];
+  page.on("dialog", async dialog => { prompts.push(dialog.message()); await dialog.accept(); });
+  await page.click("#today");
+  await page.click("#amount-salary-10");
+  await page.keyboard.type("-3,2");
+  await page.keyboard.press("Enter");
+  await page.click("#addCategory");
+  await page.fill("#name","КОТ");
+  await page.fill("#note","CRM: Продукт = КОТ");
+  await page.click("#editor [type=submit]");
+  await page.click("#savePrompt [value=later]");
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Control+z");
+  assert.equal(await page.innerText("#annual-salary"),"-3,2");
+  assert.equal(await page.locator("#budget .edit").count(),0);
+  await page.keyboard.press("Control+y");
+  assert.equal(await page.innerText("#annual-salary"),"-9,6");
+  await page.keyboard.press("Control+y");
+  assert.equal(await page.innerText("#budget .edit"),"КОТ");
+  assert.equal(await page.isVisible("#savePrompt"),false);
+  assert.equal(prompts.length,1);
+  assert.equal(writes.length,0);
+  assert.deepEqual(errors,[]);
+});
+
 test("BDDS: failed save keeps the undo stack and undo across midnight preserves the actual edit date", {skip:!chromium}, async t => {
   const {page,errors,writes} = await openBudget(t);
   await page.clock.install({time:new Date("2026-12-29T19:58:00Z")});
@@ -861,6 +954,11 @@ test("BDDS: export includes the current draft; edits across midnight keep both v
   await field.press("Enter");
   await field.fill("3 //Сегодня");
   await field.blur();
+  await page.keyboard.press("Control+z");
+  assert.equal(await field.inputValue(),"2,0");
+  await page.clock.fastForward(86400000);
+  await page.keyboard.press("Control+y");
+  assert.equal(await field.inputValue(),"3,0");
   const download = page.waitForEvent("download");
   await page.click("#export");
   assert.equal((await download).suggestedFilename(),"БДДС-2026-2026-12-30.xlsx");

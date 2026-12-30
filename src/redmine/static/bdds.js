@@ -28,9 +28,11 @@ function setSkipPrompt(value) {
 let report, allocation, editingIndex, dirty = false, busy = false;
 let saved, editedOn = null, earlierVersions = {}, serverOffset = 0, businessDay;
 const undoStack = [];
+const redoStack = [];
 
 function rememberSaved() {
   undoStack.length = 0;
+  redoStack.length = 0;
   const {values, comments, categories} = report.plan;
   saved = structuredClone({values, comments, categories});
   dirty = false;
@@ -299,6 +301,7 @@ function recordUndo(action) {
     action.cells = action.cells.filter(cellChanged);
     if (!action.cells.length) return;
   }
+  redoStack.length = 0;
   undoStack.push(action);
   if (undoStack.length > 100) undoStack.shift();
 }
@@ -314,30 +317,39 @@ function restoreCells(action) {
   updateTotals();
 }
 
-function undoLastChange() {
-  const action = undoStack.pop();
+function replayChange(direction) {
+  const redo = direction === "redo";
+  const action = (redo ? redoStack : undoStack).pop();
   if (!action) return;
+  // Capture the inverse before restoring. Replaying must not discard the remaining redo steps.
+  const inverse = redo ? undoStack : redoStack;
   if (action.categories) {
+    inverse.push({categories: report.plan.categories});
     report.plan.categories = action.categories;
     draw();
   } else {
+    inverse.push(captureCells(action.cells.map(({key, period}) => $("amount-" + key + "-" + period))));
     restoreCells(action);
   }
   $("error").textContent = "";
-  updateDirty("Изменение отменено. Остались несохранённые изменения.");
-  if (!dirty) status("Изменения отменены");
+  const message = redo ? "Изменение возвращено." : "Изменение отменено.";
+  updateDirty(message + " Есть несохранённые изменения.");
+  if (!dirty) status(message);
 }
 
-function isUndo(event) {
-  return (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && !event.isComposing &&
-    (event.code === "KeyZ" || event.key.toLowerCase() === "z" || event.key.toLowerCase() === "я");
+function historyShortcut(event) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.isComposing) return;
+  const key = event.key.toLowerCase();
+  if (event.code === "KeyZ" || key === "z" || key === "я") return "undo";
+  if (event.code === "KeyY" || key === "y" || key === "н") return "redo";
 }
 
 document.addEventListener("keydown", event => {
-  if (!isUndo(event) || event.defaultPrevented || !report || busy || document.querySelector("dialog[open]")) return;
+  const direction = historyShortcut(event);
+  if (!direction || event.defaultPrevented || !report || busy || document.querySelector("dialog[open]")) return;
   if (event.target.isContentEditable || event.target.matches("input, select, textarea:not([readonly])")) return;
   event.preventDefault();
-  undoLastChange();
+  replayChange(direction);
 });
 
 let selection = null;
@@ -596,13 +608,20 @@ function manualCell(key, period, label, end) {
   };
   input.onkeydown = event => {
     if (event.isComposing) return;
-    if (!input.readOnly && (event.key === "Escape" || isUndo(event))) {
+    const direction = historyShortcut(event);
+    if (!input.readOnly && (event.key === "Escape" || direction)) {
       event.preventDefault();
-      const unchanged = input.validity.valid && !cellChanged(pendingEdit.cells[0]);
-      restoreCells(pendingEdit);
+      const changed = cellChanged(pendingEdit.cells[0]);
+      if (direction === "redo" && (changed || !input.validity.valid || !redoStack.length)) return;
+      if (!direction || !input.validity.valid) {
+        restoreCells(pendingEdit);
+        updateDirty();
+      } else {
+        if (changed) recordUndo(pendingEdit);
+        else restoreCells(pendingEdit);
+        replayChange(direction);
+      }
       pendingEdit = null;
-      updateDirty();
-      if (unchanged && isUndo(event)) undoLastChange();
       return;
     }
     if (event.key === "Enter") event.preventDefault();
