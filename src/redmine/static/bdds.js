@@ -27,8 +27,10 @@ function setSkipPrompt(value) {
 }
 let report, allocation, editingIndex, dirty = false, busy = false;
 let saved, editedOn = null, earlierVersions = {}, serverOffset = 0, businessDay;
+const undoStack = [];
 
 function rememberSaved() {
+  undoStack.length = 0;
   const {values, comments, categories} = report.plan;
   saved = structuredClone({values, comments, categories});
   dirty = false;
@@ -261,12 +263,12 @@ function updateCell(input, format = true) {
   }
 }
 
-function applyCell(input, {amount, comment}) {
+function applyCell(input, {amount, comment}, track = true) {
   const {key, period} = input.dataset;
   const id = key + "-" + period;
   const {values, comments} = report.plan;
   if (values[key][period] !== amount || (comments[id] || "") !== comment) {
-    trackValues();
+    if (track) trackValues();
     values[key][period] = amount;
     if (comment) comments[id] = comment;
     else delete comments[id];
@@ -274,6 +276,69 @@ function applyCell(input, {amount, comment}) {
   input.setCustomValidity("");
   updateCell(input, input.readOnly);
 }
+
+function captureCells(fields) {
+  const {values, comments} = report.plan;
+  const cells = fields.map(field => {
+    const {key, period} = field.dataset;
+    return {key, period, amount: values[key][period], comment: comments[key + "-" + period] || ""};
+  });
+  // Daily snapshots are immutable. Restore their dates rather than logging undo as a new day's edit.
+  return {cells, editedOn, earlierVersions: {...earlierVersions}};
+}
+
+function cellChanged({key, period, amount, comment}) {
+  const {values, comments} = report.plan;
+  return values[key][period] !== amount || (comments[key + "-" + period] || "") !== comment;
+}
+
+function recordUndo(action) {
+  if (action.categories) {
+    if (JSON.stringify(action.categories) === JSON.stringify(report.plan.categories)) return;
+  } else {
+    action.cells = action.cells.filter(cellChanged);
+    if (!action.cells.length) return;
+  }
+  undoStack.push(action);
+  if (undoStack.length > 100) undoStack.shift();
+}
+
+function restoreCells(action) {
+  editedOn = action.editedOn;
+  earlierVersions = action.earlierVersions;
+  for (const cell of action.cells) {
+    const input = $("amount-" + cell.key + "-" + cell.period);
+    input.readOnly = true;
+    applyCell(input, cell, false);
+  }
+  updateTotals();
+}
+
+function undoLastChange() {
+  const action = undoStack.pop();
+  if (!action) return;
+  if (action.categories) {
+    report.plan.categories = action.categories;
+    draw();
+  } else {
+    restoreCells(action);
+  }
+  $("error").textContent = "";
+  updateDirty("Изменение отменено. Остались несохранённые изменения.");
+  if (!dirty) status("Изменения отменены");
+}
+
+function isUndo(event) {
+  return (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && !event.isComposing &&
+    (event.code === "KeyZ" || event.key.toLowerCase() === "z" || event.key.toLowerCase() === "я");
+}
+
+document.addEventListener("keydown", event => {
+  if (!isUndo(event) || event.defaultPrevented || !report || busy || document.querySelector("dialog[open]")) return;
+  if (event.target.isContentEditable || event.target.matches("input, select, textarea:not([readonly])")) return;
+  event.preventDefault();
+  undoLastChange();
+});
 
 let selection = null;
 
@@ -311,7 +376,9 @@ function focusCell(next, extend) {
 
 function deleteSelection(input) {
   const fields = selection ? selection.rows.flat() : [input];
+  const before = captureCells(fields);
   for (const field of fields) applyCell(field, {amount: null, comment: ""});
+  recordUndo(before);
   $("error").textContent = "";
   updateTotals();
   updateDirty();
@@ -332,7 +399,7 @@ function copySelection(input, clipboard) {
   clipboard.setData(budgetClipboard, JSON.stringify(rows.map(row => row.map(field => editText(field)))));
 }
 
-function pasteRange(input, text, internal) {
+function pasteRange(input, text, internal, pendingEdit) {
   const rows = internal ? JSON.parse(internal) : excelRange(text);
   if (!Array.isArray(rows) || !rows.length || rows.some(row =>
     !Array.isArray(row) || !row.length || row.some(value => typeof value !== "string"))) {
@@ -364,13 +431,14 @@ function pasteRange(input, text, internal) {
       }
     }
   }
-  for (const {target, value} of changes) {
-    applyCell(target, value);
-    if (target === input && !input.readOnly) {
-      input.value = editText(input);
-      input.select();
-    }
+  const before = captureCells(changes.map(change => change.target));
+  if (pendingEdit) {
+    // Pasting a block over an open editor finishes that edit before the paste.
+    recordUndo(pendingEdit);
+    input.readOnly = true;
   }
+  for (const {target, value} of changes) applyCell(target, value);
+  recordUndo(before);
   updateTotals();
   updateDirty("Заполнено ячеек: " + changes.length + ". Нажмите «Сохранить».");
   return changes.length;
@@ -393,11 +461,13 @@ function offerExpenseFill(key, period) {
   const warning = replaced.length ? "\nБудут заменены введённые суммы: " + names(replaced) + "." : "";
   if (!confirm("Заполнить расходы «" + columns.expenses[key] + "» на следующие месяцы до декабря " + year +
       " года включительно?\n\nПо " + editAmount(amount, true) + " млн ₽ в месяц.\nИзменятся: " + names(targets) + "." + warning)) return;
+  const before = captureCells(targets.map(m => $("amount-" + key + "-" + m)));
   trackValues();
   for (const m of targets) {
     values[m] = amount;
     updateCell($("amount-" + key + "-" + m));
   }
+  recordUndo(before);
   updateTotals();
   updateDirty("Расходы заполнены до декабря. Нажмите «Сохранить».");
 }
@@ -452,15 +522,15 @@ function manualCell(key, period, label, end) {
   input.setAttribute("aria-description", "Начните вводить число для замены суммы или нажмите Enter для редактирования. Сумма в млн ₽, после // можно добавить комментарий.");
   cell.append(input);
   updateCell(input);
-  let original, typingNumber;
+  let pendingEdit, typingNumber;
   function startEdit(replaceNumber = false) {
     if (!input.readOnly) return;
     clearSelection();
     typingNumber = replaceNumber;
-    original = {amount: values[period], comment: report.plan.comments[key + "-" + period] || ""};
+    pendingEdit = captureCells([input]);
     input.readOnly = false;
     input.value = editText(input);
-    if (replaceNumber && original.comment) input.setSelectionRange(0, input.value.indexOf(" //"));
+    if (replaceNumber && pendingEdit.cells[0].comment) input.setSelectionRange(0, input.value.indexOf(" //"));
     else input.select();
     input.scrollIntoView({block: "nearest", inline: "nearest"});
   }
@@ -468,7 +538,10 @@ function manualCell(key, period, label, end) {
     if (input.readOnly || !input.validity.valid) return;
     input.readOnly = true;
     updateCell(input);
-    if (values[period] !== original.amount) offerExpenseFill(key, period);
+    const changedAmount = values[period] !== pendingEdit.cells[0].amount;
+    recordUndo(pendingEdit);
+    pendingEdit = null;
+    if (changedAmount) offerExpenseFill(key, period);
   }
   input.onmousedown = event => {
     if (event.button !== 0 || !input.readOnly) return;
@@ -503,12 +576,9 @@ function manualCell(key, period, label, end) {
     $("error").textContent = "";
     try {
       const before = values[period];
-      const count = pasteRange(input, text, event.clipboardData.getData(budgetClipboard));
-      if (input.readOnly && count === 1 && values[period] !== before) offerExpenseFill(key, period);
-      if (!input.readOnly && count > 1) {
-        input.readOnly = true;
-        updateCell(input);
-      }
+      const count = pasteRange(input, text, event.clipboardData.getData(budgetClipboard), pendingEdit);
+      pendingEdit = null;
+      if (count === 1 && values[period] !== before) offerExpenseFill(key, period);
     } catch (error) {
       $("error").textContent = "Ничего не вставлено. " + error.message;
       $("error").scrollIntoView({block: "nearest"});
@@ -526,6 +596,15 @@ function manualCell(key, period, label, end) {
   };
   input.onkeydown = event => {
     if (event.isComposing) return;
+    if (!input.readOnly && (event.key === "Escape" || isUndo(event))) {
+      event.preventDefault();
+      const unchanged = input.validity.valid && !cellChanged(pendingEdit.cells[0]);
+      restoreCells(pendingEdit);
+      pendingEdit = null;
+      updateDirty();
+      if (unchanged && isUndo(event)) undoLastChange();
+      return;
+    }
     if (event.key === "Enter") event.preventDefault();
     if (event.ctrlKey || event.altKey || event.metaKey) return;
     if (input.readOnly && /^[0-9.,+-]$/.test(event.key)) {
@@ -539,13 +618,7 @@ function manualCell(key, period, label, end) {
     }
     if (event.key === "Escape") {
       event.preventDefault();
-      if (input.readOnly) clearSelection();
-      else {
-        input.readOnly = true;
-        applyCell(input, original);
-        updateTotals();
-        updateDirty();
-      }
+      clearSelection();
       return;
     }
     if (!Object.hasOwn(directions, event.key)) return;
@@ -768,7 +841,8 @@ function preview() {
   }
 }
 
-function applyCategory() {
+function applyCategory(previousCategories) {
+  recordUndo({categories: previousCategories});
   $("category").close();
   draw();
   updateDirty();
@@ -794,6 +868,7 @@ $("editor").onsubmit = event => {
   const name = $("name").value.trim();
   const note = $("note").value.trim();
   const categories = report.plan.categories;
+  const previousCategories = categories.slice();
   try {
     parseRules(note);
     if (!name) throw new Error("Укажите название.");
@@ -807,14 +882,15 @@ $("editor").onsubmit = event => {
     $("editorError").textContent = error.message;
     return;
   }
-  applyCategory();
+  applyCategory(previousCategories);
 };
 
 $("remove").onclick = () => {
   const categories = report.plan.categories;
   if (!confirm("Удалить категорию «" + categories[editingIndex].name + "» для всех срезов " + report.year + " года?")) return;
+  const previousCategories = categories.slice();
   categories.splice(editingIndex, 1);
-  applyCategory();
+  applyCategory(previousCategories);
 };
 
 $("note").oninput = preview;

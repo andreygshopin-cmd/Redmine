@@ -737,6 +737,118 @@ test("BDDS: selection skips calculated totals and never writes outside editable 
   assert.deepEqual(errors,[]);
 });
 
+test("BDDS: Ctrl+Z restores ranges, precision, comments, totals and saved state one action at a time", {skip:!chromium}, async t => {
+  const {page,errors,writes} = await openBudget(t);
+  const first = page.locator("#amount-credit-1"), last = page.locator("#amount-deposit-2");
+  await page.click("#today");
+  await first.click();
+  await pasteText(first,"1,23456789 //Аванс\t0\n\t-0,1 //Комиссия");
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  await first.click();
+  await page.keyboard.press("Control+z");
+  assert.equal(await first.inputValue(),"1,2");
+  await last.click({modifiers:["Shift"]});
+  await pasteText(last,"7 //Замена");
+  assert.equal(await page.innerText("#totalyear"),"28,0");
+  await page.keyboard.press("Delete");
+  assert.equal(await page.innerText("#totalyear"),"0,0");
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("Control+z");
+  assert.equal(await page.locator("td.commented.unsaved").count(),4);
+  assert.equal(await page.innerText("#totalyear"),"28,0");
+  assert.match(await last.getAttribute("title"),/Замена/);
+  await pasteText(last,"1\t2\n3\tошибка");
+  assert.match(await page.innerText("#error"),/Ничего не вставлено/);
+  await page.keyboard.press("Control+z");
+  assert.equal(await page.innerText("#error"),"");
+  assert.equal(await page.innerText("#totalyear"),"1,1");
+  assert.equal(await page.innerText("#check2"),"-0,1");
+  assert.equal(await page.inputValue("#amount-deposit-1"),"0,0");
+  assert.equal(await page.inputValue("#amount-credit-2"),"");
+  assert.match(await last.getAttribute("title"),/Комиссия/);
+  assert.equal(await page.locator("#budget .unsaved").count(),0);
+  assert.equal(await page.isDisabled("#save"),true);
+  await first.press("Enter");
+  assert.equal(await first.inputValue(),"1,23456789 //Аванс");
+  await first.fill("1,23456789 //Другая запись");
+  await first.press("ArrowRight");
+  await first.press("Enter");
+  await page.keyboard.press("Control+z");
+  assert.match(await first.getAttribute("title"),/Аванс/);
+  assert.equal(writes.length,1);
+  assert.deepEqual(errors,[]);
+});
+
+test("BDDS: Undo reverses typing, autofill, category changes and pasting into an open cell", {skip:!chromium}, async t => {
+  const {page,errors,writes} = await openBudget(t);
+  await page.click("#today");
+  const expense = page.locator("#amount-salary-10");
+  await expense.click();
+  await page.keyboard.type("-3,2");
+  page.once("dialog", dialog => dialog.accept());
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await page.innerText("#annual-salary"),"-9,6");
+  await page.keyboard.press("Control+z");
+  assert.equal(await page.innerText("#annual-salary"),"-3,2");
+  assert.equal(await page.inputValue("#amount-salary-12"),"");
+  await page.keyboard.press("Control+z");
+  assert.equal(await page.isDisabled("#save"),true);
+  const field = page.locator("#amount-credit-1");
+  await field.click();
+  await page.keyboard.type("12");
+  await page.keyboard.press("Control+z");
+  assert.equal(await field.inputValue(),"");
+  assert.equal(await page.isDisabled("#save"),true);
+  await field.press("Enter");
+  await field.fill("2 //Ввод");
+  await pasteText(field,"5\t6\n7\t8");
+  assert.equal(await page.innerText("#totalyear"),"26,0");
+  await page.click("#addCategory");
+  await page.fill("#name","КОТ");
+  await page.fill("#note","CRM: Продукт = КОТ");
+  await page.click("#editor [type=submit]");
+  await page.click("#savePrompt [value=later]");
+  assert.equal(await page.locator("th.unsaved").count(),1);
+  await page.keyboard.press("Control+z");
+  assert.equal(await page.locator("#budget .edit").count(),0);
+  assert.equal(await page.innerText("#totalyear"),"26,0");
+  await field.press("Enter");
+  await field.evaluate(input => input.dispatchEvent(new KeyboardEvent("keydown", {
+    key:"я",code:"KeyZ",ctrlKey:true,bubbles:true,cancelable:true
+  })));
+  assert.match(await field.getAttribute("title"),/Ввод/);
+  assert.equal(await page.innerText("#totalyear"),"2,0");
+  await page.keyboard.press("Control+z");
+  assert.equal(await field.inputValue(),"");
+  assert.equal(await page.isDisabled("#save"),true);
+  assert.equal(writes.length,0);
+  assert.deepEqual(errors,[]);
+});
+
+test("BDDS: failed save keeps the undo stack and undo across midnight preserves the actual edit date", {skip:!chromium}, async t => {
+  const {page,errors,writes} = await openBudget(t);
+  await page.clock.install({time:new Date("2026-12-29T19:58:00Z")});
+  await page.click("#today");
+  const field = page.locator("#amount-credit-1");
+  await field.click();
+  await pasteText(field,"1 //Вчера\t2");
+  await page.clock.fastForward(180000);
+  await pasteText(field,"3 //Сегодня\t4");
+  await page.route("**/api/bitrix/bdds?*",route => route.fulfill({status:503,json:{detail:"Ошибка сохранения"}}),{times:1});
+  await page.click("#save");
+  await page.getByText("Ошибка сохранения",{exact:true}).waitFor();
+  await page.keyboard.press("Control+z");
+  assert.equal(await page.innerText("#total1"),"3,0");
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].edited_on,"2026-12-29");
+  assert.deepEqual(writes[0].earlier_versions,{});
+  assert.deepEqual(writes[0].comments,{"credit-1":"Вчера"});
+  assert.deepEqual(errors,[]);
+});
+
 test("BDDS: export includes the current draft; edits across midnight keep both versions", {skip:!chromium}, async t => {
   const {page,errors,writes,exported} = await openBudget(t,[category("КОТ")]);
   await page.clock.install({time:new Date("2026-12-29T19:58:00Z")});
