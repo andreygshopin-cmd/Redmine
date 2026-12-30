@@ -616,6 +616,106 @@ test("BDDS: Shift selects a reversible range, paste fills all cells and Del clea
   assert.deepEqual(errors,[]);
 });
 
+test("BDDS: Ctrl+C copies exact numbers for Excel and notes for pasting in another area", {skip:!chromium}, async t => {
+  const {page,errors,writes} = await openBudget(t);
+  await page.click("#today");
+  const first = page.locator("#amount-credit-1");
+  await first.click();
+  await pasteText(first,"1,23456789 //Аванс\t0\n\t-0,00000001 //Платёж\n");
+  assert.equal(await first.inputValue(),"1,2");
+  await page.click("#amount-deposit-2");
+  await first.click({modifiers:["Shift"]});
+  // Capture the browser's copy event without overwriting the user's clipboard.
+  await page.evaluate(() => {
+    window.testClipboard = new DataTransfer();
+    document.addEventListener("copy",event => {
+      window.handled = event.defaultPrevented;
+      for (const type of event.clipboardData.types) {
+        window.testClipboard.setData(type,event.clipboardData.getData(type));
+      }
+      event.clipboardData.clearData();
+    }, {once:true});
+  });
+  await page.keyboard.press("Control+c");
+  assert.equal(await page.evaluate(() => window.handled),true);
+  assert.equal(await page.evaluate(() => window.testClipboard.getData("text/plain")),
+    "1,23456789\t0\r\n\t-0,00000001\r\n");
+  assert.equal(await page.locator("td.selected").count(),4);
+  await page.keyboard.press("Delete");
+  assert.equal(await page.isDisabled("#save"),true);
+  const target = page.locator("#amount-sber-3");
+  await target.click();
+  await target.evaluate(input => input.dispatchEvent(new ClipboardEvent("paste",{
+    bubbles:true,cancelable:true,clipboardData:window.testClipboard
+  })));
+  assert.equal(await page.inputValue("#amount-sber-3"),"1,2");
+  assert.equal(await page.inputValue("#amount-raiff-3"),"0,0");
+  assert.equal(await page.inputValue("#amount-sber-4"),"");
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.deepEqual(writes[0].values.sber.slice(3,5),[123456789,null]);
+  assert.deepEqual(writes[0].values.raiff.slice(3,5),[0,-1]);
+  assert.deepEqual(writes[0].comments,{"sber-3":"Аванс","raiff-4":"Платёж"});
+  assert.deepEqual(errors,[]);
+});
+
+test("BDDS: copying one value, blank rows and selected editor text", {skip:!chromium}, async t => {
+  const {page,errors} = await openBudget(t);
+  await page.click("#today");
+  const field = page.locator("#amount-credit-1");
+  const copy = () => page.locator("#budget textarea:focus").evaluate(input => {
+    const data = new DataTransfer();
+    const event = new ClipboardEvent("copy",{bubbles:true,cancelable:true,clipboardData:data});
+    input.dispatchEvent(event);
+    return event.defaultPrevented ? data.getData("text/plain") : null;
+  });
+  await field.click();
+  assert.deepEqual(excelRange(await copy()),[[""]]);
+  await page.keyboard.type("10,25");
+  await page.keyboard.press("Enter");
+  await field.click();
+  assert.equal(await copy(),"10,25");
+  await page.keyboard.press("Shift+ArrowDown");
+  assert.deepEqual(excelRange(await copy()),[["10,25"],[""]]);
+  await field.dblclick();
+  assert.equal(await copy(),null);
+  assert.deepEqual(errors,[]);
+});
+
+test("BDDS: copy across totals skips calculated cells, without overwriting an absent balance", {skip:!chromium}, async t => {
+  const {page,errors} = await openBudget(t);
+  await page.click("#today");
+  await page.click("#amount-tax-12");
+  await page.keyboard.type("-3");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.type("4");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.type("-5");
+  await page.keyboard.press("ArrowDown");
+  await page.click("#amount-sber-12",{modifiers:["Shift"]});
+  const text = await page.locator("#budget textarea:focus").evaluate(input => {
+    window.testClipboard = new DataTransfer();
+    input.dispatchEvent(new ClipboardEvent("copy",{bubbles:true,cancelable:true,clipboardData:window.testClipboard}));
+    return window.testClipboard.getData("text/plain");
+  });
+  assert.deepEqual(excelRange(text),[["-3","4"],["-5",""]]);
+  await page.click("#amount-sber-2");
+  await page.keyboard.type("6");
+  await page.keyboard.press("Enter");
+  const target = page.locator("#amount-tax-1");
+  await target.click();
+  await target.evaluate(input => input.dispatchEvent(new ClipboardEvent("paste",{
+    bubbles:true,cancelable:true,clipboardData:window.testClipboard
+  })));
+  assert.equal(await page.inputValue("#amount-tax-1"),"-3,0");
+  assert.equal(await page.inputValue("#amount-sber-1"),"4,0");
+  assert.equal(await page.inputValue("#amount-tax-2"),"-5,0");
+  assert.equal(await page.inputValue("#amount-sber-2"),"6,0");
+  assert.equal(await page.innerText("#total1"),"-3,0");
+  assert.deepEqual(errors,[]);
+});
+
 test("BDDS: selection skips calculated totals and never writes outside editable periods", {skip:!chromium}, async t => {
   const {page,errors} = await openBudget(t);
   await page.click("#today");

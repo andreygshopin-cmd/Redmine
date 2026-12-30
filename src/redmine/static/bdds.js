@@ -239,9 +239,9 @@ function parseCell(raw) {
   return {amount: parseMoney(split < 0 ? raw : raw.slice(0, split), true), comment};
 }
 
-function editText(input) {
+function editText(input, withComment = true) {
   const {key, period} = input.dataset;
-  const comment = report.plan.comments[key + "-" + period];
+  const comment = withComment && report.plan.comments[key + "-" + period];
   return editAmount(report.plan.values[key][period], true) + (comment ? " //" + comment : "");
 }
 
@@ -317,21 +317,43 @@ function deleteSelection(input) {
   updateDirty();
 }
 
-function pasteRange(input, text) {
-  const rows = excelRange(text);
+const budgetClipboard = "application/x-bdds-range";
+
+function copySelection(input, clipboard) {
+  const rows = selection?.rows || [[input]];
+  const width = Math.max(...rows.map(row => row.length));
+  if (rows.some(row => row.some(field => !field.validity.valid))) {
+    throw new Error("Исправьте ошибку в выделенных ячейках перед копированием.");
+  }
+  // Excel needs a rectangle. BDDS also preserves notes and missing next-year balances.
+  const text = rows.map(row => Array.from({length: width}, (_, i) =>
+    row[i] ? editText(row[i], false) : "").join("\t")).join("\r\n");
+  clipboard.setData("text/plain", text && rows.length === 1 ? text : text + "\r\n");
+  clipboard.setData(budgetClipboard, JSON.stringify(rows.map(row => row.map(field => editText(field)))));
+}
+
+function pasteRange(input, text, internal) {
+  const rows = internal ? JSON.parse(internal) : excelRange(text);
+  if (!Array.isArray(rows) || !rows.length || rows.some(row =>
+    !Array.isArray(row) || !row.length || row.some(value => typeof value !== "string"))) {
+    throw new Error("Скопируйте диапазон заново.");
+  }
   const start = input.closest("td");
   const body = start.closest("tbody");
   const changes = [];
   const range = selection?.rows;
   const single = rows.length === 1 && rows[0].length === 1;
-  if (range && !single && (range.length !== rows.length || range.some(row => row.length !== rows[0].length))) {
+  if (range && !single && (range.length !== rows.length || range.some((row, i) => row.length !== rows[i].length))) {
     throw new Error("Размер скопированного блока не совпадает с выделением. Выделите одну ячейку или диапазон того же размера.");
   }
-  // With no explicit range, retain the Excel block's offsets in the visible grid.
+  // BDDS selections omit totals; external Excel blocks retain visible grid offsets.
+  const targets = internal && !range ? Array.from(body.rows).slice(start.parentElement.sectionRowIndex)
+    .filter(tr => !tr.classList.contains("annual"))
+    .map(tr => Array.from(tr.cells).slice(start.cellIndex).filter(cell => cell.classList.contains("amount"))) : null;
   for (const [dy, row] of (range || rows).entries()) {
     for (let dx = 0; dx < row.length; dx++) {
-      const target = range ? range[dy][dx] :
-        body.rows[start.parentElement.sectionRowIndex + dy]?.cells[start.cellIndex + dx]?.querySelector("textarea");
+      const cell = targets ? targets[dy]?.[dx] : body.rows[start.parentElement.sectionRowIndex + dy]?.cells[start.cellIndex + dx];
+      const target = range ? range[dy][dx] : cell?.querySelector("textarea");
       if (!target) {
         throw new Error("Диапазон выходит за пределы редактируемых ячеек. Проверьте строки и столбцы итогов.");
       }
@@ -463,6 +485,16 @@ function manualCell(key, period, label, end) {
     if (event.relatedTarget || document.hasFocus()) clearSelection();
     finishEdit();
   };
+  input.oncopy = event => {
+    if (!input.readOnly || !event.clipboardData) return;
+    event.preventDefault();
+    $("error").textContent = "";
+    try {
+      copySelection(input, event.clipboardData);
+    } catch (error) {
+      $("error").textContent = error.message;
+    }
+  };
   input.onpaste = event => {
     const text = event.clipboardData.getData("text/plain");
     if (!input.readOnly && !/[\t\r\n]/.test(text)) return;
@@ -471,7 +503,7 @@ function manualCell(key, period, label, end) {
     $("error").textContent = "";
     try {
       const before = values[period];
-      const count = pasteRange(input, text);
+      const count = pasteRange(input, text, event.clipboardData.getData(budgetClipboard));
       if (input.readOnly && count === 1 && values[period] !== before) offerExpenseFill(key, period);
       if (!input.readOnly && count > 1) {
         input.readOnly = true;
