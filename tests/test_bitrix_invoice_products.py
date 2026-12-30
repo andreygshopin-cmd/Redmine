@@ -267,6 +267,39 @@ def test_bdds_overnight_draft_preserves_day_and_checks_view(invoices, monkeypatc
     assert invoices.get(api).json()["plan"] == {**plan, "revision": 2}
 
 
+def test_bdds_formula_validation_and_old_tabs(invoices, monkeypatch):
+    from datetime import date
+    from src.redmine import bitrix_cash_flow as flow
+
+    monkeypatch.setattr(flow, "getSnapshotBusinessDate", lambda now=None: date(2026, 12, 26))
+    api = "/api/bitrix/bdds?year=2026"
+    url = api + "&as_of=2026-12-26"
+    plan = invoices.get(api + "&current=true").json()["plan"]
+    assert plan["formulas"] == {}
+    values = plan["values"]
+    values["interest"][1] = -100000000
+    values["deposit_interest"][1] = 30000000
+    values["sber"][0] = 0
+    formulas = {"interest-1": "=−(2,5 + 0.5) / 3", "deposit_interest-1": "2*0,15", "sber-0": "=0"}
+    body = {"revision": 0, "categories": [], "values": values, "comments": {"interest-1": "Январь"}}
+    for cell, formula in [("sber-13", "=0"), ("sber-1", "=0"), ("interest-1", "=1+2"),
+                          ("interest-1", "-1/0"), ("interest-1", "=A1"), ("interest-1", "-1 //текст"),
+                          ("interest-1", "1-" * 300 + "1"), ("interest-1", "(-1"), ("interest-1", "-1)")]:
+        assert invoices.put(url, json={**body, "formulas": {cell: formula}}).status_code == 422
+    assert invoices.put(url, json={"revision": 0, "categories": [], "formulas": formulas}).status_code == 422
+    assert invoices.put(url, json={**body, "formulas": formulas}).status_code == 200
+    saved = invoices.get(api + "&current=true").json()["plan"]
+    assert saved["formulas"] == formulas and saved["comments"] == body["comments"]
+    assert saved["values"] == values
+    assert invoices.put(url, json={"revision": 1, "categories": []}).status_code == 200
+    assert invoices.get(api).json()["plan"]["formulas"] == formulas
+    values["interest"][1] = -200000000
+    assert invoices.put(url, json={**body, "revision": 2}).status_code == 200
+    assert invoices.get(api).json()["plan"]["formulas"] == {"deposit_interest-1": "2*0,15", "sber-0": "=0"}
+    assert invoices.put(url, json={**body, "revision": 3, "formulas": {}}).status_code == 200
+    assert invoices.get(api).json()["plan"]["formulas"] == {}
+
+
 def test_bdds_save_two_days_in_one_request(invoices, monkeypatch):
     from datetime import date
     from src.redmine import bitrix_cash_flow as flow
@@ -279,12 +312,17 @@ def test_bdds_save_two_days_in_one_request(invoices, monkeypatch):
     today = date(2026, 12, 27)
     body = {"revision": 0, "categories": [], "edit_token": initial["edit_token"],
             "edited_on": "2026-12-27", "values": {**values, "tax": [-200] * 14},
-            "earlier_versions": {"2026-12-26": {"values": values, "comments": {"tax-1": "Проверить"}}}}
+            "formulas": {"tax-1": "-.000006 / 3"},
+            "earlier_versions": {"2026-12-26": {"values": {**values, "tax": [1] * 14},
+                                                "comments": {"tax-1": "Проверить"},
+                                                "formulas": {"tax-1": "0,000000009 * 2"}}}}
     result = invoices.put(api + "&as_of=2026-12-26", json=body).json()
     assert result["revision"] == 2
     previous = invoices.get(api).json()["plan"]
     current = invoices.get(api + "&current=true").json()["plan"]
-    assert previous["values"]["tax"][1] is None and previous["comments"] == {"tax-1": "Проверить"}
+    assert previous["values"]["tax"][1] == 1 and previous["comments"] == {"tax-1": "Проверить"}
+    assert previous["formulas"] == {"tax-1": "0,000000009 * 2"}
+    assert current["formulas"] == {"tax-1": "-.000006 / 3"}
     assert current["values"]["tax"][1] == -200 and current["comments"] == {}
 
 

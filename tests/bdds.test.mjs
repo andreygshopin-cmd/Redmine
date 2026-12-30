@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {createRequire} from "node:module";
 import test from "node:test";
-import {annualTotals, calculatePeriods, distribute, editAmount, excelRange, incomeDetails, parseCellAmount, parseMoney, parseRules, yearSum} from "../src/redmine/static/bdds-calc.js";
+import {annualTotals, calculatePeriods, distribute, editAmount, excelRange, incomeDetails, parseCellValue, parseMoney, parseRules, yearSum} from "../src/redmine/static/bdds-calc.js";
 
 const columns = {
   finance: {credit: "Кредиты", interest: "% по кредиту и возвратные выплаты", deposit: "Депозиты",
@@ -117,6 +117,10 @@ test("BDDS: precise millions and Excel rows with blank and zero cells", () => {
 });
 
 test("BDDS: arithmetic in millions is exact until the result is truncated to kopecks", () => {
+  const parseCellAmount = input => parseCellValue(input).amount;
+  assert.deepEqual(parseCellValue("-1,02"),{amount:-102000000,formula:""});
+  assert.deepEqual(parseCellValue("=0"),{amount:0,formula:"=0"});
+  assert.deepEqual(parseCellValue(" 0,1 + 0.2 "),{amount:30000000,formula:"0,1 + 0.2"});
   assert.equal(parseCellAmount(""),null);
   assert.equal(parseCellAmount("=1 + 2 * 3 - 0,5"),650000000);
   assert.equal(parseCellAmount("=(2,5 + 0.5) / 3"),100000000);
@@ -227,7 +231,7 @@ test("BDDS: finance expressions, comment colour, range validation and saved amou
   assert.equal(await page.locator(".note-tip .cell-note").innerText(),"Возврат");
   assert.equal(await page.innerText("#totalyear"),"-0,7");
   await deposit.press("Enter");
-  assert.equal(await deposit.inputValue(),"0,3 //Возврат");
+  assert.equal(await deposit.inputValue(),"2*0,15 //Возврат");
   await deposit.fill("1/0");
   await deposit.press("Enter");
   assert.match(await deposit.evaluate(e => e.validationMessage),/ноль/);
@@ -249,6 +253,40 @@ test("BDDS: finance expressions, comment colour, range validation and saved amou
   assert.equal(writes[0].values.interest[1],-100000000);
   assert.equal(writes[0].values.deposit_interest[1],30000000);
   assert.deepEqual(writes[0].comments,{"deposit_interest-1":"Возврат"});
+  assert.deepEqual(writes[0].formulas,{"interest-1":"=-(2,5+0.5)/3","deposit_interest-1":"2*0,15"});
+  await page.reload();
+  await loan.waitFor();
+  assert.equal(await loan.inputValue(),"-1,0");
+  await loan.dblclick();
+  assert.equal(await loan.inputValue(),"=-(2,5+0.5)/3");
+  await loan.fill("=-(2,5 + 0.5) / 3 + 0,001 - 0,001");
+  assert.ok(await loan.evaluate(e => e.scrollWidth <= e.clientWidth + 1));
+  await loan.press("Escape");
+  await deposit.press("Enter");
+  assert.equal(await deposit.inputValue(),"2*0,15 //Возврат");
+  await deposit.fill("=0,6 / 2 //Возврат");
+  await deposit.press("Enter");
+  assert.equal(await deposit.inputValue(),"0,3");
+  assert.equal(await page.locator("td.unsaved").count(),1);
+  await page.keyboard.press("Control+z");
+  assert.equal(await page.isDisabled("#save"),true);
+  await page.keyboard.press("Control+y");
+  await deposit.press("Enter");
+  assert.equal(await deposit.inputValue(),"=0,6 / 2 //Возврат");
+  await deposit.press("Escape");
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.equal(writes[1].formulas["deposit_interest-1"],"=0,6 / 2");
+  await deposit.click();
+  await page.keyboard.type("0,3");
+  await page.keyboard.press("Enter");
+  await loan.press("Delete");
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.deepEqual(writes[2].formulas,{});
+  assert.equal(writes[2].values.interest[1],null);
+  assert.equal(writes[2].values.deposit_interest[1],30000000);
+  assert.equal(writes[2].comments["deposit_interest-1"],"Возврат");
   assert.deepEqual(errors,[]);
 });
 
@@ -741,7 +779,7 @@ test("BDDS: Ctrl+C copies exact numbers for Excel and notes for pasting in anoth
   const {page,errors,writes} = await openBudget(t);
   const first = page.locator("#amount-credit-1");
   await first.click();
-  await pasteText(first,"1,23456789 //Аванс\t0\n\t-0,00000001 //Платёж\n");
+  await pasteText(first,"=1 + 0,23456789 //Аванс\t0\n\t-0,00000001 //Платёж\n");
   assert.equal(await first.inputValue(),"1,2");
   await page.click("#amount-interest-2");
   await first.click({modifiers:["Shift"]});
@@ -776,6 +814,7 @@ test("BDDS: Ctrl+C copies exact numbers for Excel and notes for pasting in anoth
   assert.deepEqual(writes[0].values.sber.slice(3,5),[123456789,null]);
   assert.deepEqual(writes[0].values.raiff.slice(3,5),[0,-1]);
   assert.deepEqual(writes[0].comments,{"sber-3":"Аванс","raiff-4":"Платёж"});
+  assert.deepEqual(writes[0].formulas,{"sber-3":"=1 + 0,23456789"});
   assert.deepEqual(errors,[]);
 });
 
@@ -1058,11 +1097,11 @@ test("BDDS: export includes the current draft; edits across midnight keep both v
   await page.clock.install();
   const field = page.locator("#amount-credit-1");
   await field.press("Enter");
-  await field.fill("2 //Вчера");
+  await field.fill("1+1 //Вчера");
   await field.blur();
   await page.clock.fastForward(180000);
   await field.press("Enter");
-  await field.fill("3 //Сегодня");
+  await field.fill("=6/2 //Сегодня");
   await field.blur();
   await page.keyboard.press("Control+z");
   assert.equal(await field.inputValue(),"2,0");
@@ -1085,5 +1124,30 @@ test("BDDS: export includes the current draft; edits across midnight keep both v
   const earlier = writes[0].earlier_versions["2026-12-29"];
   assert.equal(earlier.values.credit[1],200000000);
   assert.deepEqual(earlier.comments,{"credit-1":"Вчера"});
+  assert.deepEqual(earlier.formulas,{"credit-1":"1+1"});
+  assert.deepEqual(writes[0].formulas,{"credit-1":"=6/2"});
+  assert.deepEqual(errors,[]);
+});
+
+test("BDDS: expense autofill repeats the formula, preserves target comments and can replace formulas with numbers", {skip:!chromium}, async t => {
+  const {page,writes,errors} = await openBudget(t);
+  page.on("dialog", dialog => dialog.accept());
+  const start = page.locator("#amount-salary-10");
+  const end = page.locator("#amount-salary-12");
+  await pasteText(end,"-2 //Декабрь");
+  await start.press("Enter");
+  await start.fill("-6 / 3 //Октябрь");
+  await start.press("Enter");
+  await end.press("Enter");
+  assert.equal(await end.inputValue(),"-6 / 3 //Декабрь");
+  await end.press("Escape");
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.deepEqual(writes[0].formulas,{"salary-10":"-6 / 3","salary-11":"-6 / 3","salary-12":"-6 / 3"});
+  await pasteText(start,"-2");
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.deepEqual(writes[1].formulas,{});
+  assert.equal(writes[1].comments["salary-12"],"Декабрь");
   assert.deepEqual(errors,[]);
 });

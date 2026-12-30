@@ -1,4 +1,4 @@
-import {annualTotals, calculatePeriods, distribute, editAmount, excelRange, incomeDetails, parseCellAmount, parseRules, periodAmount, yearSum} from "./bdds-calc.js?v=3";
+import {annualTotals, calculatePeriods, distribute, editAmount, excelRange, incomeDetails, parseCellValue, parseRules, periodAmount, yearSum} from "./bdds-calc.js?v=4";
 
 const $ = id => document.getElementById(id);
 const money = new Intl.NumberFormat("ru-RU", {minimumFractionDigits: 2, maximumFractionDigits: 2});
@@ -28,11 +28,14 @@ let saved, editedOn = null, earlierVersions = {}, serverOffset = 0, businessDay;
 const undoStack = [];
 const redoStack = [];
 
+function cellData({values, comments, formulas}) {
+  return {values, comments, formulas};
+}
+
 function rememberSaved() {
   undoStack.length = 0;
   redoStack.length = 0;
-  const {values, comments, categories} = report.plan;
-  saved = structuredClone({values, comments, categories});
+  saved = structuredClone({...cellData(report.plan), categories: report.plan.categories});
   dirty = false;
   editedOn = null;
   earlierVersions = {};
@@ -42,8 +45,7 @@ function rememberSaved() {
 function trackValues() {
   const day = businessDay.format(new Date(Date.now() + serverOffset));
   if (editedOn && editedOn !== day) {
-    const {values, comments} = report.plan;
-    earlierVersions[editedOn] = structuredClone({values, comments});
+    earlierVersions[editedOn] = structuredClone(cellData(report.plan));
   }
   editedOn = day;
 }
@@ -119,6 +121,7 @@ async function load(choice) {
     const calculated = distribute(next.rows, next.plan.categories);
     report = next;
     report.plan.comments ??= {};
+    report.plan.formulas ??= {};
     rememberSaved();
     serverOffset = next.server_time ? Date.parse(next.server_time) - Date.now() : 0;
     businessDay = new Intl.DateTimeFormat("sv-SE", {timeZone: next.timezone || "Europe/Samara"});
@@ -158,7 +161,7 @@ async function save() {
   const {year, as_of, plan} = report;
   const changes = {revision: plan.revision, categories: plan.categories};
   if (report.current) changes.edit_token = report.edit_token;
-  if (editedOn) Object.assign(changes, {values: plan.values, comments: plan.comments,
+  if (editedOn) Object.assign(changes, {...cellData(plan),
     edited_on: editedOn, earlier_versions: earlierVersions});
   setBusy(true);
   status("Сохраняю...");
@@ -238,18 +241,22 @@ function parseCell(raw) {
   const split = raw.indexOf("//");
   const comment = split < 0 ? "" : raw.slice(split + 2).replace(/[\t\r\n]+/g, " ").trim();
   if (comment.length > 2000) throw new Error("Сократите комментарий до 2000 символов.");
-  return {amount: parseCellAmount(split < 0 ? raw : raw.slice(0, split)), comment};
+  return {...parseCellValue(split < 0 ? raw : raw.slice(0, split)), comment};
 }
 
-function editText(input, withComment = true) {
+function editText(input, resultOnly = false) {
   const {key, period} = input.dataset;
-  const comment = withComment && report.plan.comments[key + "-" + period];
-  return editAmount(report.plan.values[key][period], true) + (comment ? " //" + comment : "");
+  const {values, comments, formulas} = report.plan;
+  const id = key + "-" + period;
+  const value = editAmount(values[key][period], true);
+  if (resultOnly) return value;
+  return (formulas[id] || value) + (comments[id] ? " //" + comments[id] : "");
 }
 
 // Keep native selection and keyboard handling in the textarea; colour only its comment.
 function showEditNote(input) {
   const cell = input.parentElement;
+  input.classList.toggle("long-expression", !input.readOnly && input.value.length > 14);
   const split = input.value.indexOf("//");
   let preview = cell.querySelector(".note-preview");
   if (input.readOnly || split < 0 || !input.validity.valid) {
@@ -307,7 +314,7 @@ function updateCell(input, format = true) {
   const cell = input.closest("td");
   const amount = report.plan.values[key][period], comment = report.plan.comments[id];
   const differs = version => version.values[key][period] !== saved.values[key][period] ||
-    version.comments[id] !== saved.comments[id];
+    version.comments[id] !== saved.comments[id] || version.formulas[id] !== saved.formulas[id];
   cell.classList.toggle("unsaved", !input.validity.valid || differs(report.plan) || Object.values(earlierVersions).some(differs));
   cell.classList.toggle("commented", Boolean(comment));
   setNote(input, comment, (amount === null ? "" : fmt(amount) + " ₽\n") + "Ввод в млн ₽");
@@ -318,33 +325,37 @@ function updateCell(input, format = true) {
   showEditNote(input);
 }
 
-function applyCell(input, {amount, comment}, track = true) {
+function applyCell(input, {amount, comment, formula = ""}, track = true) {
   const {key, period} = input.dataset;
   const id = key + "-" + period;
-  const {values, comments} = report.plan;
-  if (values[key][period] !== amount || (comments[id] || "") !== comment) {
+  const {values, comments, formulas} = report.plan;
+  if (cellChanged({key, period, amount, comment, formula})) {
     if (track) trackValues();
     values[key][period] = amount;
     if (comment) comments[id] = comment;
     else delete comments[id];
+    if (formula) formulas[id] = formula;
+    else delete formulas[id];
   }
   input.setCustomValidity("");
   updateCell(input, input.readOnly);
 }
 
 function captureCells(fields) {
-  const {values, comments} = report.plan;
+  const {values, comments, formulas} = report.plan;
   const cells = fields.map(field => {
     const {key, period} = field.dataset;
-    return {key, period, amount: values[key][period], comment: comments[key + "-" + period] || ""};
+    const id = key + "-" + period;
+    return {key, period, amount: values[key][period], comment: comments[id] || "", formula: formulas[id] || ""};
   });
   // Daily snapshots are immutable. Restore their dates rather than logging undo as a new day's edit.
   return {cells, editedOn, earlierVersions: {...earlierVersions}};
 }
 
-function cellChanged({key, period, amount, comment}) {
-  const {values, comments} = report.plan;
-  return values[key][period] !== amount || (comments[key + "-" + period] || "") !== comment;
+function cellChanged({key, period, amount, comment, formula}) {
+  const {values, comments, formulas} = report.plan;
+  const id = key + "-" + period;
+  return values[key][period] !== amount || (comments[id] || "") !== comment || (formulas[id] || "") !== formula;
 }
 
 function recordUndo(action) {
@@ -457,9 +468,9 @@ function copySelection(input, clipboard) {
   if (rows.some(row => row.some(field => !field.validity.valid))) {
     throw new Error("Исправьте ошибку в выделенных ячейках перед копированием.");
   }
-  // Excel needs a rectangle. BDDS also preserves notes and missing next-year balances.
+  // Excel gets exact numbers. The internal format keeps formulas, notes and ragged rows.
   const text = rows.map(row => Array.from({length: width}, (_, i) =>
-    row[i] ? editText(row[i], false) : "").join("\t")).join("\r\n");
+    row[i] ? editText(row[i], true) : "").join("\t")).join("\r\n");
   clipboard.setData("text/plain", text && rows.length === 1 ? text : text + "\r\n");
   clipboard.setData(budgetClipboard, JSON.stringify(rows.map(row => row.map(field => editText(field)))));
 }
@@ -514,11 +525,12 @@ function offerExpenseFill(key, period) {
   if (!(key in columns.expenses) || period < 1 || period >= 12) return;
   const values = plan.values[key];
   const amount = values[period];
+  const formula = plan.formulas[key + "-" + period];
   if (amount === null) return;
   const targets = [];
   for (let m = period + 1; m <= 12; m++) {
     if (!$("amount-" + key + "-" + m).validity.valid) return;
-    if (values[m] !== amount) targets.push(m);
+    if (values[m] !== amount || plan.formulas[key + "-" + m] !== formula) targets.push(m);
   }
   if (!targets.length) return;
   const replaced = targets.filter(m => values[m] !== null);
@@ -527,10 +539,9 @@ function offerExpenseFill(key, period) {
   if (!confirm("Заполнить расходы «" + columns.expenses[key] + "» на следующие месяцы до декабря " + year +
       " года включительно?\n\nПо " + editAmount(amount, true) + " млн ₽ в месяц.\nИзменятся: " + names(targets) + "." + warning)) return;
   const before = captureCells(targets.map(m => $("amount-" + key + "-" + m)));
-  trackValues();
   for (const m of targets) {
-    values[m] = amount;
-    updateCell($("amount-" + key + "-" + m));
+    const id = key + "-" + m;
+    applyCell($("amount-" + id), {amount, formula, comment: plan.comments[id] || ""});
   }
   recordUndo(before);
   updateTotals();
@@ -608,7 +619,9 @@ function manualCell(key, period, label, end) {
     if (input.readOnly || !input.validity.valid) return;
     input.readOnly = true;
     updateCell(input);
-    const changedAmount = values[period] !== pendingEdit.cells[0].amount;
+    const previous = pendingEdit.cells[0];
+    const changedAmount = values[period] !== previous.amount ||
+      (report.plan.formulas[key + "-" + period] || "") !== previous.formula;
     recordUndo(pendingEdit);
     pendingEdit = null;
     if (changedAmount) offerExpenseFill(key, period);
@@ -646,9 +659,12 @@ function manualCell(key, period, label, end) {
     $("error").textContent = "";
     try {
       const before = values[period];
+      const beforeFormula = report.plan.formulas[key + "-" + period];
       const count = pasteRange(input, text, event.clipboardData.getData(budgetClipboard), pendingEdit);
       pendingEdit = null;
-      if (count === 1 && values[period] !== before) offerExpenseFill(key, period);
+      if (count === 1 && (values[period] !== before || report.plan.formulas[key + "-" + period] !== beforeFormula)) {
+        offerExpenseFill(key, period);
+      }
     } catch (error) {
       $("error").textContent = "Ничего не вставлено. " + error.message;
       $("error").scrollIntoView({block: "nearest"});

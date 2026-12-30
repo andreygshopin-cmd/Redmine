@@ -95,11 +95,14 @@ th, td {
   content: ""; position: absolute; top: 0; right: 0; pointer-events: none;
   border-top: 8px solid #c02f30; border-left: 8px solid transparent;
 }
-#budget textarea:focus:has(+ .note-preview) {
+#budget textarea.long-expression:focus, #budget textarea:focus:has(+ .note-preview) {
   field-sizing: content; width: min(48ch, 55vw) !important; max-height: 45dvh; overflow-y: auto;
+  white-space: pre-wrap; text-align: left; overflow-wrap: anywhere;
+}
+#budget textarea:focus:has(+ .note-preview) {
   color: transparent; caret-color: var(--ink);
 }
-#budget textarea:focus:has(+ .note-preview), #budget .note-preview {
+#budget .note-preview {
   white-space: pre-wrap; text-align: left; overflow-wrap: anywhere;
 }
 .cell-note { color: #155fc2; }

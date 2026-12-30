@@ -16,10 +16,11 @@ export function parseMoney(input, inMillions = false) {
   return amount !== 0 && match[1] === "-" ? -amount : amount;
 }
 
-export function parseCellAmount(input) {
-  const text = input.replace(/\s/g, "").replaceAll("−", "-").replaceAll(",", ".");
-  if (/^[+-]?[\d.]*$/.test(text)) return parseMoney(text, true);
-  if (text.length > 512) throw new Error("Сократите выражение до 512 символов.");
+export function parseCellValue(input) {
+  const formula = input.trim().replace(/\s/g, " ");
+  const text = formula.replaceAll(" ", "").replaceAll("−", "-").replaceAll(",", ".");
+  if (/^[+-]?[\d.]*$/.test(text)) return {amount: parseMoney(text, true), formula: ""};
+  if (formula.length > 512) throw new Error("Сократите выражение до 512 символов.");
   const invalid = new Error("Проверьте числа, знаки действий и скобки в выражении.");
   let pos = text.startsWith("=") ? 1 : 0;
 
@@ -69,7 +70,7 @@ export function parseCellAmount(input) {
   if (amount < -99999999999999n || amount > 99999999999999n) {
     throw new Error("В результате допустимо не более 6 цифр до запятой (млн ₽).");
   }
-  return Number(amount);
+  return {amount: Number(amount), formula};
 }
 
 export function editAmount(kopecks, inMillions) {

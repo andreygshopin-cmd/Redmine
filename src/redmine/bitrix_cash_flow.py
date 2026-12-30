@@ -2,6 +2,7 @@
 
 from datetime import UTC, date, datetime
 from decimal import Decimal, ROUND_HALF_UP
+from fractions import Fraction
 from io import BytesIO
 from pathlib import Path
 import re
@@ -80,12 +81,70 @@ def _validate_comments(comments):
 Amounts = Annotated[dict[str, list[Kopecks | None]], AfterValidator(_validate_amounts)]
 CommentText = Annotated[str, Field(min_length=1, max_length=2000, pattern=r"^[^\x00-\x1f]*$")]
 Comments = Annotated[dict[str, CommentText], AfterValidator(_validate_comments)]
+FormulaText = Annotated[str, Field(min_length=1, max_length=512, pattern=r"^[0-9., +*/()=−-]+$")]
+Formulas = dict[str, FormulaText]
+
+
+def _formula_amount(formula):
+    """Match the editor's arithmetic exactly, truncating only the final fraction of a kopeck."""
+    text = formula.replace(" ", "").replace("−", "-").replace(",", ".").removeprefix("=")
+    tokens = iter(re.findall(r"[0-9]+(?:\.[0-9]*)?|\.[0-9]+|.", text))
+    token = next(tokens, "")
+    precedence = {"+": 1, "-": 1, "*": 2, "/": 2}
+
+    def expression(minimum=1):
+        nonlocal token
+        negative = token == "-"
+        if token in ("+", "-"):
+            token = next(tokens, "")
+        if token == "(":
+            token = next(tokens, "")
+            value = expression()
+            if token != ")":
+                raise ValueError
+        else:
+            value = Fraction(token)
+        if negative:
+            value = -value
+        token = next(tokens, "")
+        while precedence.get(token, 0) >= minimum:
+            op = token
+            token = next(tokens, "")
+            right = expression(precedence[op] + 1)
+            if op == "+":
+                value += right
+            elif op == "-":
+                value -= right
+            elif op == "*":
+                value *= right
+            else:
+                value /= right
+        return value
+
+    result = expression()
+    if token:
+        raise ValueError
+    return int(result * 100_000_000)
+
+
+def _check_formulas(values, formulas):
+    for cell, formula in formulas.items():
+        if cell not in CELL_IDS:
+            raise ValueError("Неверная ячейка для формулы БДДС.")
+        key, period = cell.split("-")
+        try:
+            result = _formula_amount(formula)
+        except (ValueError, ZeroDivisionError):
+            raise ValueError(f"Недопустимая формула БДДС в ячейке {cell}.") from None
+        if key not in values or result != values[key][int(period)]:
+            raise ValueError(f"Результат формулы не совпадает с суммой в ячейке {cell}.")
 
 
 class CashVersion(BaseModel):
     model_config = ConfigDict(extra="forbid")
     values: Amounts
     comments: Comments = Field(default_factory=dict)
+    formulas: Formulas = Field(default_factory=dict)
 
 
 class CashPlan(BaseModel):
@@ -94,6 +153,7 @@ class CashPlan(BaseModel):
     categories: list[Category] = Field(max_length=300)
     values: Amounts | None = None
     comments: Comments = Field(default_factory=dict)
+    formulas: Formulas = Field(default_factory=dict)
     edit_token: str | None = None
     edited_on: date | None = None
     earlier_versions: dict[date, CashVersion] = Field(default_factory=dict, max_length=31)
@@ -102,8 +162,10 @@ class CashPlan(BaseModel):
     def check_layout(self):
         if len({c.name.casefold() for c in self.categories}) != len(self.categories):
             raise ValueError("Названия категорий должны отличаться.")
-        if self.values is None and (self.earlier_versions or self.edited_on or self.comments):
+        if self.values is None and (self.earlier_versions or self.edited_on or self.comments or self.formulas):
             raise ValueError("Отсутствуют суммы БДДС.")
+        for version in (*self.earlier_versions.values(), self):
+            _check_formulas(version.values, version.formulas)
         return self
 
 
@@ -136,6 +198,7 @@ def read_plan(year, as_of):
         "revision": row.revision if row else 0, "categories": row.categories if row else [],
         "values_date": amounts.business_date if amounts else None,
         "comments": stored.get("_comments", {}),
+        "formulas": stored.get("_formulas", {}),
         "values": {key: stored.get(key, [None] * size) for key, size in PERIODS.items()},
     }
 
@@ -165,11 +228,14 @@ def save_plan(year, plan, actor, as_of, signer):
             plans.c.year == year).order_by(plans.c.revision.desc()).limit(1)) or 0
         if plan.revision != revision:
             raise conflict
-        # A tab opened before deposit interest was added must not erase a newer column.
-        if any(version and "deposit_interest" not in version.values for _, version in versions):
+        # Older tabs do not send formulas. Preserve them on unchanged cells only.
+        previous = {}
+        if any(version and ("formulas" not in version.model_fields_set or "deposit_interest" not in version.values)
+               for _, version in versions):
             previous = conn.scalar(select(plans.c.amounts).where(
                 plans.c.year == year, plans.c.amounts.is_not(None),
             ).order_by(plans.c.revision.desc()).limit(1)) or {}
+        if any(version and "deposit_interest" not in version.values for _, version in versions):
             if "deposit_interest" in previous or any(
                     "deposit_interest" in version.values or any(k.startswith("deposit_interest-") for k in version.comments)
                     for _, version in versions):
@@ -180,6 +246,16 @@ def save_plan(year, plan, actor, as_of, signer):
                 amounts = version.values if version else None
                 if version and version.comments:
                     amounts = {**amounts, "_comments": version.comments}
+                if version:
+                    formulas = version.formulas.copy()
+                    if "formulas" not in version.model_fields_set:
+                        for cell, formula in previous.get("_formulas", {}).items():
+                            key, period = cell.split("-")
+                            if key in amounts and amounts[key][int(period)] == previous[key][int(period)]:
+                                formulas[cell] = formula
+                    if formulas:
+                        amounts = {**amounts, "_formulas": formulas}
+                    previous = amounts
                 conn.execute(insert(plans).values(
                     year=year, revision=revision, business_date=day, recorded_at=now, actor=actor,
                     categories=[c.model_dump() for c in plan.categories], amounts=amounts,
