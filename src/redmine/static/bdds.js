@@ -475,8 +475,36 @@ function copySelection(input, clipboard) {
   clipboard.setData(budgetClipboard, JSON.stringify(rows.map(row => row.map(field => editText(field)))));
 }
 
-function pasteRange(input, text, internal, pendingEdit) {
-  const rows = internal ? JSON.parse(internal) : excelRange(text);
+// Excel encodes the unformatted number in x:num, sometimes in scientific notation.
+// Move the decimal point as text to avoid rounding before parseMoney truncates to kopecks.
+function excelNumber(raw) {
+  const match = /^([+-]?)(\d*)(?:[.,](\d*))?(?:e([+-]?\d{1,3}))?$/i.exec(raw?.trim() || "");
+  if (!match || !(match[2] || match[3])) return null;
+  const [, sign, whole, fraction = "", exponent = "0"] = match;
+  const digits = whole + fraction;
+  const point = whole.length + Number(exponent);
+  if (point <= 0) return sign + "0," + "0".repeat(-point) + digits;
+  if (point >= digits.length) return sign + digits.padEnd(point, "0");
+  return sign + digits.slice(0, point) + "," + digits.slice(point);
+}
+
+function excelClipboardRows(text, html) {
+  // Keep clipboard markup inert and use only values, never Excel formulas or styles.
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const cells = Array.from(template.content.querySelectorAll("tr"), tr => Array.from(tr.cells));
+  if (!cells.length) cells.push(Array.from(template.content.querySelectorAll("td")));
+  const plain = text ? excelRange(text) : null;
+  if (!cells[0].length || (plain && cells.length !== plain.length) ||
+      cells.some(row => row.length !== (plain?.[0].length ?? cells[0].length) ||
+        row.some(cell => cell.colSpan !== 1 || cell.rowSpan !== 1))) {
+    return plain || excelRange(text);
+  }
+  return cells.map((row, y) => row.map((cell, x) =>
+    excelNumber(cell.getAttribute("x:num")) ?? plain?.[y][x] ?? cell.textContent.trim()));
+}
+
+function pasteRange(input, rows, internal, pendingEdit) {
   if (!Array.isArray(rows) || !rows.length || rows.some(row =>
     !Array.isArray(row) || !row.length || row.some(value => typeof value !== "string"))) {
     throw new Error("Скопируйте диапазон заново.");
@@ -652,15 +680,25 @@ function manualCell(key, period, label, end) {
     }
   };
   input.onpaste = event => {
-    const text = event.clipboardData.getData("text/plain");
-    if (!input.readOnly && !/[\t\r\n]/.test(text)) return;
+    const clipboard = event.clipboardData;
+    const text = clipboard.getData("text/plain");
+    const internal = clipboard.getData(budgetClipboard);
+    const html = internal ? "" : clipboard.getData("text/html");
+    const hasNumbers = /x:num\s*=/i.test(html);
+    if (!input.readOnly && !hasNumbers && !/[\t\r\n]/.test(text)) return;
     event.preventDefault();
     if (busy) return;
     $("error").textContent = "";
     try {
+      const rows = internal ? JSON.parse(internal) : hasNumbers ? excelClipboardRows(text, html) : excelRange(text);
+      if (!input.readOnly && hasNumbers && rows.length === 1 && rows[0].length === 1) {
+        input.setRangeText(rows[0][0], input.selectionStart, input.selectionEnd, "end");
+        input.dispatchEvent(new Event("input", {bubbles: true}));
+        return;
+      }
       const before = values[period];
       const beforeFormula = report.plan.formulas[key + "-" + period];
-      const count = pasteRange(input, text, event.clipboardData.getData(budgetClipboard), pendingEdit);
+      const count = pasteRange(input, rows, internal, pendingEdit);
       pendingEdit = null;
       if (count === 1 && (values[period] !== before || report.plan.formulas[key + "-" + period] !== beforeFormula)) {
         offerExpenseFill(key, period);

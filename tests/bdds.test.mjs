@@ -590,13 +590,67 @@ test("BDDS: offer to repeat only monthly expenses through December, with replace
   assert.deepEqual(errors,[]);
 });
 
-async function pasteText(field, text) {
-  await field.evaluate((input, value) => {
+async function pasteText(field, text, html = "") {
+  await field.evaluate((input, {text, html}) => {
     const data = new DataTransfer();
-    data.setData("text/plain",value);
+    data.setData("text/plain", text);
+    if (html) data.setData("text/html", html);
     input.dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:data}));
-  },text);
+  },{text, html});
 }
+
+test("BDDS: paste Excel's full numeric values, not the displayed decimals, and retain them after reload", {skip:!chromium}, async t => {
+  const {page,errors,writes} = await openBudget(t);
+  const field = page.locator("#amount-credit-1");
+  await field.click();
+  await pasteText(field,"1,2\t-2,0\t\r\n0,0\t0,0\t3,25\r\n",
+    '<html xmlns:x="urn:schemas-microsoft-com:office:excel"><body><!--StartFragment--><table>' +
+    '<tr><td class=xl65 x:num="1.23456789" x:fmla="=A5+B5">1,2</td><td x:num="-1.999999999">-2,0</td><td></td></tr>' +
+    '<tr><td x:num=1.99E-08>0,0</td><td x:num="0">0,0</td><td x:num>3,25</td></tr>' +
+    '</table><!--EndFragment--></body></html>');
+  assert.equal(await page.innerText("#error"),"");
+  assert.equal(await field.inputValue(),"1,2");
+  assert.equal(await page.innerText("#total1"),"-0,8");
+  await page.keyboard.press("Control+z");
+  assert.equal(await page.isDisabled("#save"),true);
+  await page.keyboard.press("Control+y");
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  const {values, formulas} = writes[0];
+  assert.deepEqual(values.credit.slice(1,3),[123456789,1]);
+  assert.deepEqual(values.interest.slice(1,3),[-199999999,0]);
+  assert.deepEqual(values.deposit.slice(1,3),[null,325000000]);
+  assert.deepEqual(formulas,{});
+  await page.reload();
+  await field.press("Enter");
+  assert.equal(await field.inputValue(),"1,23456789");
+  assert.deepEqual(errors,[]);
+});
+
+test("BDDS: single Excel cells in selection and editor, fallback when metadata doesn't match", {skip:!chromium}, async t => {
+  const {page,errors,writes} = await openBudget(t);
+  const first = page.locator("#amount-credit-1");
+  await first.click();
+  await page.keyboard.press("Shift+ArrowDown");
+  await pasteText(page.locator("#amount-credit-2"),"1,2\r\n",'<table><tr><td x:num="1.23456789">1,2</td></tr></table>');
+  await first.press("Enter");
+  await first.fill("=2+0 //План");
+  await first.evaluate(input => input.setSelectionRange(3,4));
+  await pasteText(first,"0,1\r\n",'<td x:num="0.12345678">0,1</td>');
+  assert.equal(await first.inputValue(),"=2+0,12345678 //План");
+  await first.press("Enter");
+  const target = page.locator("#amount-credit-3");
+  await target.click();
+  await pasteText(target,"1,3\t2,4",'<table><tr><td colspan=2 x:num="99.99">99</td></tr></table>');
+  await pasteText(page.locator("#amount-credit-4"),"0,1",'<table><tr><td x:num="1+2">0,1</td></tr></table>');
+  await pasteText(page.locator("#amount-credit-5"),"0,0",'<table><tr><td x:num="1e-8">0,0</td></tr></table>');
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.deepEqual(writes[0].values.credit.slice(1,6),[212345678,123456789,130000000,10000000,1]);
+  assert.equal(writes[0].values.interest[3],240000000);
+  assert.equal(writes[0].comments["credit-1"],"План");
+  assert.deepEqual(errors,[]);
+});
 
 test("BDDS: excess decimal places in an Excel block are truncated without losing comments or undo", {skip:!chromium}, async t => {
   const {page,errors,writes} = await openBudget(t);
