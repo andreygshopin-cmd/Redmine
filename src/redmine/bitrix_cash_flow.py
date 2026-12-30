@@ -19,11 +19,14 @@ from src.redmine.dates import getSnapshotBusinessDate, getSnapshotTimezone
 
 
 TEMPLATE = Path(__file__).with_name("templates") / "bitrix_cash_flow.html"
-FINANCE = {"credit": "Кредиты", "deposit": "Депозиты"}
+FINANCE = {
+    "credit": "Кредиты", "interest": "% по кредиту и возвратные выплаты",
+    "deposit": "Депозиты", "deposit_interest": "% по депозиту и возврат средств",
+}
 EXPENSES = {
     "salary": "з/п", "overtime": "переработки", "planned": "плановые",
     "unplanned": "HR/ PR, неплановые", "hr": "Бонусы, премии", "fund": "НВФ СМС",
-    "interest": "% по кредиту", "tax": "НДС и др. налоги",
+    "tax": "НДС и др. налоги",
 }
 BALANCES = {"sber": "Сбер", "raiff": "Райф"}
 plans = Table(
@@ -58,11 +61,12 @@ class Category(BaseModel):
 
 Kopecks = Annotated[StrictInt, Field(ge=-99999999999999, le=99999999999999)]
 PERIODS = {key: 13 if key in BALANCES else 14 for key in FINANCE | EXPENSES | BALANCES}
+LEGACY_PERIODS = {key: size for key, size in PERIODS.items() if key != "deposit_interest"}
 CELL_IDS = {f"{key}-{period}" for key, size in PERIODS.items() for period in range(size)}
 
 
 def _validate_amounts(values):
-    if {key: len(amounts) for key, amounts in values.items()} != PERIODS:
+    if {key: len(amounts) for key, amounts in values.items()} not in (PERIODS, LEGACY_PERIODS):
         raise ValueError("Неверный набор столбцов или периодов БДДС.")
     return values
 
@@ -126,12 +130,13 @@ def read_plan(year, as_of):
             plans.c.year == year, plans.c.revision <= (row.revision if row else 0),
             plans.c.business_date <= as_of, plans.c.amounts.is_not(None),
         ).order_by(plans.c.business_date.desc(), plans.c.revision.desc()).limit(1)).first()
-    # Older revisions contain only the numeric columns in the same JSON field.
-    values = dict(amounts.amounts) if amounts else {key: [None] * size for key, size in PERIODS.items()}
+    # Keep historical revisions intact and supply blank columns added since the snapshot.
+    stored = amounts.amounts if amounts else {}
     return {
         "revision": row.revision if row else 0, "categories": row.categories if row else [],
         "values_date": amounts.business_date if amounts else None,
-        "comments": values.pop("_comments", {}), "values": values,
+        "comments": stored.get("_comments", {}),
+        "values": {key: stored.get(key, [None] * size) for key, size in PERIODS.items()},
     }
 
 
@@ -139,14 +144,15 @@ def save_plan(year, plan, actor, as_of, signer):
     now = datetime.now(UTC)
     today = getSnapshotBusinessDate(now)
     versions = [(today, None)]
-    # Only current-mode views can save a draft from a previous business day.
-    if plan.edit_token or (plan.values is not None and as_of != today):
+    # The opening date needs proof only for overnight drafts. Same-day saves
+    # already require an authenticated editor, today's date and the latest revision.
+    if plan.values is not None and as_of != today:
         try:
             opened = signer.loads(plan.edit_token or "")
         except BadSignature:
             opened = None
         if opened != [actor, year, plan.revision, as_of.isoformat()]:
-            raise HTTPException(409, "Для ввода сумм откройте режим «На сегодня».")
+            raise HTTPException(409, "Не удалось подтвердить дату открытия БДДС. Сохраните копию в Excel перед обновлением страницы.")
     if plan.values is not None:
         edited_on = plan.edited_on or as_of
         if not as_of <= edited_on <= today or any(
@@ -159,6 +165,15 @@ def save_plan(year, plan, actor, as_of, signer):
             plans.c.year == year).order_by(plans.c.revision.desc()).limit(1)) or 0
         if plan.revision != revision:
             raise conflict
+        # A tab opened before deposit interest was added must not erase a newer column.
+        if any(version and "deposit_interest" not in version.values for _, version in versions):
+            previous = conn.scalar(select(plans.c.amounts).where(
+                plans.c.year == year, plans.c.amounts.is_not(None),
+            ).order_by(plans.c.revision.desc()).limit(1)) or {}
+            if "deposit_interest" in previous or any(
+                    "deposit_interest" in version.values or any(k.startswith("deposit_interest-") for k in version.comments)
+                    for _, version in versions):
+                raise HTTPException(409, "Набор столбцов БДДС изменился. Сохраните копию в Excel и обновите страницу.")
         try:
             for day, version in versions:
                 revision += 1
@@ -231,6 +246,12 @@ class CashExport(BaseModel):
     @model_validator(mode="after")
     def check_columns(self):
         size = len(self.categories) + len(FINANCE) + len(EXPENSES) + len(BALANCES) + 2
+        if all(len(row) == size - 1 for row in self.rows):
+            # Previous tabs exported loan interest immediately before tax.
+            first = len(self.categories)
+            for row in self.rows:
+                row.insert(first + 1, row.pop(first + 8))
+                row.insert(first + 3, None)
         if any(len(row) != size for row in self.rows):
             raise ValueError("Неверное количество столбцов БДДС.")
         return self
@@ -252,8 +273,9 @@ def export_cash_flow(data: CashExport):
     count = len(data.rows[0]) + 1
     total_col = count - len(BALANCES) - 1
     edges = {i for i, c in enumerate(data.categories, 2) if c.border}
+    edges.update((1 + len(data.categories) + len(FINANCE), total_col - 1, count - 1))
     thin = Side(style="thin", color="C8D9E2")
-    thick = Side(style="medium", color="16324A")
+    thick = Side(style="medium", color="A1B9CA")
 
     def write(r, c, value, bg="FFFFFF", fg="16324A", bold=False):
         cell = sheet.cell(r, c, value)
@@ -261,7 +283,8 @@ def export_cash_flow(data: CashExport):
             cell.data_type = "s"
         elif value is not None:
             cell.number_format = '#,##0.0;-#,##0.0;0.0'
-        cell.border = Border(left=thin, top=thin, bottom=thin, right=thick if c in edges else thin)
+        cell.border = Border(left=thin, top=thick if r == 18 else thin, bottom=thick if r == 5 else thin,
+                             right=thick if c in edges else thin)
         cell.font = Font(name="Calibri", size=11, bold=bold, color=fg)
         cell.fill = PatternFill("solid", fgColor=bg)
         cell.alignment = Alignment(horizontal="center" if r in (3, 4) else "left" if c == 1 else "right",
@@ -272,7 +295,7 @@ def export_cash_flow(data: CashExport):
     sheet.merge_cells(start_row=1, start_column=1, end_row=1, end_column=count)
     write(1, 1, title, "16324A", "FFFFFF", True)
     sheet.row_dimensions[1].height = 26
-    sheet.row_dimensions[4].height = 45
+    sheet.row_dimensions[4].height = 60
     col = 1
     for label, names in [
         ("Период", None), ("Доходы", [c.name for c in data.categories]),

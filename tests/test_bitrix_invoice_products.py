@@ -173,6 +173,67 @@ def test_bdds_versioned_amounts_and_annual_categories(invoices, monkeypatch):
     assert invoices.get(base + "?year=2027&current=true").json()["plan"]["revision"] == 0
 
 
+def test_bdds_old_snapshot_keeps_loan_interest_and_adds_empty_deposit_interest(invoices, monkeypatch):
+    from datetime import date
+    from src.redmine import bitrix_cash_flow as flow
+
+    today = date(2026, 12, 26)
+    monkeypatch.setattr(flow, "getSnapshotBusinessDate", lambda now=None: today)
+    api = "/api/bitrix/bdds?year=2026"
+    initial = invoices.get(api).json()
+    assert list(initial["columns"]["finance"]) == ["credit", "interest", "deposit", "deposit_interest"]
+    assert "interest" not in initial["columns"]["expenses"]
+    old = initial["plan"]["values"]
+    del old["deposit_interest"]
+    old["interest"][1] = -25000000
+    old["_comments"] = {"interest-1": "За январь"}
+    with db.engine.begin() as conn:
+        conn.execute(flow.plans.insert().values(year=2026, revision=1, business_date=today,
+                     recorded_at=flow.datetime.now(flow.UTC), actor="tester", categories=[], amounts=old))
+    for mode in ("&captured_for_date=2026-12-26", "&current=true"):
+        plan = invoices.get(api + mode).json()["plan"]
+        assert plan["values"]["interest"][1] == -25000000
+        assert plan["comments"] == {"interest-1": "За январь"}
+        assert plan["values"]["deposit_interest"] == [None] * 14
+    plan["values"]["deposit_interest"][1] = 10000000
+    plan["comments"]["deposit_interest-1"] = "Возврат"
+    payload = {key: plan[key] for key in ("categories", "values", "comments", "revision")}
+    assert invoices.put(api + "&as_of=2026-12-26", json=payload).status_code == 200
+    saved = invoices.get(api).json()["plan"]
+    assert saved["values"] == plan["values"] and saved["comments"] == plan["comments"]
+
+
+def test_bdds_same_day_old_tab_can_save_twice_without_overwriting_newer_data(invoices, monkeypatch):
+    from datetime import date
+    from src.redmine import bitrix_cash_flow as flow
+
+    monkeypatch.setattr(flow, "getSnapshotBusinessDate", lambda now=None: date(2026, 12, 30))
+    api = "/api/bitrix/bdds?year=2026"
+    url = api + "&as_of=2026-12-30"
+    initial = invoices.get(api + "&current=true").json()
+    assert initial["snapshot"] == "2026-12-26"
+    values = initial["plan"]["values"]
+    del values["deposit_interest"]
+    values["interest"][2] = -250
+    body = {"revision": 0, "categories": [], "values": values, "comments": {"interest-2": "Платёж"},
+            "edited_on": initial["as_of"], "edit_token": initial["edit_token"]}
+    first = invoices.put(url, json=body).json()
+    assert first["revision"] == 1 and first["edit_token"] != body["edit_token"]
+    body["revision"] = first["revision"]
+    values["interest"][2] = -400
+    # The tab still has its original opening token, but the correct current revision.
+    second = invoices.put(url, json=body).json()
+    assert second["revision"] == 2
+    assert invoices.put(url, json=body).status_code == 409
+    current = invoices.get(api + "&current=true").json()["plan"]
+    assert current["values"]["interest"][2] == -400 and current["comments"] == body["comments"]
+    assert current["values"]["deposit_interest"] == [None] * 14
+    current["values"]["deposit_interest"][2] = 300
+    assert invoices.put(url, json={**body, "values": current["values"], "revision": 2}).status_code == 200
+    assert invoices.put(url, json={**body, "revision": 3}).status_code == 409
+    assert invoices.get(api + "&current=true").json()["plan"]["values"]["deposit_interest"][2] == 300
+
+
 def test_bdds_overnight_draft_preserves_day_and_checks_view(invoices, monkeypatch):
     from datetime import date
     from src.redmine import bitrix_cash_flow as flow
@@ -232,28 +293,41 @@ def test_bdds_excel_numeric_values_and_comments(invoices, monkeypatch):
     from openpyxl import load_workbook
 
     api = "/api/bitrix/bdds/export"
-    rows = [[None] * 15 for _ in range(15)]
+    rows = [[None] * 16 for _ in range(15)]
     rows[1][0] = rows[13][0] = 123456789
-    rows[1][6:8] = [-100000000, -200000000]
+    rows[1][1:5] = [100000000, -20000000, -300000000, 40000000]
+    rows[1][8:10] = [-100000000, -200000000]
     rows[1][-1] = 1
     rows[1][-3] = 200000000
     data = {"year": 2026, "snapshot": "2026-12-26", "as_of": "2026-12-29",
             "categories": [{"name": "=1+1", "border": True}], "rows": rows, "report_total": 123456789,
-            "comments": {"sber-1": "Сальдо", "credit-13": "Будущий год", "tax-0": "Налог"}}
+            "comments": {"sber-1": "Сальдо", "credit-13": "Будущий год", "tax-0": "Налог",
+                         "interest-1": "Кредит", "deposit_interest-1": "Депозит"}}
     response = invoices.post(api, json=data)
     assert response.status_code == 200
     sheet = load_workbook(BytesIO(response.content)).active
     assert sheet.freeze_panes == "B5" and sheet.title == "БДДС"
     assert sheet["B4"].value == "=1+1" and sheet["B4"].data_type == "s"
-    assert sheet["B6"].border.right.style == "medium"
+    assert sheet["B6"].border.right.style == sheet["F6"].border.right.style == "medium"
+    assert all(cell.border.bottom.style == "medium" for cell in sheet[5])
+    assert all(cell.border.top.style == "medium" for cell in sheet[18])
     assert sheet["B6"].value == sheet["B18"].value == 1.23456789
-    assert (sheet["H4"].value, sheet["H6"].value) == ("HR/ PR, неплановые", -1)
-    assert (sheet["I4"].value, sheet["I6"].value) == ("Бонусы, премии", -2)
-    assert sheet["N6"].value == 2 and sheet["N6"].comment.text == "Сальдо"
+    assert [cell.value for cell in sheet[4][2:6]] == [
+        "Кредиты", "% по кредиту и возвратные выплаты", "Депозиты", "% по депозиту и возврат средств"]
+    assert [cell.value for cell in sheet[6][2:6]] == [1, -0.2, -3, 0.4]
+    assert sheet["D6"].comment.text == "Кредит" and sheet["F6"].comment.text == "Депозит"
+    assert (sheet["J4"].value, sheet["J6"].value) == ("HR/ PR, неплановые", -1)
+    assert (sheet["K4"].value, sheet["K6"].value) == ("Бонусы, премии", -2)
+    assert sheet["O6"].value == 2 and sheet["O6"].comment.text == "Сальдо"
     assert sheet["C19"].comment.text == "Будущий год" and sheet["C18"].comment is None
-    assert sheet["L5"].comment.text == "Налог"
-    assert sheet["P6"].fill.fgColor.rgb.endswith("FFDFDE")
+    assert sheet["M5"].comment.text == "Налог"
+    assert sheet["Q6"].fill.fgColor.rgb.endswith("FFDFDE")
     assert sheet["B23"].value == 0
+    legacy = [row[:2] + [row[3]] + row[5:11] + [row[2]] + row[11:] for row in rows]
+    legacy_export = invoices.post(api, json={**data, "rows": legacy, "comments": {"interest-1": "Кредит"}})
+    old_sheet = load_workbook(BytesIO(legacy_export.content)).active
+    assert [cell.value for cell in old_sheet[6][2:6]] == [1, -0.2, -3, None]
+    assert old_sheet["D6"].comment.text == "Кредит" and old_sheet["J6"].value == -1
     assert invoices.post(api, json={**data, "categories": []}).status_code == 422
     monkeypatch.setattr(app, "_getCurrentUser", lambda _: {"login": "tester", "roles": ["User"]})
     assert invoices.post(api, json=data).status_code == 403

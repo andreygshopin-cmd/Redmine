@@ -16,6 +16,62 @@ export function parseMoney(input, inMillions = false) {
   return amount !== 0 && match[1] === "-" ? -amount : amount;
 }
 
+export function parseCellAmount(input) {
+  const text = input.replace(/\s/g, "").replaceAll("−", "-").replaceAll(",", ".");
+  if (/^[+-]?[\d.]*$/.test(text)) return parseMoney(text, true);
+  if (text.length > 512) throw new Error("Сократите выражение до 512 символов.");
+  const invalid = new Error("Проверьте числа, знаки действий и скобки в выражении.");
+  let pos = text.startsWith("=") ? 1 : 0;
+
+  // Keep exact fractions until the final conversion from millions to kopecks.
+  function factor() {
+    const sign = text[pos] === "-" ? -1n : 1n;
+    if (text[pos] === "-" || text[pos] === "+") pos++;
+    if (text[pos] === "(") {
+      pos++;
+      const [n, d] = expression();
+      if (text[pos++] !== ")") throw invalid;
+      return [sign * n, d];
+    }
+    const number = /^(?:\d+(?:\.\d*)?|\.\d+)/.exec(text.slice(pos))?.[0];
+    if (!number) throw invalid;
+    pos += number.length;
+    const [whole, fraction = ""] = number.split(".");
+    return [sign * BigInt(whole + fraction), 10n ** BigInt(fraction.length)];
+  }
+
+  function product() {
+    let [n, d] = factor();
+    while (text[pos] === "*" || text[pos] === "/") {
+      const divide = text[pos++] === "/";
+      const [a, b] = factor();
+      if (divide && !a) throw new Error("Делить на ноль нельзя.");
+      n *= divide ? b : a;
+      d *= divide ? a : b;
+    }
+    return [n, d];
+  }
+
+  function expression() {
+    let [n, d] = product();
+    while (text[pos] === "+" || text[pos] === "-") {
+      const sign = text[pos++] === "-" ? -1n : 1n;
+      const [a, b] = product();
+      n = n * b + sign * a * d;
+      d *= b;
+    }
+    return [n, d];
+  }
+
+  const [n, d] = expression();
+  if (pos !== text.length) throw invalid;
+  const amount = n * 100000000n / d;
+  if (amount < -99999999999999n || amount > 99999999999999n) {
+    throw new Error("В результате допустимо не более 6 цифр до запятой (млн ₽).");
+  }
+  return Number(amount);
+}
+
 export function editAmount(kopecks, inMillions) {
   if (kopecks === null) return "";
   const places = inMillions ? 8 : 2;

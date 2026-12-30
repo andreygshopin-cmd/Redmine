@@ -1,4 +1,4 @@
-import {annualTotals, calculatePeriods, distribute, editAmount, excelRange, incomeDetails, parseMoney, parseRules, periodAmount, yearSum} from "./bdds-calc.js?v=2";
+import {annualTotals, calculatePeriods, distribute, editAmount, excelRange, incomeDetails, parseCellAmount, parseRules, periodAmount, yearSum} from "./bdds-calc.js?v=3";
 
 const $ = id => document.getElementById(id);
 const money = new Intl.NumberFormat("ru-RU", {minimumFractionDigits: 2, maximumFractionDigits: 2});
@@ -6,8 +6,6 @@ const fmt = value => money.format(value / 100);
 const millions = new Intl.NumberFormat("ru-RU", {minimumFractionDigits: 1, maximumFractionDigits: 1});
 function compact(amount) {
   if (amount === null) return "—";
-  // Keep small, nonzero receipts and discrepancies distinguishable from zero.
-  if (amount && Math.abs(amount) < 5_000_000) return amount < 0 ? ">−0,1" : "<0,1";
   return millions.format(amount / 100_000_000);
 }
 function setAmount(cell, amount, hint = "") {
@@ -240,7 +238,7 @@ function parseCell(raw) {
   const split = raw.indexOf("//");
   const comment = split < 0 ? "" : raw.slice(split + 2).replace(/[\t\r\n]+/g, " ").trim();
   if (comment.length > 2000) throw new Error("Сократите комментарий до 2000 символов.");
-  return {amount: parseMoney(split < 0 ? raw : raw.slice(0, split), true), comment};
+  return {amount: parseCellAmount(split < 0 ? raw : raw.slice(0, split)), comment};
 }
 
 function editText(input, withComment = true) {
@@ -249,7 +247,61 @@ function editText(input, withComment = true) {
   return editAmount(report.plan.values[key][period], true) + (comment ? " //" + comment : "");
 }
 
+// Keep native selection and keyboard handling in the textarea; colour only its comment.
+function showEditNote(input) {
+  const cell = input.parentElement;
+  const split = input.value.indexOf("//");
+  let preview = cell.querySelector(".note-preview");
+  if (input.readOnly || split < 0 || !input.validity.valid) {
+    preview?.remove();
+    return;
+  }
+  if (!preview) {
+    preview = el("div", "", "note-preview");
+    preview.setAttribute("aria-hidden", "true");
+    cell.append(preview);
+  }
+  preview.replaceChildren(input.value.slice(0, split), el("span", input.value.slice(split), "cell-note"));
+  preview.style.width = input.clientWidth + "px";
+  preview.style.height = input.clientHeight + "px";
+  preview.scrollTop = input.scrollTop;
+}
+
+const noteTip = el("div", "", "note-tip");
+noteTip.hidden = true;
+noteTip.setAttribute("role", "tooltip");
+document.body.append(noteTip);
+function hideNote() { noteTip.hidden = true; }
+document.addEventListener("scroll", hideNote, true);
+$("budget").addEventListener("pointerover", event => {
+  const cell = event.target.closest("td.commented");
+  if (!cell || cell.querySelector("textarea:not([readonly])")) return;
+  const target = cell.querySelector("textarea") || cell;
+  noteTip.replaceChildren(el("div", target.dataset.comment, "cell-note"), target.dataset.hint);
+  noteTip.hidden = false;
+  const rect = cell.getBoundingClientRect();
+  noteTip.style.left = Math.max(4, Math.min(rect.left, innerWidth - noteTip.offsetWidth - 12)) + "px";
+  noteTip.style.top = (rect.bottom + noteTip.offsetHeight + 8 < innerHeight
+    ? rect.bottom + 4 : Math.max(4, rect.top - noteTip.offsetHeight - 4)) + "px";
+});
+$("budget").addEventListener("pointerout", hideNote);
+
+function setNote(target, comment, hint) {
+  if (comment) {
+    target.removeAttribute("title");
+    target.dataset.comment = comment;
+    target.dataset.hint = hint;
+    target.setAttribute("aria-description", comment + ". " + hint);
+  } else {
+    target.title = hint;
+    delete target.dataset.comment;
+    delete target.dataset.hint;
+    target.setAttribute("aria-description", "Введите число или выражение в млн ₽, после // можно добавить комментарий. Enter для редактирования.");
+  }
+}
+
 function updateCell(input, format = true) {
+  hideNote();
   const {key, period} = input.dataset;
   const id = key + "-" + period;
   const cell = input.closest("td");
@@ -258,11 +310,12 @@ function updateCell(input, format = true) {
     version.comments[id] !== saved.comments[id];
   cell.classList.toggle("unsaved", !input.validity.valid || differs(report.plan) || Object.values(earlierVersions).some(differs));
   cell.classList.toggle("commented", Boolean(comment));
-  input.title = [comment, amount === null ? "" : fmt(amount) + " ₽", "Ввод в млн ₽"].filter(Boolean).join("\n");
+  setNote(input, comment, (amount === null ? "" : fmt(amount) + " ₽\n") + "Ввод в млн ₽");
   if (format) {
     input.value = amount === null ? "" : compact(amount);
     input.style.width = Math.max(6, input.value.length + 1) + "ch";
   }
+  showEditNote(input);
 }
 
 function applyCell(input, {amount, comment}, track = true) {
@@ -519,7 +572,7 @@ function manualCell(key, period, label, end) {
     const comment = report.plan.comments[key + "-" + period];
     if (comment) {
       cell.classList.add("commented");
-      cell.title = [comment, cell.title].filter(Boolean).join("\n");
+      setNote(cell, comment, cell.title);
     }
     return cell;
   }
@@ -531,17 +584,22 @@ function manualCell(key, period, label, end) {
   input.dataset.key = key;
   input.dataset.period = period;
   input.setAttribute("aria-label", label);
-  input.setAttribute("aria-description", "Начните вводить число для замены суммы или нажмите Enter для редактирования. Сумма в млн ₽, после // можно добавить комментарий.");
+  input.onscroll = () => {
+    const preview = cell.querySelector(".note-preview");
+    if (preview) preview.scrollTop = input.scrollTop;
+  };
   cell.append(input);
   updateCell(input);
   let pendingEdit, typingNumber;
   function startEdit(replaceNumber = false) {
     if (!input.readOnly) return;
+    hideNote();
     clearSelection();
     typingNumber = replaceNumber;
     pendingEdit = captureCells([input]);
     input.readOnly = false;
     input.value = editText(input);
+    showEditNote(input);
     if (replaceNumber && pendingEdit.cells[0].comment) input.setSelectionRange(0, input.value.indexOf(" //"));
     else input.select();
     input.scrollIntoView({block: "nearest", inline: "nearest"});
@@ -626,7 +684,7 @@ function manualCell(key, period, label, end) {
     }
     if (event.key === "Enter") event.preventDefault();
     if (event.ctrlKey || event.altKey || event.metaKey) return;
-    if (input.readOnly && /^[0-9.,+-]$/.test(event.key)) {
+    if (input.readOnly && /^[0-9.,+=(−-]$/.test(event.key)) {
       startEdit(true);
       return;
     }
@@ -701,6 +759,7 @@ function showIncome(index, period, label) {
 }
 
 function draw(calculated = distribute(report.rows, report.plan.categories)) {
+  hideNote();
   clearSelection();
   allocation = calculated;
   const {year, columns, plan: {categories}} = report;

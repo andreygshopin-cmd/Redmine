@@ -53,7 +53,7 @@ select { cursor: pointer; }
 .version { font-size: 14px; margin-bottom: 12px; color: var(--blue); }
 #today { color: #fff; background: #16324a; }
 .version .archive { color: var(--error); font-weight: 600; }
-#budget { width: auto; font-size: 13px; line-height: 1.25; }
+#budget { --section-border: 2px solid #a1b9ca; width: auto; font-size: 13px; line-height: 1.25; }
 #budget :is(th,td) { padding: 5px 4px; }
 #budget .amount { min-width: 6.5ch; }
 #budget .empty { color: var(--muted); text-align: center; }
@@ -77,29 +77,43 @@ th, td {
 #budget .period { position: sticky; left: 0; z-index: 1; background: #f3f7fa; text-align: left; padding-inline: 7px; }
 #budget .edit { text-decoration: underline dotted; text-underline-offset: 2px; font-weight: 600; max-width: 11ch; overflow-wrap: anywhere; }
 #budget .edit:hover { color: #006975; }
-#budget .thick { border-right: 4px solid var(--ink); }
-#budget .block-end { border-right: 2px solid #a1b9ca; }
+#budget .thick, #budget .block-end { border-right: var(--section-border); }
 #budget td { min-width: 6ch; }
 #budget td.amount { padding: 0; }
 #budget textarea {
   text-align: right; font: inherit; padding: 4px; border: 0; border-radius: 0;
   background: transparent; min-height: 29px; min-width: 100%; display: block;
   resize: none; padding-block: 6px; white-space: pre; overflow: hidden;
-  scroll-margin-block: 95px 10px; scroll-margin-inline: 112px 10px;
+  scroll-margin-block: 125px 10px; scroll-margin-inline: 112px 10px;
 }
 #budget textarea:hover { background: #e3f2fc; }
 #budget textarea[readonly] { cursor: cell; caret-color: transparent; user-select: none; }
 #budget textarea[readonly]:focus { outline: 2px solid #08795b; outline-offset: -2px; background: transparent; }
 #budget textarea:not([readonly]):focus { outline-offset: -2px; background: #fff8dd; width: 16ch !important; color: var(--ink); }
-#budget td.commented { position: relative; }
+#budget td.commented, #budget td:has(.note-preview) { position: relative; }
 #budget td.commented:not(:has(textarea:not([readonly])))::after {
   content: ""; position: absolute; top: 0; right: 0; pointer-events: none;
   border-top: 8px solid #c02f30; border-left: 8px solid transparent;
 }
-#budget td.commented textarea:not([readonly]):focus {
-  field-sizing: content; width: min(48ch, 55vw) !important; white-space: pre-wrap;
-  text-align: left; overflow-wrap: anywhere; max-height: 45dvh; overflow-y: auto;
+#budget textarea:focus:has(+ .note-preview) {
+  field-sizing: content; width: min(48ch, 55vw) !important; max-height: 45dvh; overflow-y: auto;
+  color: transparent; caret-color: var(--ink);
 }
+#budget textarea:focus:has(+ .note-preview), #budget .note-preview {
+  white-space: pre-wrap; text-align: left; overflow-wrap: anywhere;
+}
+.cell-note { color: #155fc2; }
+.note-tip {
+  position: fixed; z-index: 5; pointer-events: none; max-width: min(36rem, 90vw);
+  background: white; border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px;
+  font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: 0 3px 12px #16324a24;
+}
+#budget .note-preview {
+  display: none; position: absolute; top: 50%; left: 0; transform: translateY(-50%);
+  pointer-events: none; padding: 6px 4px; overflow: hidden; color: var(--ink);
+}
+#budget textarea:focus + .note-preview { display: block; }
+#budget textarea:focus:has(+ .note-preview)::selection { color: transparent; background: #badbfa; }
 #budget textarea:invalid, #budget td.invalid { color: var(--error); background: #ffdfde; font-weight: 600; }
 #budget .income { color: #145659; background: #f1faf9; }
 #budget td.income { padding: 0; }
@@ -111,8 +125,10 @@ th, td {
 .income-link:focus-visible { outline-offset: -2px; }
 #budget .total { background: #e6eff6; font-weight: 700; }
 #budget .adjacent > * { background: var(--pale); }
+#budget tbody .adjacent:first-child > * { border-bottom: var(--section-border); }
 #budget .adjacent td, #budget .adjacent textarea:not(:invalid) { color: #707780; }
-#budget .annual > * { background: #dcebf4; font-weight: 700; border-top: 2px solid var(--blue); }
+#budget tr:has(+ .annual) > * { border-bottom: none; }
+#budget .annual > * { background: #dcebf4; font-weight: 700; border-top: var(--section-border); }
 #budget .annual .income { background: #cfeae7; }
 #budget .annual .income-link { font-weight: inherit; }
 #budget tbody td.unsaved, #budget thead tr:nth-child(2) th.unsaved {

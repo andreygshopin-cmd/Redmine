@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {createRequire} from "node:module";
 import test from "node:test";
-import {annualTotals, calculatePeriods, distribute, editAmount, excelRange, incomeDetails, parseMoney, parseRules, yearSum} from "../src/redmine/static/bdds-calc.js";
+import {annualTotals, calculatePeriods, distribute, editAmount, excelRange, incomeDetails, parseCellAmount, parseMoney, parseRules, yearSum} from "../src/redmine/static/bdds-calc.js";
 
 const columns = {
-  finance: {credit: "Кредиты", deposit: "Депозиты"},
+  finance: {credit: "Кредиты", interest: "% по кредиту и возвратные выплаты", deposit: "Депозиты",
+    deposit_interest: "% по депозиту и возврат средств"},
   expenses: {salary: "з/п", overtime: "переработки", planned: "плановые", unplanned: "HR/ PR, неплановые",
-    hr: "Бонусы, премии", fund: "НВФ СМС", interest: "% по кредиту", tax: "НДС и др. налоги"},
+    hr: "Бонусы, премии", fund: "НВФ СМС", tax: "НДС и др. налоги"},
   balances: {sber: "Сбер", raiff: "Райф"}
 };
 const empty = () => Object.fromEntries(Object.keys({...columns.finance, ...columns.expenses, ...columns.balances})
@@ -115,6 +116,22 @@ test("BDDS: precise millions and Excel rows with blank and zero cells", () => {
   assert.throws(() => excelRange("1\t2\n3"));
 });
 
+test("BDDS: arithmetic in millions is exact until the result is truncated to kopecks", () => {
+  assert.equal(parseCellAmount(""),null);
+  assert.equal(parseCellAmount("=1 + 2 * 3 - 0,5"),650000000);
+  assert.equal(parseCellAmount("=(2,5 + 0.5) / 3"),100000000);
+  assert.equal(parseCellAmount("−(1+2)*-0,1"),30000000);
+  assert.equal(parseCellAmount("1/3*3"),100000000);
+  assert.equal(parseCellAmount("1/-3"),-33333333);
+  assert.equal(parseCellAmount("0,3-0.2-0,1"),0);
+  assert.equal(parseCellAmount("1 000 000 / 10"),10000000000000);
+  assert.equal(parseCellAmount(".000000009 * 2"),1);
+  assert.throws(() => parseCellAmount("2/(1-1)"),/ноль/);
+  for (const bad of ["=", "1+", "1+()", "2(3)", "=1.2.3", "(1", "3)", "alert(1)", "A1+2", "999999+1", "(1)".repeat(200)]) {
+    assert.throws(() => parseCellAmount(bad));
+  }
+});
+
 let chromium;
 try { ({chromium} = createRequire(import.meta.url)("playwright")); }
 catch (error) { if (error.code !== "MODULE_NOT_FOUND") throw error; }
@@ -183,6 +200,58 @@ test("BDDS: opens on today, allows read-only snapshots and resets to today on re
   assert.deepEqual(errors,[]);
 });
 
+test("BDDS: finance expressions, comment colour, range validation and saved amounts", {skip:!chromium}, async t => {
+  const {page,errors,writes,exported} = await openBudget(t);
+  const loan = page.locator("#amount-interest-1");
+  await loan.click();
+  await page.keyboard.type("=-(2,5+0.5)/3");
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await page.evaluate(() => document.activeElement.id),"amount-deposit-1");
+  assert.equal(await loan.inputValue(),"-1,0");
+  await page.keyboard.press("ArrowRight");
+  const deposit = page.locator("#amount-deposit_interest-1");
+  await deposit.press("Enter");
+  await deposit.fill("2*0,15 //");
+  assert.equal(await deposit.evaluate(field => {
+    const preview = field.nextElementSibling.getBoundingClientRect();
+    const rect = field.getBoundingClientRect();
+    return Math.abs(rect.left-preview.left)<1 && Math.abs(rect.top-preview.top)<1;
+  }),true);
+  await deposit.fill("2*0,15 //Возврат");
+  const note = page.locator(".note-preview .cell-note");
+  assert.equal(await note.innerText(),"//Возврат");
+  assert.equal(await note.evaluate(e => getComputedStyle(e).color),"rgb(21, 95, 194)");
+  await deposit.press("Enter");
+  assert.equal(await deposit.inputValue(),"0,3");
+  await deposit.hover();
+  assert.equal(await page.locator(".note-tip .cell-note").innerText(),"Возврат");
+  assert.equal(await page.innerText("#totalyear"),"-0,7");
+  await deposit.press("Enter");
+  assert.equal(await deposit.inputValue(),"0,3 //Возврат");
+  await deposit.fill("1/0");
+  await deposit.press("Enter");
+  assert.match(await deposit.evaluate(e => e.validationMessage),/ноль/);
+  await deposit.press("Escape");
+  assert.equal(await deposit.inputValue(),"0,3");
+  await pasteText(loan,"1*3\t1/0");
+  assert.match(await page.innerText("#error"),/ноль/);
+  assert.equal(await loan.inputValue(),"-1,0");
+  await pasteText(loan,"-2/4\t=2+2");
+  assert.equal(await page.innerText("#totalyear"),"3,8");
+  await page.keyboard.press("Control+z");
+  assert.equal(await page.innerText("#totalyear"),"-0,7");
+  const download = page.waitForEvent("download");
+  await page.click("#export");
+  await download;
+  assert.deepEqual(exported[0].rows[13].slice(0,4),[0,-100000000,0,30000000]);
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.equal(writes[0].values.interest[1],-100000000);
+  assert.equal(writes[0].values.deposit_interest[1],30000000);
+  assert.deepEqual(writes[0].comments,{"deposit_interest-1":"Возврат"});
+  assert.deepEqual(errors,[]);
+});
+
 test("BDDS: historical view, picker, category changes, current version and persistence", {skip:!chromium}, async t => {
   const {page,errors,writes} = await openBudget(t);
   await showArchive(page);
@@ -216,7 +285,15 @@ test("BDDS: historical view, picker, category changes, current version and persi
   await page.click("#savePrompt [value=later]");
   assert.equal(await page.locator("#budget th.unsaved").count(),1);
   assert.equal(await page.locator("#budget td.thick").count(),15);
-  assert.equal(await page.innerText(".annual .income-link"),"<0,1");
+  const divider = await page.locator("#budget thead .block-end").first().evaluate(e => getComputedStyle(e).borderRight);
+  assert.equal(divider,"2px solid rgb(161, 185, 202)");
+  assert.ok(await page.locator("#budget .thick").evaluateAll((cells, line) =>
+    cells.every(e => getComputedStyle(e).borderRight === line),divider));
+  assert.ok(await page.locator("#budget .annual > *").evaluateAll((cells, line) =>
+    cells.every(e => getComputedStyle(e).borderTop === line),divider));
+  assert.ok(await page.locator("#budget tbody tr:first-child > *").evaluateAll((cells, line) =>
+    cells.every(e => getComputedStyle(e).borderBottom === line),divider));
+  assert.equal(await page.innerText(".annual .income-link"),"0,0");
   assert.equal(await page.locator("#budget td.income:empty").count(),10);
   await page.click(".annual .income-link");
   assert.match(await page.innerText("#incomeTitle"),/Итого за год 2026/);
@@ -242,7 +319,7 @@ test("BDDS: historical view, picker, category changes, current version and persi
   assert.deepEqual(await page.locator("#options label:visible").allTextContents(),["Продукт: КОТ","Сделка: Лицензия (А+Б)"]);
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
-  assert.equal(await page.innerText("#total1"),"<0,1");
+  assert.equal(await page.innerText("#total1"),"0,0");
   assert.equal(await page.locator("#issues details").count(),0);
   await page.getByRole("button",{name:/Январь: КОТ;/}).click();
   assert.match(await page.innerText("#incomeTitle"),/Январь 2026/);
@@ -264,13 +341,14 @@ test("BDDS: historical view, picker, category changes, current version and persi
   assert.equal(writes[0].values,undefined);
   await page.click("#today");
   await page.waitForSelector("#budget textarea");
-  assert.equal(await page.locator("#budget textarea").count(),166);
+  assert.equal(await page.locator("#budget textarea").count(),180);
   await salary.press("Enter");
   await salary.fill("-0,00000102");
   assert.equal(await page.getAttribute("#annual-salary","title"),"-1,02 ₽");
   assert.equal(await page.getAttribute("#totalyear","title"),"2,01 ₽");
   assert.equal(await page.getAttribute("#checkyear","title"),"2,01 ₽");
   assert.equal(await page.getAttribute("#total1","title"),"-0,01 ₽");
+  assert.equal(await page.innerText("#total1"),"-0,0");
   assert.equal(await page.locator("#check1.invalid").count(),1);
   await page.getByLabel("2025: Сбер").press("Enter");
   await page.getByLabel("2025: Сбер").fill("0,00000001");
@@ -440,13 +518,13 @@ test("BDDS: Excel paste from active cell is atomic, respects units, and never fi
   assert.equal(await page.isDisabled("#save"),true);
   await page.press("#amount-credit-1","Enter");
   await page.fill("#amount-credit-1","1,25");
-  await page.press("#amount-deposit-3","Enter");
-  await page.fill("#amount-deposit-3","0,7");
-  await paste("deposit-2","0,12\t-1,23456789\t-0.1\r\n\t-2\t0\r\n");
-  assert.equal(await page.inputValue("#amount-deposit-2"),"0,1");
+  await page.press("#amount-deposit_interest-3","Enter");
+  await page.fill("#amount-deposit_interest-3","0,7");
+  await paste("deposit_interest-2","0,12\t-1,23456789\t-0.1\r\n\t-2\t0\r\n");
+  assert.equal(await page.inputValue("#amount-deposit_interest-2"),"0,1");
   assert.equal(await page.innerText("#total2"),"-1,2");
   assert.equal(await page.innerText("#total3"),"-2,0");
-  assert.equal(await page.inputValue("#amount-deposit-3"),"");
+  assert.equal(await page.inputValue("#amount-deposit_interest-3"),"");
   assert.equal(await page.inputValue("#amount-overtime-3"),"0,0");
   await paste("salary-4","-1\n-2\n-3\n");
   await paste("sber-1","1 200,50 //остаток\t23.45\n0\t-30\n");
@@ -466,8 +544,8 @@ test("BDDS: Excel paste from active cell is atomic, respects units, and never fi
   await page.getByText("Сохранено",{exact:true}).waitFor();
   const v = writes[0].values;
   assert.equal(v.credit[1],125000000);
-  assert.equal(v.deposit[2],12000000);
-  assert.equal(v.deposit[3],null);
+  assert.equal(v.deposit_interest[2],12000000);
+  assert.equal(v.deposit_interest[3],null);
   assert.deepEqual(v.salary.slice(1,8),[null,-123456789,-200000000,-100000000,-200000000,-300000000,null]);
   assert.deepEqual(v.overtime.slice(2,5),[-10000000,0,null]);
   assert.deepEqual(writes[0].comments,{"sber-1":"остаток"});
@@ -477,7 +555,7 @@ test("BDDS: Excel paste from active cell is atomic, respects units, and never fi
   await page.reload();
   await page.waitForSelector("#budget tbody");
   await showArchive(page);
-  assert.match(await page.getAttribute("#budget td.commented","title"),/остаток/);
+  assert.match(await page.getAttribute("#budget td.commented","data-comment"),/остаток/);
   assert.equal(await page.locator("#budget textarea").count(),0);
   await page.click("#today");
   await page.waitForSelector("#budget textarea");
@@ -523,6 +601,7 @@ test("BDDS: arrows select across totals, Enter and double click edit; Escape res
   assert.equal(await field.inputValue(),"2 //Счёт //1");
   await field.fill("2 //" + "Подробный комментарий ".repeat(6));
   assert.equal(await field.evaluate(e => e.clientHeight > 40 && e.scrollHeight <= e.clientHeight + 1),true);
+  assert.equal(await field.evaluate(e => e.clientHeight === e.nextElementSibling.clientHeight),true);
   await field.fill("2 //Другое");
   assert.equal(await page.locator("td.unsaved").count(),1);
   await field.press("Escape");
@@ -664,7 +743,7 @@ test("BDDS: Ctrl+C copies exact numbers for Excel and notes for pasting in anoth
   await first.click();
   await pasteText(first,"1,23456789 //Аванс\t0\n\t-0,00000001 //Платёж\n");
   assert.equal(await first.inputValue(),"1,2");
-  await page.click("#amount-deposit-2");
+  await page.click("#amount-interest-2");
   await first.click({modifiers:["Shift"]});
   // Capture the browser's copy event without overwriting the user's clipboard.
   await page.evaluate(() => {
@@ -777,7 +856,7 @@ test("BDDS: selection skips calculated totals and never writes outside editable 
 
 test("BDDS: Ctrl+Z restores ranges, precision, comments, totals and saved state one action at a time", {skip:!chromium}, async t => {
   const {page,errors,writes} = await openBudget(t);
-  const first = page.locator("#amount-credit-1"), last = page.locator("#amount-deposit-2");
+  const first = page.locator("#amount-credit-1"), last = page.locator("#amount-interest-2");
   await first.click();
   await pasteText(first,"1,23456789 //Аванс\t0\n\t-0,1 //Комиссия");
   await page.click("#save");
@@ -794,16 +873,16 @@ test("BDDS: Ctrl+Z restores ranges, precision, comments, totals and saved state 
   await page.keyboard.press("Control+z");
   assert.equal(await page.locator("td.commented.unsaved").count(),4);
   assert.equal(await page.innerText("#totalyear"),"28,0");
-  assert.match(await last.getAttribute("title"),/Замена/);
+  assert.match(await last.getAttribute("data-comment"),/Замена/);
   await pasteText(last,"1\t2\n3\tошибка");
   assert.match(await page.innerText("#error"),/Ничего не вставлено/);
   await page.keyboard.press("Control+z");
   assert.equal(await page.innerText("#error"),"");
   assert.equal(await page.innerText("#totalyear"),"1,1");
   assert.equal(await page.innerText("#check2"),"-0,1");
-  assert.equal(await page.inputValue("#amount-deposit-1"),"0,0");
+  assert.equal(await page.inputValue("#amount-interest-1"),"0,0");
   assert.equal(await page.inputValue("#amount-credit-2"),"");
-  assert.match(await last.getAttribute("title"),/Комиссия/);
+  assert.match(await last.getAttribute("data-comment"),/Комиссия/);
   assert.equal(await page.locator("#budget .unsaved").count(),0);
   assert.equal(await page.isDisabled("#save"),true);
   await first.press("Enter");
@@ -812,7 +891,7 @@ test("BDDS: Ctrl+Z restores ranges, precision, comments, totals and saved state 
   await first.press("ArrowRight");
   await first.press("Enter");
   await page.keyboard.press("Control+z");
-  assert.match(await first.getAttribute("title"),/Аванс/);
+  assert.match(await first.getAttribute("data-comment"),/Аванс/);
   assert.equal(writes.length,1);
   assert.deepEqual(errors,[]);
 });
@@ -853,7 +932,7 @@ test("BDDS: Undo reverses typing, autofill, category changes and pasting into an
   await field.evaluate(input => input.dispatchEvent(new KeyboardEvent("keydown", {
     key:"я",code:"KeyZ",ctrlKey:true,bubbles:true,cancelable:true
   })));
-  assert.match(await field.getAttribute("title"),/Ввод/);
+  assert.match(await field.getAttribute("data-comment"),/Ввод/);
   assert.equal(await page.innerText("#totalyear"),"2,0");
   await page.keyboard.press("Control+z");
   assert.equal(await field.inputValue(),"");
@@ -864,7 +943,7 @@ test("BDDS: Undo reverses typing, autofill, category changes and pasting into an
 
 test("BDDS: Ctrl+Y replays range paste and deletion in order, preserving notes, precision and totals", {skip:!chromium}, async t => {
   const {page,errors,writes} = await openBudget(t);
-  const first = page.locator("#amount-credit-1"), last = page.locator("#amount-deposit-2");
+  const first = page.locator("#amount-credit-1"), last = page.locator("#amount-interest-2");
   await first.click();
   await pasteText(first,"1,23456789 //Аванс\t0\n\t-0,1 //Комиссия");
   await last.click({modifiers:["Shift"]});
@@ -874,11 +953,11 @@ test("BDDS: Ctrl+Y replays range paste and deletion in order, preserving notes, 
   assert.equal(await page.isDisabled("#save"),true);
   await page.keyboard.press("Control+y");
   assert.equal(await page.locator("td.commented.unsaved").count(),2);
-  assert.equal(await page.inputValue("#amount-deposit-1"),"0,0");
+  assert.equal(await page.inputValue("#amount-interest-1"),"0,0");
   assert.equal(await page.inputValue("#amount-credit-2"),"");
   assert.equal(await page.innerText("#totalyear"),"1,1");
   assert.equal(await page.innerText("#check2"),"-0,1");
-  assert.match(await last.getAttribute("title"),/Комиссия/);
+  assert.match(await last.getAttribute("data-comment"),/Комиссия/);
   await last.evaluate(input => input.dispatchEvent(new KeyboardEvent("keydown", {
     key:"н",code:"KeyY",ctrlKey:true,bubbles:true,cancelable:true
   })));
@@ -890,7 +969,7 @@ test("BDDS: Ctrl+Y replays range paste and deletion in order, preserving notes, 
   await page.click("#save");
   await page.getByText("Сохранено",{exact:true}).waitFor();
   assert.equal(writes[0].values.credit[1],123456789);
-  assert.deepEqual(writes[0].comments,{"credit-1":"Аванс","deposit-2":"Комиссия"});
+  assert.deepEqual(writes[0].comments,{"credit-1":"Аванс","interest-2":"Комиссия"});
   await first.click();
   await page.keyboard.press("Control+y");
   assert.equal(await first.inputValue(),"1,2");
@@ -995,7 +1074,7 @@ test("BDDS: export includes the current draft; edits across midnight keep both v
   assert.equal((await download).suggestedFilename(),"БДДС-2026-2026-12-30.xlsx");
   assert.equal(exported[0].rows.length,15);
   assert.equal(exported[0].rows[1][1],300000000);
-  assert.equal(exported[0].rows[13][11],300000101);
+  assert.equal(exported[0].rows[13][12],300000101);
   assert.equal(exported[0].comments["credit-1"],"Сегодня");
   assert.equal(writes.length,0);
   assert.equal(await page.locator("td.unsaved").count(),1);
