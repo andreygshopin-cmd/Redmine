@@ -1,4 +1,4 @@
-import {annualTotals, calculatePeriods, distribute, editAmount, excelRange, incomeDetails, parseMoney, parseRules, periodAmount, yearSum} from "./bdds-calc.js";
+import {annualTotals, calculatePeriods, distribute, editAmount, excelRange, incomeDetails, parseMoney, parseRules, periodAmount, yearSum} from "./bdds-calc.js?v=2";
 
 const $ = id => document.getElementById(id);
 const money = new Intl.NumberFormat("ru-RU", {minimumFractionDigits: 2, maximumFractionDigits: 2});

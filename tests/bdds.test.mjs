@@ -103,7 +103,11 @@ test("BDDS: precise millions and Excel rows with blank and zero cells", () => {
   for (const n of [-99999999999999,-123456789,0,1,125000000,99999999999999]) {
     for (const unit of [true,false]) assert.equal(parseMoney(editAmount(n,unit),unit),n);
   }
-  for (const bad of ["1000000","1,000000001","+",".","=1+2","abc"]) {
+  assert.equal(parseMoney("1,000000001",true),100000000);
+  assert.equal(parseMoney("-1.2345678999",true),-123456789);
+  assert.equal(parseMoney("−0,000000009",true),0);
+  assert.equal(parseMoney("999999,999999999",true),99999999999999);
+  for (const bad of ["1000000","1,000000001руб","+",".","=1+2","abc"]) {
     assert.throws(() => parseMoney(bad,true));
   }
   assert.deepEqual(excelRange("1\t2\t\r\n\t0\t\r\n"),[["1","2",""],["","0",""]]);
@@ -379,6 +383,28 @@ async function pasteText(field, text) {
     input.dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:data}));
   },text);
 }
+
+test("BDDS: excess decimal places in an Excel block are truncated without losing comments or undo", {skip:!chromium}, async t => {
+  const {page,errors,writes} = await openBudget(t);
+  await page.click("#today");
+  const field = page.locator("#amount-unplanned-11");
+  await field.click();
+  await pasteText(field,"-1,2345678999 //План 0,123456789\t2.999999999\r\n0,000000009\t-0,000000019\r\n");
+  assert.equal(await page.innerText("#error"),"");
+  assert.equal(await page.locator("td.unsaved").count(),4);
+  await page.keyboard.press("Control+z");
+  assert.equal(await page.isDisabled("#save"),true);
+  await page.keyboard.press("Control+y");
+  await field.press("Enter");
+  assert.equal(await field.inputValue(),"-1,23456789 //План 0,123456789");
+  await field.blur();
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.deepEqual(writes[0].values.unplanned.slice(11,13),[-123456789,0]);
+  assert.deepEqual(writes[0].values.hr.slice(11,13),[299999999,-1]);
+  assert.equal(writes[0].comments["unplanned-11"],"План 0,123456789");
+  assert.deepEqual(errors,[]);
+});
 
 test("BDDS: Excel paste from active cell is atomic, respects units, and never fills unrelated months", {skip:!chromium}, async t => {
   const {page,errors,writes} = await openBudget(t,[category("Категория")]);

@@ -3,14 +3,17 @@ export function parseMoney(input, inMillions = false) {
   if (!clean) return null;
   const places = inMillions ? 8 : 2;
   const match = /^([+-]?)(\d*)(?:\.(\d*))?$/.exec(clean);
-  const fraction = (match?.[3] || "").replace(/0+$/, "");
+  const digits = match?.[3] || "";
+  // Excel can supply fractions of a kopeck. Truncate the digits before converting to a number.
+  const fraction = inMillions ? digits.slice(0, places) : digits.replace(/0+$/, "");
   if (!match || !(match[2] || match[3]) || Number(match[2]) >= 10 ** (14 - places) || fraction.length > places) {
     throw new Error(inMillions
-      ? "Введите сумму в млн ₽: до 6 цифр и не более 8 знаков после запятой."
+      ? "Введите сумму в млн ₽. В целой части допустимо не более 6 цифр."
       : "Введите сумму в рублях: до 12 цифр и не более двух знаков после запятой.");
   }
   // Both units share the same integer kopeck storage, including pasted Excel cells.
-  return (match[1] === "-" ? -1 : 1) * Number(match[2] + fraction.padEnd(places, "0"));
+  const amount = Number(match[2] + fraction.padEnd(places, "0"));
+  return amount !== 0 && match[1] === "-" ? -amount : amount;
 }
 
 export function editAmount(kopecks, inMillions) {
