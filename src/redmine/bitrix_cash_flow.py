@@ -26,10 +26,9 @@ FINANCE = {
 }
 FUND = {"fund": "НВФ СМС"}
 EXPENSES = {
-    "license": "Лиценз. платежи",
     "salary": "з/п", "overtime": "переработки", "planned": "плановые",
     "unplanned": "HR/ PR, неплановые", "hr": "Бонусы, премии",
-    "tax": "НДС и др. налоги",
+    "expense_fund": "НВФ СМС", "license": "Лиценз. платежи", "tax": "НДС и др. налоги",
 }
 BALANCES = {"sber": "Сбер", "raiff": "Райф"}
 plans = Table(
@@ -64,13 +63,15 @@ class Category(BaseModel):
 
 Kopecks = Annotated[StrictInt, Field(ge=-99999999999999, le=99999999999999)]
 PERIODS = {key: 13 if key in BALANCES else 14 for key in FINANCE | FUND | EXPENSES | BALANCES}
-PRE_LICENSE_PERIODS = {key: size for key, size in PERIODS.items() if key != "license"}
+SINGLE_FUND_PERIODS = {key: size for key, size in PERIODS.items() if key != "expense_fund"}
+PRE_LICENSE_PERIODS = {key: size for key, size in SINGLE_FUND_PERIODS.items() if key != "license"}
 LEGACY_PERIODS = {key: size for key, size in PRE_LICENSE_PERIODS.items() if key != "deposit_interest"}
 CELL_IDS = {f"{key}-{period}" for key, size in PERIODS.items() for period in range(size)}
 
 
 def _validate_amounts(values):
-    if {key: len(amounts) for key, amounts in values.items()} not in (PERIODS, PRE_LICENSE_PERIODS, LEGACY_PERIODS):
+    layout = {key: len(amounts) for key, amounts in values.items()}
+    if layout not in (PERIODS, SINGLE_FUND_PERIODS, PRE_LICENSE_PERIODS, LEGACY_PERIODS):
         raise ValueError("Неверный набор столбцов или периодов БДДС.")
     return values
 
@@ -325,18 +326,24 @@ class CashExport(BaseModel):
     @model_validator(mode="after")
     def check_columns(self):
         size = len(self.categories) + len(PERIODS) + 2
-        if all(len(row) == size - 2 for row in self.rows):
+        if all(len(row) == size - 3 for row in self.rows):
             # Previous tabs exported loan interest immediately before tax.
             first = len(self.categories)
             for row in self.rows:
                 row.insert(first + 1, row.pop(first + 8))
                 row.insert(first + 3, None)
-        if all(len(row) == size - 1 for row in self.rows):
+        if all(len(row) == size - 2 for row in self.rows):
             # Before license payments, fund was the penultimate expense (before tax).
             first = len(self.categories) + len(FINANCE)
             for row in self.rows:
                 row.insert(first, row.pop(first + 5))
                 row.insert(first + 1, None)
+        if all(len(row) == size - 1 for row in self.rows):
+            # Single-fund tabs placed license payments first in expenses.
+            first = len(self.categories) + len(FINANCE) + len(FUND)
+            for row in self.rows:
+                license_amount = row.pop(first)
+                row[first + 5:first + 5] = [None, license_amount]
         if any(len(row) != size for row in self.rows):
             raise ValueError("Неверное количество столбцов БДДС.")
         return self

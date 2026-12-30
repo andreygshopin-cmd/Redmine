@@ -822,7 +822,7 @@ function draw(calculated = distribute(report.rows, report.plan.categories)) {
   });
   labels.lastElementChild.classList.add("block-end");
   manualHeaders("Финансы", columns.finance);
-  group(columns.fund.fund, 0, "fund");
+  group(Object.values(columns.fund)[0], 0, "fund");
   manualHeaders("Расходы", columns.expenses, "expense");
   group("Итого");
   manualHeaders("Остатки на счетах", columns.balances, "balance");
@@ -850,7 +850,12 @@ function draw(calculated = distribute(report.rows, report.plan.categories)) {
     });
     function manual(fields) {
       const keys = Object.keys(fields);
-      keys.forEach((key, index) => tr.append(manualCell(key, p, label + ": " + fields[key], index === keys.length - 1)));
+      keys.forEach((key, index) => {
+        const name = fields[key];
+        const caption = fields === columns.expenses && Object.values(columns.fund).includes(name)
+          ? "Расходы: " + name : name;
+        tr.append(manualCell(key, p, label + ": " + caption, index === keys.length - 1));
+      });
     }
     tr.lastElementChild.classList.add("block-end");
     manual(columns.finance);

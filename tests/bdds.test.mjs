@@ -8,8 +8,9 @@ const columns = {
   finance: {credit: "Кредиты", interest: "% по кредиту и возвратные выплаты", deposit: "Депозиты",
     deposit_interest: "% по депозиту и возврат средств"},
   fund: {fund: "НВФ СМС"},
-  expenses: {license: "Лиценз. платежи", salary: "з/п", overtime: "переработки", planned: "плановые",
-    unplanned: "HR/ PR, неплановые", hr: "Бонусы, премии", tax: "НДС и др. налоги"},
+  expenses: {salary: "з/п", overtime: "переработки", planned: "плановые",
+    unplanned: "HR/ PR, неплановые", hr: "Бонусы, премии", expense_fund: "НВФ СМС",
+    license: "Лиценз. платежи", tax: "НДС и др. налоги"},
   balances: {sber: "Сбер", raiff: "Райф"}
 };
 const empty = () => Object.fromEntries(Object.keys({...columns.finance, ...columns.fund, ...columns.expenses, ...columns.balances})
@@ -205,7 +206,7 @@ test("BDDS: opens on today, allows read-only snapshots and resets to today on re
   assert.deepEqual(errors,[]);
 });
 
-test("BDDS: fund and license are separate, bordered and counted once in every total", {skip:!chromium}, async t => {
+test("BDDS: both fund columns and license are independent and counted once in every total", {skip:!chromium}, async t => {
   const {page,errors,writes,exported} = await openBudget(t,[category("пусто")]);
   const headings = page.locator("#budget thead tr:first-child th");
   assert.deepEqual(await headings.allTextContents(),["Период, млн ₽","Доходы","Финансы","НВФ СМС",
@@ -215,9 +216,9 @@ test("BDDS: fund and license are separate, bordered and counted once in every to
     assert.ok(await headings.evaluateAll((cells, line) =>
       cells.slice(0,-1).every(e => getComputedStyle(e).borderRight === line),line));
     assert.ok(await page.locator("#budget tbody tr").evaluateAll((rows,line) =>
-      rows.every(row => [0,1,5,6,13,14,16].every(i => getComputedStyle(row.cells[i]).borderRight === line)),line));
+      rows.every(row => [0,1,5,6,14,15,17].every(i => getComputedStyle(row.cells[i]).borderRight === line)),line));
     assert.ok(await page.locator("#budget thead tr:nth-child(2) th").evaluateAll((cells,line) =>
-      [0,4,11,13].every(i => getComputedStyle(cells[i]).borderRight === line),line));
+      [0,4,12,14].every(i => getComputedStyle(cells[i]).borderRight === line),line));
   };
   await borders();
   for (const width of [1366,390]) {
@@ -234,32 +235,41 @@ test("BDDS: fund and license are separate, bordered and counted once in every to
     }));
     assert.deepEqual(sizes,[[2,10,true],[2,10,true]]);
     assert.ok(await page.locator("#budget thead tr:nth-child(2) .expense").evaluateAll(cells =>
-      cells.length === 7 && cells.every(e => e.offsetWidth <= 64 && e.scrollWidth <= e.clientWidth + 1)));
+      cells.length === 8 && cells.every(e => e.offsetWidth <= 64 && e.scrollWidth <= e.clientWidth + 1)));
   }
   await page.setViewportSize({width:1366,height:800});
-  const fund = page.locator("#amount-fund-1"), license = page.locator("#amount-license-1");
+  assert.deepEqual((await page.locator("#budget thead tr:nth-child(2) .expense").allTextContents()).slice(-4),
+    ["Бонусы, премии","НВФ СМС","Лиценз. платежи","НДС и др. налоги"]);
+  const fund = page.getByLabel("Январь: НВФ СМС",{exact:true});
+  const expense = page.getByLabel("Январь: Расходы: НВФ СМС",{exact:true});
+  const license = page.locator("#amount-license-1");
   await fund.click();
   await page.keyboard.type("=2+1");
   await page.keyboard.press("ArrowRight");
+  assert.equal(await page.evaluate(() => document.activeElement.id),"amount-salary-1");
+  await pasteText(fund,"=2+1 //Фонд\n-2");
+  await expense.click();
+  await page.keyboard.press("ArrowRight");
   assert.ok(await license.evaluate(e => e === document.activeElement));
-  await pasteText(fund,"=2+1 //Фонд\t-1,5 //Лицензия\n-2\t-0,5");
-  assert.equal(await page.innerText("#total1"),"1,5");
-  assert.equal(await page.innerText("#total2"),"-2,5");
+  await pasteText(expense,"=-3/3 //Расход\t-1,5 //Лицензия\n-0,5\t-0,5");
+  assert.equal(await page.innerText("#total1"),"0,5");
+  assert.equal(await page.innerText("#total2"),"-3,0");
   assert.equal(await page.innerText("#annual-fund"),"1,0");
+  assert.equal(await page.innerText("#annual-expense_fund"),"-1,5");
   assert.equal(await page.innerText("#annual-license"),"-2,0");
-  assert.equal(await page.innerText("#totalyear"),"-1,0");
-  assert.equal(await page.innerText("#checkyear"),"-1,0");
+  assert.equal(await page.innerText("#totalyear"),"-2,5");
+  assert.equal(await page.innerText("#checkyear"),"-2,5");
   const download = page.waitForEvent("download");
   await page.click("#export");
   await download;
-  assert.deepEqual(exported[0].rows[13].slice(5,8),[100000000,-200000000,0]);
+  assert.deepEqual(exported[0].rows[13].slice(5,15),[100000000,0,0,0,0,0,-150000000,-200000000,0,-250000000]);
   await page.click("#save");
   await page.getByText("Сохранено",{exact:true}).waitFor();
-  assert.deepEqual(writes[0].formulas,{"fund-1":"=2+1"});
-  assert.deepEqual(writes[0].comments,{"fund-1":"Фонд","license-1":"Лицензия"});
+  assert.deepEqual(writes[0].formulas,{"fund-1":"=2+1","expense_fund-1":"=-3/3"});
+  assert.deepEqual(writes[0].comments,{"fund-1":"Фонд","expense_fund-1":"Расход","license-1":"Лицензия"});
   await showArchive(page);
   await borders();
-  assert.equal(await page.innerText("#totalyear"),"-1,0");
+  assert.equal(await page.innerText("#totalyear"),"-2,5");
   assert.deepEqual(errors,[]);
 });
 
@@ -438,7 +448,7 @@ test("BDDS: historical view, picker, category changes, current version and persi
   assert.equal(writes[0].values,undefined);
   await page.click("#today");
   await page.waitForSelector("#budget textarea");
-  assert.equal(await page.locator("#budget textarea").count(),194);
+  assert.equal(await page.locator("#budget textarea").count(),208);
   await salary.press("Enter");
   await salary.fill("-0,00000102");
   assert.equal(await page.getAttribute("#annual-salary","title"),"-1,02 ₽");
@@ -617,7 +627,7 @@ test("BDDS: Excel paste from active cell is atomic, respects units, and never fi
   await page.fill("#amount-credit-1","1,25");
   await page.press("#amount-deposit_interest-3","Enter");
   await page.fill("#amount-deposit_interest-3","0,7");
-  await paste("deposit_interest-2","0,12\t\t\t-1,23456789\t-0.1\r\n\t\t\t-2\t0\r\n");
+  await paste("deposit_interest-2","0,12\t\t-1,23456789\t-0.1\r\n\t\t-2\t0\r\n");
   assert.equal(await page.inputValue("#amount-deposit_interest-2"),"0,1");
   assert.equal(await page.innerText("#total2"),"-1,2");
   assert.equal(await page.innerText("#total3"),"-2,0");
@@ -1172,7 +1182,7 @@ test("BDDS: export includes the current draft; edits across midnight keep both v
   assert.equal((await download).suggestedFilename(),"БДДС-2026-2026-12-30.xlsx");
   assert.equal(exported[0].rows.length,15);
   assert.equal(exported[0].rows[1][1],300000000);
-  assert.equal(exported[0].rows[13][13],300000101);
+  assert.equal(exported[0].rows[13][14],300000101);
   assert.equal(exported[0].comments["credit-1"],"Сегодня");
   assert.equal(writes.length,0);
   assert.equal(await page.locator("td.unsaved").count(),1);
