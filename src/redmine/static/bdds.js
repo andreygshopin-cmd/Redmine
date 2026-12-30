@@ -383,7 +383,7 @@ function manualCell(key, period, label, end) {
   input.dataset.key = key;
   input.dataset.period = period;
   input.setAttribute("aria-label", label);
-  input.setAttribute("aria-description", "Enter для редактирования. Сумма в млн ₽, после // можно добавить комментарий.");
+  input.setAttribute("aria-description", "Начните вводить число для замены суммы или нажмите Enter для редактирования. Сумма в млн ₽, после // можно добавить комментарий.");
   cell.append(input);
   updateCell(input);
   let original;
@@ -435,7 +435,14 @@ function manualCell(key, period, label, end) {
   input.onkeydown = event => {
     if (event.isComposing) return;
     if (event.key === "Enter") event.preventDefault();
-    if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    if (event.ctrlKey || event.altKey || event.metaKey) return;
+    if (input.readOnly && /^[0-9.,+-]$/.test(event.key)) {
+      startEdit();
+      // Let the browser replace the selected number without overwriting the note.
+      if (original.comment) input.setSelectionRange(0, input.value.indexOf(" //"));
+      return;
+    }
+    if (event.shiftKey) return;
     if (event.key === "Enter") {
       if (input.readOnly) return startEdit();
       if (!input.reportValidity()) return;

@@ -490,6 +490,38 @@ test("BDDS: arrows select across totals, Enter and double click edit; Escape res
   assert.deepEqual(errors,[]);
 });
 
+test("BDDS: typing over a selected amount preserves the first digit and the comment", {skip:!chromium}, async t => {
+  const {page,errors,writes} = await openBudget(t);
+  await page.click("#today");
+  const field = page.locator("#amount-credit-1");
+  await field.click();
+  await page.keyboard.type("12,5");
+  assert.equal(await field.inputValue(),"12,5");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.type("43");
+  assert.equal(await field.inputValue(),"43");
+  await page.keyboard.press("Escape");
+  assert.equal(await field.inputValue(),"12,5");
+  await field.press("Enter");
+  await field.fill("12,5 //Аванс");
+  await field.press("Enter");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.type("0,75");
+  assert.equal(await field.inputValue(),"0,75 //Аванс");
+  await page.keyboard.press("Enter");
+  await page.click("#amount-salary-12");
+  await page.keyboard.type("-3.25");
+  assert.equal(await page.inputValue("#amount-salary-12"),"-3.25");
+  await page.keyboard.press("Enter");
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.equal(writes[0].values.credit[1],75000000);
+  assert.equal(writes[0].comments["credit-1"],"Аванс");
+  assert.equal(writes[0].values.salary[12],-325000000);
+  assert.deepEqual(errors,[]);
+});
+
 test("BDDS: export includes the current draft; edits across midnight keep both versions", {skip:!chromium}, async t => {
   const {page,errors,writes,exported} = await openBudget(t,[category("КОТ")]);
   await page.clock.install({time:new Date("2026-12-29T19:58:00Z")});
