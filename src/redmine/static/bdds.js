@@ -198,7 +198,7 @@ function updateTotals() {
     setAmount($("total" + i), total);
     const cell = $("check" + i);
     setAmount(cell, check, "", checkMillions);
-    cell.classList.toggle("invalid", Boolean(check));
+    cell.classList.toggle("invalid", check !== null && Math.abs(check) >= report.check_threshold_kopecks);
   }
   periods.forEach(display);
   display(annual, "year");
@@ -546,35 +546,6 @@ function pasteRange(input, rows, internal, pendingEdit) {
   recordUndo(before);
   updateTotals();
   updateDirty("Заполнено ячеек: " + changes.length + ". Нажмите «Сохранить».");
-  return changes.length;
-}
-
-function offerExpenseFill(key, period) {
-  const {year, columns, plan} = report;
-  if (!(key in columns.expenses) || period < 1 || period >= 12) return;
-  const values = plan.values[key];
-  const amount = values[period];
-  const formula = plan.formulas[key + "-" + period];
-  if (amount === null) return;
-  const targets = [];
-  for (let m = period + 1; m <= 12; m++) {
-    if (!$("amount-" + key + "-" + m).validity.valid) return;
-    if (values[m] !== amount || plan.formulas[key + "-" + m] !== formula) targets.push(m);
-  }
-  if (!targets.length) return;
-  const replaced = targets.filter(m => values[m] !== null);
-  const names = periods => periods.map(m => months[m - 1].toLowerCase()).join(", ");
-  const warning = replaced.length ? "\nБудут заменены введённые суммы: " + names(replaced) + "." : "";
-  if (!confirm("Заполнить расходы «" + columns.expenses[key] + "» на следующие месяцы до декабря " + year +
-      " года включительно?\n\nПо " + editAmount(amount, true) + " млн ₽ в месяц.\nИзменятся: " + names(targets) + "." + warning)) return;
-  const before = captureCells(targets.map(m => $("amount-" + key + "-" + m)));
-  for (const m of targets) {
-    const id = key + "-" + m;
-    applyCell($("amount-" + id), {amount, formula, comment: plan.comments[id] || ""});
-  }
-  recordUndo(before);
-  updateTotals();
-  updateDirty("Расходы заполнены до декабря. Нажмите «Сохранить».");
 }
 
 const directions = {ArrowUp: [-1, 0], ArrowDown: [1, 0], Enter: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1]};
@@ -648,12 +619,8 @@ function manualCell(key, period, label, end) {
     if (input.readOnly || !input.validity.valid) return;
     input.readOnly = true;
     updateCell(input);
-    const previous = pendingEdit.cells[0];
-    const changedAmount = values[period] !== previous.amount ||
-      (report.plan.formulas[key + "-" + period] || "") !== previous.formula;
     recordUndo(pendingEdit);
     pendingEdit = null;
-    if (changedAmount) offerExpenseFill(key, period);
   }
   input.onmousedown = event => {
     if (event.button !== 0 || !input.readOnly) return;
@@ -697,13 +664,8 @@ function manualCell(key, period, label, end) {
         input.dispatchEvent(new Event("input", {bubbles: true}));
         return;
       }
-      const before = values[period];
-      const beforeFormula = report.plan.formulas[key + "-" + period];
-      const count = pasteRange(input, rows, internal, pendingEdit);
+      pasteRange(input, rows, internal, pendingEdit);
       pendingEdit = null;
-      if (count === 1 && (values[period] !== before || report.plan.formulas[key + "-" + period] !== beforeFormula)) {
-        offerExpenseFill(key, period);
-      }
     } catch (error) {
       $("error").textContent = "Ничего не вставлено. " + error.message;
       $("error").scrollIntoView({block: "nearest"});

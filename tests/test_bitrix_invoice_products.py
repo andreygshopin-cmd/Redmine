@@ -399,6 +399,8 @@ def test_bdds_excel_numeric_values_and_comments(invoices, monkeypatch):
     rows[1][5:7] = [50000000, -300000000]
     rows[1][9:14] = [-100000000, -200000000, -40000000, -70000000, -10000000]
     rows[1][-1] = 1
+    for index, check in enumerate([1_999_999, -1_999_999, 2_000_000, -2_000_000], 2):
+        rows[index][-1] = check
     rows[13][-1] = -123456789
     rows[1][-3] = 200000000
     data = {"year": 2026, "snapshot": "2026-12-26", "as_of": "2026-12-29",
@@ -436,7 +438,10 @@ def test_bdds_excel_numeric_values_and_comments(invoices, monkeypatch):
     assert sheet["Q6"].value == 2 and sheet["Q6"].comment.text == "Сальдо"
     assert sheet["C19"].comment.text == "Будущий год" and sheet["C18"].comment is None
     assert sheet["O5"].comment.text == "Налог"
-    assert sheet["S6"].fill.fgColor.rgb.endswith("FFDFDE")
+    for row in (6, 7, 8, 9, 10, 18):
+        cell = sheet[f"S{row}"]
+        assert cell.fill.fgColor.rgb.endswith("FFDFDE") == (row >= 9)
+        assert cell.font.color.rgb.endswith("AF2424") == (row >= 9)
     assert sheet["S6"].value == 0.00000001 and sheet["S18"].value == -1.23456789
     assert sheet["S6"].number_format == sheet["S18"].number_format == "#,##0.000;-#,##0.000;0.000"
     assert sheet["B6"].number_format == sheet["B18"].number_format == "#,##0.0;-#,##0.0;0.0"
@@ -468,6 +473,7 @@ def test_bdds_access_validation_and_empty_snapshot(invoices, monkeypatch):
     with db.engine.begin() as conn:
         conn.exec_driver_sql("DELETE FROM bitrix_crm_snapshot_runs")
     empty = invoices.get(api).json()
+    assert empty["check_threshold_kopecks"] == 2_000_000
     assert empty["current"] and not empty["rows"] and empty["snapshot"] is None
     url = api + "?year=2026&as_of=" + empty["today"]
     category = {"name": "А", "note": "CRM: Продукт = *"}

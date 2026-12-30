@@ -20,6 +20,7 @@ from src.redmine.dates import getSnapshotBusinessDate, getSnapshotTimezone
 
 
 TEMPLATE = Path(__file__).with_name("templates") / "bitrix_cash_flow.html"
+CHECK_THRESHOLD_KOPECKS = 20_000 * 100
 FINANCE = {
     "credit": "Кредиты", "interest": "% по кредиту и возвратные выплаты",
     "deposit": "Депозиты", "deposit_interest": "% по депозиту и возврат средств",
@@ -304,6 +305,7 @@ def cash_flow(year, captured_for_date, current):
         "snapshot": snapshot, "as_of": as_of, "today": today, "current": current or not snapshot,
         "portal": db.config.bitrixPortalUrl.rstrip("/"),
         "rows": rows, "report_total": _kopecks(summary["totals"]["year_total"]),
+        "check_threshold_kopecks": CHECK_THRESHOLD_KOPECKS,
         "columns": {"finance": FINANCE, "fund": FUND, "expenses": EXPENSES, "balances": BALANCES},
         "plan": read_plan(year, as_of),
     }
@@ -423,7 +425,7 @@ def export_cash_flow(data: CashExport):
         bg = "DCEBF4" if r == 18 else "EFF5F8" if r in (5, 19) else "FFFFFF"
         write(r, 1, label, bg, color, True)
         for c, amount in enumerate(row, 2):
-            problem = c == count and bool(amount)
+            problem = c == count and amount is not None and abs(amount) >= CHECK_THRESHOLD_KOPECKS
             value = None if amount is None else Decimal(amount) / 100_000_000
             write(r, c, value, "FFDFDE" if problem else "E6EFF6" if c == total_col and r != 18 else bg,
                   "AF2424" if problem else color, r == 18 or c == total_col)
