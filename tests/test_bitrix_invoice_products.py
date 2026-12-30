@@ -142,7 +142,7 @@ def test_bdds_versioned_amounts_and_annual_categories(invoices, monkeypatch):
     assert initial["columns"]["fund"] == {"fund": "НВФ СМС"}
     assert "fund" not in initial["columns"]["expenses"]
     assert list(initial["columns"]["expenses"].items())[-3:] == [
-        ("expense_fund", "НВФ СМС"), ("license", "Лиценз. платежи"), ("tax", "НДС и др. налоги")]
+        ("expense_fund", "НВФ СМС"), ("license", "Лиценз. платежи и дивиденды"), ("tax", "НДС и др. налоги")]
     values = initial["plan"]["values"]
     assert len(values["sber"]) == len(values["raiff"]) == 13
     assert all(len(values[k]) == 14 for k in flow.EXPENSES | flow.FINANCE | flow.FUND)
@@ -416,17 +416,22 @@ def test_bdds_excel_numeric_values_and_comments(invoices, monkeypatch):
     assert all(cell.border.top.style == "medium" for cell in sheet[18])
     assert sheet["B6"].value == sheet["B18"].value == 1.23456789
     assert [cell.value for cell in sheet[4][2:6]] == [
-        "Кредиты", "% по кредиту и возвратные выплаты", "Депозиты", "% по депозиту и возврат средств"]
+        "Кредиты", "% по кредиту\nи возвратные\nвыплаты", "Депозиты", "% по депозиту\nи возврат\nсредств"]
     assert [cell.value for cell in sheet[6][2:6]] == [1, -0.2, -3, 0.4]
     assert sheet["D6"].comment.text == "Кредит" and sheet["F6"].comment.text == "Депозит"
-    assert sheet["D4"].font.sz == sheet["F4"].font.sz < sheet["C4"].font.sz
+    assert sheet.column_dimensions["D"].width == sheet.column_dimensions["F"].width == 14
+    assert all(sheet[cell].alignment.wrap_text for cell in ("D4", "F4"))
+    assert sheet["Q3"].value == "Остатки на счетах"
+    assert all(not sheet[cell].alignment.wrap_text for cell in ("C4", "E4", "Q3"))
+    assert all(sheet[cell].font.sz < sheet["H4"].font.sz for cell in ("C4", "D4", "E4", "F4", "Q3"))
     assert sheet.column_dimensions["H"].width < sheet.column_dimensions["G"].width
     assert (sheet["G3"].value, sheet["G6"].value, sheet["G6"].comment.text) == ("НВФ СМС", 0.5, "Фонд")
     assert (sheet["H4"].value, sheet["H6"].value) == ("з/п", -3)
     assert (sheet["K4"].value, sheet["K6"].value) == ("HR/ PR, неплановые", -1)
     assert (sheet["L4"].value, sheet["L6"].value) == ("Бонусы, премии", -2)
     assert (sheet["M4"].value, sheet["M6"].value, sheet["M6"].comment.text) == ("НВФ СМС", -0.4, "Расход")
-    assert (sheet["N4"].value, sheet["N6"].value, sheet["N6"].comment.text) == ("Лиценз. платежи", -0.7, "Лицензия")
+    assert (sheet["N4"].value, sheet["N6"].value, sheet["N6"].comment.text) == (
+        "Лиценз. платежи и дивиденды", -0.7, "Лицензия")
     assert sheet["Q6"].value == 2 and sheet["Q6"].comment.text == "Сальдо"
     assert sheet["C19"].comment.text == "Будущий год" and sheet["C18"].comment is None
     assert sheet["O5"].comment.text == "Налог"

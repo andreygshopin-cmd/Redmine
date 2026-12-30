@@ -28,7 +28,7 @@ FUND = {"fund": "НВФ СМС"}
 EXPENSES = {
     "salary": "з/п", "overtime": "переработки", "planned": "плановые",
     "unplanned": "HR/ PR, неплановые", "hr": "Бонусы, премии",
-    "expense_fund": "НВФ СМС", "license": "Лиценз. платежи", "tax": "НДС и др. налоги",
+    "expense_fund": "НВФ СМС", "license": "Лиценз. платежи и дивиденды", "tax": "НДС и др. налоги",
 }
 BALANCES = {"sber": "Сбер", "raiff": "Райф"}
 plans = Table(
@@ -381,10 +381,11 @@ def export_cash_flow(data: CashExport):
             cell.number_format = '#,##0.0;-#,##0.0;0.0'
         cell.border = Border(left=thin, top=thick if r == 18 else thin, bottom=thick if r == 5 else thin,
                              right=thick if 3 <= r <= 19 and (end_col or c) in edges else thin)
-        cell.font = Font(name="Calibri", size=9 if r == 4 and c in interest_cols else 11, bold=bold, color=fg)
+        compact = (r == 4 and income_end < c <= finance_end) or (r == 3 and c == total_col + 1)
+        cell.font = Font(name="Calibri", size=9 if compact else 11, bold=bold, color=fg)
         cell.fill = PatternFill("solid", fgColor=bg)
         cell.alignment = Alignment(horizontal="center" if r in (3, 4) else "left" if c == 1 else "right",
-                                   vertical="center", wrap_text=r == 4)
+                                   vertical="center", wrap_text=r == 4 and (not compact or c in interest_cols))
 
     snapshot = data.snapshot.strftime("%d.%m.%Y") if data.snapshot else "нет"
     title = f"БДДС за {data.year} год, млн ₽    |    Срез счетов: {snapshot}    |    Состояние на {data.as_of:%d.%m.%Y}"
@@ -405,10 +406,14 @@ def export_cash_flow(data: CashExport):
             sheet.merge_cells(start_row=3, start_column=col, end_row=3 if names else 4, end_column=col + width - 1)
         write(3, col, label, "166F77" if label == "Доходы" else "375D77", "FFFFFF", True, end_col=col + width - 1)
         for i, name in enumerate(names or [], col):
+            if i in interest_cols:
+                name = re.sub(r" и (\S+) ", r"\nи \1\n", name)
             write(4, i, name, "E0F3F1" if label == "Доходы" else "EFF5F8", bold=True)
         col += width
     for c in range(2, count + 1):
-        width = 21 if c <= income_end or c in interest_cols else 15
+        width = 21 if c <= income_end else 15
+        if c in interest_cols:
+            width = 14
         sheet.column_dimensions[get_column_letter(c)].width = 11 if fund_end < c < total_col else width
     labels = [str(data.year - 1), "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль",
               "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь", "Итого за год", str(data.year + 1)]

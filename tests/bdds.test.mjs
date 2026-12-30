@@ -10,7 +10,7 @@ const columns = {
   fund: {fund: "НВФ СМС"},
   expenses: {salary: "з/п", overtime: "переработки", planned: "плановые",
     unplanned: "HR/ PR, неплановые", hr: "Бонусы, премии", expense_fund: "НВФ СМС",
-    license: "Лиценз. платежи", tax: "НДС и др. налоги"},
+    license: "Лиценз. платежи и дивиденды", tax: "НДС и др. налоги"},
   balances: {sber: "Сбер", raiff: "Райф"}
 };
 const empty = () => Object.fromEntries(Object.keys({...columns.finance, ...columns.fund, ...columns.expenses, ...columns.balances})
@@ -221,9 +221,14 @@ test("BDDS: both fund columns and license are independent and counted once in ev
       [0,4,12,14].every(i => getComputedStyle(cells[i]).borderRight === line),line));
   };
   await borders();
+  // The production page injects Golos when rendering the HTML template.
+  await page.route("**/static/fonts/GolosText-700.ttf", route =>
+    route.fulfill({path:"src/redmine/static/fonts/GolosText-700.ttf",contentType:"font/ttf"}));
+  await page.addStyleTag({content:'@font-face { font-family: Golos; font-weight: 700; src: url("/static/fonts/GolosText-700.ttf"); }'});
+  await page.evaluate(() => document.fonts.load("700 10px Golos"));
   for (const width of [1366,390]) {
     await page.setViewportSize({width,height:800});
-    const sizes = await page.locator("#budget th.interest").evaluateAll(cells => cells.map(cell => {
+    const sizes = await page.locator("#budget thead tr:first-child th.balance, #budget thead tr:nth-child(2) th.finance").evaluateAll(cells => cells.map(cell => {
       const range = document.createRange();
       const walker = document.createTreeWalker(cell,NodeFilter.SHOW_TEXT);
       const lines = new Set();
@@ -233,13 +238,15 @@ test("BDDS: both fund columns and license are independent and counted once in ev
       }
       return [lines.size,parseFloat(getComputedStyle(cell).fontSize),cell.scrollWidth <= cell.clientWidth + 1];
     }));
-    assert.deepEqual(sizes,[[2,10,true],[2,10,true]]);
+    assert.deepEqual(sizes,[[1,10,true],[1,10,true],[3,10,true],[1,10,true],[3,10,true]]);
+    assert.ok(await page.locator("#budget th.interest").evaluateAll(cells =>
+      cells.length === 2 && cells.every(e => e.offsetWidth < 90)));
     assert.ok(await page.locator("#budget thead tr:nth-child(2) .expense").evaluateAll(cells =>
       cells.length === 8 && cells.every(e => e.offsetWidth <= 64 && e.scrollWidth <= e.clientWidth + 1)));
   }
   await page.setViewportSize({width:1366,height:800});
   assert.deepEqual((await page.locator("#budget thead tr:nth-child(2) .expense").allTextContents()).slice(-4),
-    ["Бонусы, премии","НВФ СМС","Лиценз. платежи","НДС и др. налоги"]);
+    ["Бонусы, премии","НВФ СМС","Лиценз. платежи и дивиденды","НДС и др. налоги"]);
   const fund = page.getByLabel("Январь: НВФ СМС",{exact:true});
   const expense = page.getByLabel("Январь: Расходы: НВФ СМС",{exact:true});
   const license = page.locator("#amount-license-1");

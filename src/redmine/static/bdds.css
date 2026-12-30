@@ -72,12 +72,12 @@ th, td {
 #budget thead tr:first-child .income { background: #166f77; }
 #budget thead tr:first-child .fund { background: #2b6276; }
 #budget thead tr:first-child .expense { background: #53687b; }
-#budget thead tr:first-child .balance { background: #254560; }
+#budget thead tr:first-child .balance { background: #254560; font-size: 10px; white-space: nowrap; }
 #budget thead tr:nth-child(2) th { background: var(--pale); max-width: 10ch; overflow-wrap: anywhere; hyphens: auto; }
-#budget thead tr:nth-child(2) th.interest {
-  font-size: 10px; line-height: 1.3; white-space: nowrap; max-width: none; hyphens: none;
+#budget thead tr:nth-child(2) th.finance {
+  font-size: 10px; line-height: 1.3; white-space: pre; max-width: none; hyphens: none;
+  padding-inline: 3px;
 }
-#budget th.interest span { display: block; }
 #budget thead tr:nth-child(2) th.expense { max-width: 8ch; font-size: 11px; }
 #budget thead tr:nth-child(2) .income { background: #e0f3f1; }
 #budget .period { position: sticky; left: 0; z-index: 1; background: #f3f7fa; text-align: left; padding-inline: 7px; }

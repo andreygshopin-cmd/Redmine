@@ -795,8 +795,7 @@ function draw(calculated = distribute(report.rows, report.plan.categories)) {
       const th = el("th", name, cls);
       if (key === "interest" || key === "deposit_interest") {
         th.classList.add("interest");
-        const [first, second] = name.split(" и ");
-        th.replaceChildren(first + " и ", el("span", second));
+        th.textContent = name.replace(/ и (\S+) /, "\nи $1\n");
       }
       labels.append(th);
     }
@@ -821,7 +820,7 @@ function draw(calculated = distribute(report.rows, report.plan.categories)) {
     labels.append(th);
   });
   labels.lastElementChild.classList.add("block-end");
-  manualHeaders("Финансы", columns.finance);
+  manualHeaders("Финансы", columns.finance, "finance");
   group(Object.values(columns.fund)[0], 0, "fund");
   manualHeaders("Расходы", columns.expenses, "expense");
   group("Итого");
