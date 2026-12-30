@@ -119,7 +119,7 @@ async function openBudget(t, categories = [], rows = [a,b]) {
   const browser = await chromium.launch({channel:"chrome"});
   t.after(() => browser.close());
   const page = await browser.newPage({offline:true,viewport:{width:1366,height:800}});
-  const errors = [], writes = [];
+  const errors = [], writes = [], exported = [];
   page.on("pageerror", e => errors.push(e.message));
   page.setDefaultTimeout(5000);
   const html = readFileSync("src/redmine/templates/bitrix_cash_flow.html","utf8")
@@ -131,6 +131,10 @@ async function openBudget(t, categories = [], rows = [a,b]) {
     if (origin !== "https://bdds.test") return route.abort();
     if (pathname === "/") return route.fulfill({contentType:"text/html; charset=utf-8",body:html});
     if (/^\/static\/bdds(-calc)?\.(js|css)$/.test(pathname)) return route.fulfill({path:"src/redmine"+pathname});
+    if (pathname === "/api/bitrix/bdds/export") {
+      exported.push(req.postDataJSON());
+      return route.fulfill({contentType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",body:"test"});
+    }
     if (pathname !== "/api/bitrix/bdds") return route.abort();
     if (req.method() === "PUT") {
       const payload = req.postDataJSON();
@@ -141,20 +145,22 @@ async function openBudget(t, categories = [], rows = [a,b]) {
     const current = searchParams.has("current");
     const today = "2026-12-29", snapshot = "2026-12-26";
     return route.fulfill({json:{year:2026,dates:[snapshot],today,as_of:current?today:snapshot,current,snapshot,
+      server_time:"2026-12-29T19:58:00Z",timezone:"Europe/Samara",edit_token:current?"today-view":undefined,
       rows, portal:"https://crm.example.org", report_total:rows.reduce((total,row) => total + yearSum(row.amounts),0), plan, columns}});
   });
   await page.goto("https://bdds.test/");
-  await page.waitForSelector("#budget input");
-  return {page,errors,writes};
+  await page.waitForSelector("#budget tbody");
+  return {page,errors,writes,exported};
 }
 
 test("BDDS: historical view, picker, category changes, current version and persistence", {skip:!chromium}, async t => {
   const {page,errors,writes} = await openBudget(t);
   assert.equal(await page.locator("#budget tbody tr").count(),15);
   assert.deepEqual((await page.locator("#budget tbody th").allTextContents()).slice(-3),["Декабрь","Итого за год","2027"]);
-  assert.equal(await page.locator("#budget input").count(),166);
+  assert.equal(await page.locator("#budget textarea").count(),0);
   const salary = page.getByLabel("Январь: з/п");
-  assert.equal(await salary.isEditable(),false);
+  assert.equal(await page.innerText("#version .archive"),"Для ввода сумм нажмите «На сегодня».");
+  assert.equal(await page.locator("#today").evaluate(e => getComputedStyle(e).backgroundColor),"rgb(22, 50, 74)");
   await page.click("#addCategory");
   assert.equal(await page.isChecked("#border"),false);
   await page.click(".format");
@@ -177,6 +183,7 @@ test("BDDS: historical view, picker, category changes, current version and persi
   await page.click("#editor [type=submit]");
   await page.check("#skipPrompt");
   await page.click("#savePrompt [value=later]");
+  assert.equal(await page.locator("#budget th.unsaved").count(),1);
   assert.equal(await page.locator("#budget td.thick").count(),15);
   assert.equal(await page.innerText(".annual .income-link"),"<0,1");
   assert.equal(await page.locator("#budget td.income:empty").count(),10);
@@ -225,14 +232,17 @@ test("BDDS: historical view, picker, category changes, current version and persi
   await page.getByText("Сохранено",{exact:true}).waitFor();
   assert.equal(writes[0].values,undefined);
   await page.click("#today");
-  await page.waitForSelector("#budget input:not([readonly])");
+  await page.waitForSelector("#budget textarea");
+  assert.equal(await page.locator("#budget textarea").count(),166);
+  await salary.press("Enter");
   await salary.fill("-0,00000102");
   assert.equal(await page.getAttribute("#annual-salary","title"),"-1,02 ₽");
   assert.equal(await page.getAttribute("#totalyear","title"),"2,01 ₽");
   assert.equal(await page.getAttribute("#checkyear","title"),"2,01 ₽");
   assert.equal(await page.getAttribute("#total1","title"),"-0,01 ₽");
   assert.equal(await page.locator("#check1.invalid").count(),1);
-  await page.getByLabel("2025: Сбер").fill("0,01");
+  await page.getByLabel("2025: Сбер").press("Enter");
+  await page.getByLabel("2025: Сбер").fill("0,00000001");
   assert.equal(await page.locator("#check1.invalid").count(),0);
   await page.fill("#year", "2027");
   await page.click("#save");
@@ -292,13 +302,14 @@ test("BDDS: insert, move and save categories, remember the prompt setting and pr
   await page.getByText("Сохранено",{exact:true}).waitFor();
   assert.deepEqual(writes[1].categories.map(c => c.name),["Конец","КОТ","Сервис"]);
   await page.click("#today");
-  await page.waitForSelector("#budget input:not([readonly])");
+  await page.waitForSelector("#budget textarea");
   const salary = page.getByLabel("Январь: з/п");
+  await salary.dblclick();
   await salary.fill("-1,23456789");
   await salary.blur();
   assert.equal(await salary.inputValue(),"-1,2");
   assert.equal(await page.innerText("#annual-salary"),"-1,2");
-  await salary.focus();
+  await salary.press("Enter");
   assert.equal(await salary.inputValue(),"-1,23456789");
   await salary.blur();
   await page.click("#save");
@@ -317,9 +328,10 @@ test("BDDS: offer to repeat only monthly expenses through December, with replace
     else await dialog.dismiss();
   });
   await page.click("#today");
-  await page.waitForSelector("#budget input:not([readonly])");
+  await page.waitForSelector("#budget textarea");
   async function enter(label, value) {
     const input = page.getByLabel(label,{exact:true});
+    await input.press("Enter");
     await input.fill(value);
     await input.press("Enter");
   }
@@ -339,6 +351,8 @@ test("BDDS: offer to repeat only monthly expenses through December, with replace
   accept = true;
   await enter("Октябрь: НДС и др. налоги","-0,15500012");
   assert.equal(prompts.length,2);
+  assert.equal(await page.inputValue("#amount-tax-11"),"-0,2");
+  await page.press("#amount-tax-11","Enter");
   assert.equal(await page.inputValue("#amount-tax-11"),"-0,15500012");
   await page.locator("#amount-tax-11").blur();
   assert.equal(await page.inputValue("#amount-tax-12"),"-0,2");
@@ -370,25 +384,26 @@ test("BDDS: Excel paste from active cell is atomic, respects units, and never fi
       input.dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:data}));
     },text);
   }
-  await paste("credit-1","1\t2");
-  assert.equal(await page.inputValue("#amount-credit-1"),"");
+  assert.equal(await page.locator("#amount-credit-1").count(),0);
   assert.equal(await page.isDisabled("#save"),true);
   await page.click("#today");
-  await page.waitForSelector("#budget input:not([readonly])");
+  await page.waitForSelector("#budget textarea");
+  await page.press("#amount-credit-1","Enter");
   await page.fill("#amount-credit-1","1,25");
+  await page.press("#amount-deposit-3","Enter");
   await page.fill("#amount-deposit-3","0,7");
   await paste("deposit-2","0,12\t-1,23456789\t-0.1\r\n\t-2\t0\r\n");
-  assert.equal(await page.inputValue("#amount-deposit-2"),"0,12");
+  assert.equal(await page.inputValue("#amount-deposit-2"),"0,1");
   assert.equal(await page.innerText("#total2"),"-1,2");
   assert.equal(await page.innerText("#total3"),"-2,0");
   assert.equal(await page.inputValue("#amount-deposit-3"),"");
   assert.equal(await page.inputValue("#amount-overtime-3"),"0,0");
   await paste("salary-4","-1\n-2\n-3\n");
-  await paste("sber-1","1 200,50\t23.45\n0\t-30\n");
-  assert.equal(await page.inputValue("#amount-sber-1"),"1200,5");
+  await paste("sber-1","1 200,50 //остаток\t23.45\n0\t-30\n");
+  assert.equal((await page.inputValue("#amount-sber-1")).replace(/\s/g,""),"1200,5");
   await paste("salary-3","-9\t-5\n-4\tтекст\n");
   assert.match(await page.innerText("#error"),/Ничего не вставлено.*Апрель: переработки/);
-  assert.equal(await page.inputValue("#amount-salary-3"),"-2");
+  assert.equal(await page.inputValue("#amount-salary-3"),"-2,0");
   await paste("tax-1","-1\t-2");
   assert.match(await page.innerText("#error"),/Диапазон выходит/);
   assert.equal(await page.inputValue("#amount-tax-1"),"");
@@ -405,14 +420,103 @@ test("BDDS: Excel paste from active cell is atomic, respects units, and never fi
   assert.equal(v.deposit[3],null);
   assert.deepEqual(v.salary.slice(1,8),[null,-123456789,-200000000,-100000000,-200000000,-300000000,null]);
   assert.deepEqual(v.overtime.slice(2,5),[-10000000,0,null]);
-  assert.deepEqual(v.sber.slice(1,3),[120050,0]);
-  assert.deepEqual(v.raiff.slice(1,3),[2345,-3000]);
+  assert.deepEqual(writes[0].comments,{"sber-1":"остаток"});
+  assert.deepEqual(v.sber.slice(1,3),[120050000000,0]);
+  assert.deepEqual(v.raiff.slice(1,3),[2345000000,-3000000000]);
   assert.deepEqual(prompts,[]);
   await page.reload();
-  await page.waitForSelector("#budget input");
+  await page.waitForSelector("#budget tbody");
+  assert.match(await page.getAttribute("#budget td.commented","title"),/остаток/);
+  assert.equal(await page.locator("#budget textarea").count(),0);
   await page.click("#today");
-  await page.waitForSelector("#budget input:not([readonly])");
-  await page.focus("#amount-salary-2");
+  await page.waitForSelector("#budget textarea");
+  await page.press("#amount-salary-2","Enter");
   assert.equal(await page.inputValue("#amount-salary-2"),"-1,23456789");
+  assert.deepEqual(errors,[]);
+});
+
+test("BDDS: arrows select across totals, Enter and double click edit; Escape restores saved comments", {skip:!chromium}, async t => {
+  const {page,errors,writes} = await openBudget(t);
+  await page.click("#today");
+  const field = page.locator("#amount-sber-1");
+  await field.click();
+  assert.equal(await field.isEditable(),false);
+  assert.equal(await field.evaluate(e => getComputedStyle(e).outlineStyle),"solid");
+  const move = async (key, id) => {
+    await page.keyboard.press(key);
+    assert.equal(await page.evaluate(() => document.activeElement.id),"amount-" + id);
+    assert.equal(await page.locator("#budget textarea:not([readonly])").count(),0);
+  };
+  await move("ArrowLeft","tax-1");
+  await move("ArrowRight","sber-1");
+  await move("ArrowUp","sber-0");
+  await move("ArrowDown","sber-1");
+  await page.click("#amount-tax-12");
+  await move("ArrowDown","tax-13");
+  await move("ArrowUp","tax-12");
+  await page.click("#amount-raiff-12");
+  await move("ArrowDown","raiff-12");
+  assert.equal(await page.isDisabled("#save"),true);
+  await field.press("Enter");
+  await field.fill("2 //Счёт //1");
+  await field.press("ArrowLeft");
+  assert.equal(await field.isEditable(),true);
+  await move("Enter","sber-2");
+  assert.equal(await field.inputValue(),"2,0");
+  assert.equal(await page.locator("td.commented.unsaved").count(),1);
+  assert.equal(await field.evaluate(e => getComputedStyle(e.parentElement,"::after").borderTopWidth),"8px");
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.equal(writes[0].comments["sber-1"],"Счёт //1");
+  assert.equal(await page.locator("td.unsaved").count(),0);
+  await field.dblclick();
+  assert.equal(await field.inputValue(),"2 //Счёт //1");
+  await field.fill("2 //" + "Подробный комментарий ".repeat(6));
+  assert.equal(await field.evaluate(e => e.clientHeight > 40 && e.scrollHeight <= e.clientHeight + 1),true);
+  await field.fill("2 //Другое");
+  assert.equal(await page.locator("td.unsaved").count(),1);
+  await field.press("Escape");
+  assert.equal(await page.isDisabled("#save"),true);
+  assert.equal(await page.locator("td.unsaved").count(),0);
+  await field.press("Enter");
+  assert.equal(await field.inputValue(),"2 //Счёт //1");
+  await field.fill("2");
+  await field.blur();
+  assert.equal(await page.locator("td.commented").count(),0);
+  await page.route("**/api/bitrix/bdds?*",route => route.fulfill({status:409,json:{detail:"Конфликт"}}));
+  await page.click("#save");
+  await page.getByText("Конфликт",{exact:true}).waitFor();
+  assert.equal(await page.locator("td.unsaved").count(),1);
+  assert.deepEqual(errors,[]);
+});
+
+test("BDDS: export includes the current draft; edits across midnight keep both versions", {skip:!chromium}, async t => {
+  const {page,errors,writes,exported} = await openBudget(t,[category("КОТ")]);
+  await page.clock.install({time:new Date("2026-12-29T19:58:00Z")});
+  await page.click("#today");
+  const field = page.locator("#amount-credit-1");
+  await field.press("Enter");
+  await field.fill("2 //Вчера");
+  await field.blur();
+  await page.clock.fastForward(180000);
+  await field.press("Enter");
+  await field.fill("3 //Сегодня");
+  await field.blur();
+  const download = page.waitForEvent("download");
+  await page.click("#export");
+  assert.equal((await download).suggestedFilename(),"БДДС-2026-2026-12-30.xlsx");
+  assert.equal(exported[0].rows.length,15);
+  assert.equal(exported[0].rows[1][1],300000000);
+  assert.equal(exported[0].rows[13][11],300000101);
+  assert.equal(exported[0].comments["credit-1"],"Сегодня");
+  assert.equal(writes.length,0);
+  assert.equal(await page.locator("td.unsaved").count(),1);
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.equal(writes[0].edit_token,"today-view");
+  assert.equal(writes[0].edited_on,"2026-12-30");
+  const earlier = writes[0].earlier_versions["2026-12-29"];
+  assert.equal(earlier.values.credit[1],200000000);
+  assert.deepEqual(earlier.comments,{"credit-1":"Вчера"});
   assert.deepEqual(errors,[]);
 });

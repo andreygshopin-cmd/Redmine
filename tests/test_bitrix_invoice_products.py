@@ -171,6 +171,89 @@ def test_bdds_versioned_amounts_and_annual_categories(invoices, monkeypatch):
     assert invoices.get(base + "?year=2027&current=true").json()["plan"]["revision"] == 0
 
 
+def test_bdds_overnight_draft_preserves_day_and_checks_view(invoices, monkeypatch):
+    from datetime import date
+    from src.redmine import bitrix_cash_flow as flow
+
+    today = date(2026, 12, 26)
+    monkeypatch.setattr(flow, "getSnapshotBusinessDate", lambda now=None: today)
+    api = "/api/bitrix/bdds?year=2026"
+    assert "edit_token" not in invoices.get(api).json()
+    initial = invoices.get(api + "&current=true").json()
+    values = initial["plan"]["values"]
+    values["sber"][1] = 200000000
+    today = date(2026, 12, 27)
+    url = api + "&as_of=2026-12-26"
+    body = {"revision": 0, "categories": [], "values": values, "comments": {"sber-1": "Вчера"},
+            "edited_on": "2026-12-26", "edit_token": initial["edit_token"]}
+    for changed in [{"edit_token": ""}, {"edit_token": "invalid"}, {"edited_on": "2026-12-25"},
+                    {"edited_on": "2026-12-28"}]:
+        assert invoices.put(url, json={**body, **changed}).status_code == 409
+    assert invoices.put(url.replace("year=2026", "year=2027"), json=body).status_code == 409
+    assert invoices.put(url, json={**body, "comments": {"sber-13": "Нет периода"}}).status_code == 422
+    result = invoices.put(url, json=body).json()
+    assert result["today"] == "2026-12-27" and result["values_date"] == "2026-12-26"
+    assert invoices.put(url, json=body).status_code == 409
+    plan = invoices.get(api).json()["plan"]
+    assert plan["comments"] == body["comments"] and plan["values"] == values
+    assert plan["values_date"] == "2026-12-26"
+    body.update(revision=result["revision"], edit_token=result["edit_token"], edited_on="2026-12-27",
+                comments={"sber-1": "Сегодня"})
+    assert invoices.put(api + "&as_of=2026-12-27", json=body).status_code == 200
+    assert invoices.get(api + "&current=true").json()["plan"]["comments"] == body["comments"]
+    assert invoices.get(api).json()["plan"] == {**plan, "revision": 2}
+
+
+def test_bdds_save_two_days_in_one_request(invoices, monkeypatch):
+    from datetime import date
+    from src.redmine import bitrix_cash_flow as flow
+
+    today = date(2026, 12, 26)
+    monkeypatch.setattr(flow, "getSnapshotBusinessDate", lambda now=None: today)
+    api = "/api/bitrix/bdds?year=2026"
+    initial = invoices.get(api + "&current=true").json()
+    values = initial["plan"]["values"]
+    today = date(2026, 12, 27)
+    body = {"revision": 0, "categories": [], "edit_token": initial["edit_token"],
+            "edited_on": "2026-12-27", "values": {**values, "tax": [-200] * 14},
+            "earlier_versions": {"2026-12-26": {"values": values, "comments": {"tax-1": "Проверить"}}}}
+    result = invoices.put(api + "&as_of=2026-12-26", json=body).json()
+    assert result["revision"] == 2
+    previous = invoices.get(api).json()["plan"]
+    current = invoices.get(api + "&current=true").json()["plan"]
+    assert previous["values"]["tax"][1] is None and previous["comments"] == {"tax-1": "Проверить"}
+    assert current["values"]["tax"][1] == -200 and current["comments"] == {}
+
+
+def test_bdds_excel_numeric_values_and_comments(invoices, monkeypatch):
+    from io import BytesIO
+    from openpyxl import load_workbook
+
+    api = "/api/bitrix/bdds/export"
+    rows = [[None] * 15 for _ in range(15)]
+    rows[1][0] = rows[13][0] = 123456789
+    rows[1][-1] = 1
+    rows[1][-3] = 200000000
+    data = {"year": 2026, "snapshot": "2026-12-26", "as_of": "2026-12-29",
+            "categories": [{"name": "=1+1", "border": True}], "rows": rows, "report_total": 123456789,
+            "comments": {"sber-1": "Сальдо", "credit-13": "Будущий год", "tax-0": "Налог"}}
+    response = invoices.post(api, json=data)
+    assert response.status_code == 200
+    sheet = load_workbook(BytesIO(response.content)).active
+    assert sheet.freeze_panes == "B5" and sheet.title == "БДДС"
+    assert sheet["B4"].value == "=1+1" and sheet["B4"].data_type == "s"
+    assert sheet["B6"].border.right.style == "medium"
+    assert sheet["B6"].value == sheet["B18"].value == 1.23456789
+    assert sheet["N6"].value == 2 and sheet["N6"].comment.text == "Сальдо"
+    assert sheet["C19"].comment.text == "Будущий год" and sheet["C18"].comment is None
+    assert sheet["L5"].comment.text == "Налог"
+    assert sheet["P6"].fill.fgColor.rgb.endswith("FFDFDE")
+    assert sheet["B23"].value == 0
+    assert invoices.post(api, json={**data, "categories": []}).status_code == 422
+    monkeypatch.setattr(app, "_getCurrentUser", lambda _: {"login": "tester", "roles": ["User"]})
+    assert invoices.post(api, json=data).status_code == 403
+
+
 def test_bdds_access_validation_and_empty_snapshot(invoices, monkeypatch):
     page, api = "/Bitrix/bdds", "/api/bitrix/bdds"
     assert 'href="/Bitrix/bdds">БДДС' in invoices.get("/Bitrix").text

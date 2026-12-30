@@ -29,6 +29,7 @@ __BITRIX_TOP_NAV__
       <button class="button" type="submit">Показать</button>
       <button class="button" id="today" type="button">На сегодня</button>
       <button class="button primary" id="addCategory" type="button" disabled>+ Категория доходов</button>
+      <button class="button" id="export" type="button" disabled>Экспорт в Excel</button>
       <div class="save-group">
         <span id="status" role="status">Загружаю БДДС...</span>
         <button class="button save" id="save" type="button" disabled>Сохранить</button>
@@ -38,7 +39,7 @@ __BITRIX_TOP_NAV__
     <section id="report" hidden>
       <div class="caption">
         <strong id="periodTitle"></strong>
-        <span>Финансы и расходы вводите в <strong>млн ₽</strong>, остатки на счетах в <strong>₽</strong>. Расходы со знаком минус.</span>
+        <span>Все суммы вводите в <strong>млн ₽</strong>. Расходы со знаком минус.</span>
         <a href="/Bitrix/invoices/summary" target="_blank" rel="noopener">Сводный отчёт по счетам</a>
       </div>
       <p class="version" id="version"></p>
@@ -50,7 +51,7 @@ __BITRIX_TOP_NAV__
       <div class="grid" tabindex="0" role="region" aria-label="Таблица БДДС">
         <table id="budget" aria-label="Бюджет движения денежных средств"></table>
       </div>
-      <p class="hint">Для вставки из Excel выберите верхнюю левую ячейку и нажмите Ctrl+V. Пустые ячейки очистят соответствующие суммы. Нажмите на сумму доходов, чтобы увидеть сделки и счета, или на название категории, чтобы изменить её. Проверка = остатки прошлого периода + итого за месяц − остатки за месяц.</p>
+      <p class="hint">Стрелки для перемещения. Enter или двойной щелчок для ввода, Enter для подтверждения, Esc для отмены. Пример: <strong>2 //Комментарий</strong>. Наведите на ячейку с красным уголком, чтобы прочитать комментарий. Оранжевым отмечены несохранённые изменения. Для вставки из Excel выберите верхнюю левую ячейку и нажмите Ctrl+V. Пустые ячейки очистят соответствующие суммы. Нажмите на сумму доходов, чтобы увидеть сделки и счета, или на название категории, чтобы изменить её. Проверка = остатки прошлого периода + итого за месяц − остатки за месяц.</p>
     </section>
   </main>
   <dialog id="incomeDetails" aria-labelledby="incomeTitle">

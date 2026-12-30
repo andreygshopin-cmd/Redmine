@@ -23666,5 +23666,5 @@ def databaseHealth() -> dict[str, object]:
 
 
 register_year_model(app, _requireAuthenticatedUser, _hasAnyRole, _renderHtmlPage)
-register_cash_flow(app, _requireBitrixAccess, renderBitrixTopNavPage, _renderHtmlPage)
+register_cash_flow(app, _requireBitrixAccess, renderBitrixTopNavPage, _renderHtmlPage, SESSION_SECRET)
 register_salaries(app, _requireAuthenticatedUser, _hasRole)

@@ -25,7 +25,26 @@ function setSkipPrompt(value) {
   skipPrompt = value;
   try { localStorage.setItem(skipPromptKey, String(value)); } catch { /* Keep the tab preference. */ }
 }
-let report, allocation, editingIndex, dirty = false, valuesChanged = false, busy = false;
+let report, allocation, editingIndex, dirty = false, busy = false;
+let saved, editedOn = null, earlierVersions = {}, serverOffset = 0, businessDay;
+
+function rememberSaved() {
+  const {values, comments, categories} = report.plan;
+  saved = structuredClone({values, comments, categories});
+  dirty = false;
+  editedOn = null;
+  earlierVersions = {};
+  for (const cell of $("budget").querySelectorAll(".unsaved")) cell.classList.remove("unsaved");
+}
+
+function trackValues() {
+  const day = businessDay.format(new Date(Date.now() + serverOffset));
+  if (editedOn && editedOn !== day) {
+    const {values, comments} = report.plan;
+    earlierVersions[editedOn] = structuredClone({values, comments});
+  }
+  editedOn = day;
+}
 
 function el(tag, text = "", className = "") {
   const item = document.createElement(tag);
@@ -40,9 +59,11 @@ function status(message) {
   $("save").disabled = busy || !dirty;
 }
 
-function markChanged() {
-  dirty = true;
-  status("Есть несохранённые изменения");
+function updateDirty(message = "Есть несохранённые изменения") {
+  const changedCells = $("budget").querySelector("td.unsaved");
+  if (!changedCells && !Object.keys(earlierVersions).length) editedOn = null;
+  dirty = Boolean(changedCells || editedOn || JSON.stringify(report.plan.categories) !== JSON.stringify(saved.categories));
+  status(dirty ? message : "");
 }
 
 function setBusy(value) {
@@ -51,6 +72,7 @@ function setBusy(value) {
   for (const field of $("filters").elements) field.disabled = value;
   $("save").disabled = busy || !dirty;
   $("addCategory").disabled = busy || !report;
+  $("export").disabled = busy || !report;
 }
 
 async function request(params, options) {
@@ -65,14 +87,12 @@ async function request(params, options) {
 }
 
 function versionInfo() {
-  const {year, snapshot, today, as_of, plan, current} = report;
+  const {year, snapshot, as_of, plan, current} = report;
   $("periodTitle").textContent = year + " год · " + (snapshot ? "Срез счетов: " + dateLabel(snapshot) : "Нет срезов счетов");
   const source = plan.values_date ? "Версия от " + dateLabel(plan.values_date) + "." : "Сохранённых сумм нет.";
-  const archive = today !== as_of;
-  $("version").classList.toggle("archive", archive);
-  $("version").textContent = "Финансы, расходы и остатки на " + dateLabel(as_of) + ". " + source +
-    (archive ? " Для ввода сумм нажмите «На сегодня»." : " Изменения сохраняются сегодняшней датой.") +
-    " Категории общие для всех срезов года.";
+  $("version").replaceChildren("Финансы, расходы и остатки на " + dateLabel(as_of) + ". " + source + " ",
+    current ? "Суммы сохраняются на дату ввода." : el("span", "Для ввода сумм нажмите «На сегодня».", "archive"),
+    " Категории общие для всех срезов года.");
   $("today").hidden = current;
 }
 
@@ -96,7 +116,10 @@ async function load(choice) {
     const next = await request(params);
     const calculated = distribute(next.rows, next.plan.categories);
     report = next;
-    dirty = valuesChanged = false;
+    report.plan.comments ??= {};
+    rememberSaved();
+    serverOffset = next.server_time ? Date.parse(next.server_time) - Date.now() : 0;
+    businessDay = new Intl.DateTimeFormat("sv-SE", {timeZone: next.timezone || "Europe/Samara"});
     $("snapshot").replaceChildren(...report.dates.map(date => new Option(dateLabel(date), date)),
       new Option("На сегодня", "today"));
     restoreFilters();
@@ -114,7 +137,7 @@ async function load(choice) {
 }
 
 function validInputs() {
-  const invalid = $("budget").querySelector("input:invalid");
+  const invalid = $("budget").querySelector("textarea:invalid");
   if (invalid) {
     invalid.focus();
     invalid.reportValidity();
@@ -132,7 +155,9 @@ async function save() {
   }
   const {year, as_of, plan} = report;
   const changes = {revision: plan.revision, categories: plan.categories};
-  if (valuesChanged) changes.values = plan.values;
+  if (report.current) changes.edit_token = report.edit_token;
+  if (editedOn) Object.assign(changes, {values: plan.values, comments: plan.comments,
+    edited_on: editedOn, earlier_versions: earlierVersions});
   setBusy(true);
   status("Сохраняю...");
   $("error").textContent = "";
@@ -141,8 +166,12 @@ async function save() {
       method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(changes)
     });
     plan.revision = result.revision;
-    if (valuesChanged) plan.values_date = as_of;
-    dirty = valuesChanged = false;
+    if (editedOn) plan.values_date = result.values_date || editedOn;
+    if (report.current && result.today) {
+      report.as_of = report.today = result.today;
+      report.edit_token = result.edit_token;
+    }
+    rememberSaved();
     versionInfo();
     status("Сохранено");
   } catch (error) {
@@ -169,15 +198,81 @@ function updateTotals() {
   display(annual, "year");
 }
 
-function inMillions(key) {
-  return key in report.columns.finance || key in report.columns.expenses;
+async function exportExcel() {
+  if (!report || busy || !validInputs()) return;
+  const {year, snapshot, columns, plan} = report;
+  const periods = calculatePeriods(allocation.total, plan.values, columns);
+  const annual = annualTotals(periods, plan.values, columns);
+  const rows = [0, ...months.map((_, i) => i + 1), "year", 13].map(period => {
+    const {total, check} = period === "year" ? annual : periods[period];
+    const manual = keys => Object.keys(keys).map(key =>
+      period === "year" ? annual.amounts[key] : plan.values[key][period] ?? null);
+    return [...allocation.income.map(amounts => periodAmount(amounts, period) || null),
+      ...manual(columns.finance), ...manual(columns.expenses), total, ...manual(columns.balances), check];
+  });
+  const as_of = editedOn || report.as_of;
+  const payload = {year, snapshot, as_of, rows, comments: plan.comments, report_total: snapshot ? report.report_total : null,
+    categories: plan.categories.map(({name, border}) => ({name, border: Boolean(border)}))};
+  $("error").textContent = "";
+  setBusy(true);
+  try {
+    const response = await fetch(api + "/export", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)
+    });
+    if (!response.ok) throw new Error("Не удалось выгрузить БДДС в Excel. Проверьте авторизацию и повторите попытку.");
+    const link = el("a");
+    link.href = URL.createObjectURL(await response.blob());
+    link.download = "БДДС-" + year + "-" + as_of + ".xlsx";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  } catch (error) {
+    $("error").textContent = error.message;
+  } finally {
+    setBusy(false);
+  }
 }
 
-function formatInput(input, amount) {
-  input.value = amount === null ? "" : compact(amount);
-  input.title = (amount === null ? "" : fmt(amount) + " ₽. ") +
-    (input.readOnly ? "Для ввода нажмите «На сегодня»" : inMillions(input.dataset.key) ? "Ввод в млн ₽" : "Ввод в рублях");
-  input.style.width = Math.max(6, input.value.length + 1) + "ch";
+function parseCell(raw) {
+  const split = raw.indexOf("//");
+  const comment = split < 0 ? "" : raw.slice(split + 2).replace(/[\t\r\n]+/g, " ").trim();
+  if (comment.length > 2000) throw new Error("Сократите комментарий до 2000 символов.");
+  return {amount: parseMoney(split < 0 ? raw : raw.slice(0, split), true), comment};
+}
+
+function editText(input) {
+  const {key, period} = input.dataset;
+  const comment = report.plan.comments[key + "-" + period];
+  return editAmount(report.plan.values[key][period], true) + (comment ? " //" + comment : "");
+}
+
+function updateCell(input, format = true) {
+  const {key, period} = input.dataset;
+  const id = key + "-" + period;
+  const cell = input.closest("td");
+  const amount = report.plan.values[key][period], comment = report.plan.comments[id];
+  const differs = version => version.values[key][period] !== saved.values[key][period] ||
+    version.comments[id] !== saved.comments[id];
+  cell.classList.toggle("unsaved", !input.validity.valid || differs(report.plan) || Object.values(earlierVersions).some(differs));
+  cell.classList.toggle("commented", Boolean(comment));
+  input.title = [comment, amount === null ? "" : fmt(amount) + " ₽", "Ввод в млн ₽"].filter(Boolean).join("\n");
+  if (format) {
+    input.value = amount === null ? "" : compact(amount);
+    input.style.width = Math.max(6, input.value.length + 1) + "ch";
+  }
+}
+
+function applyCell(input, {amount, comment}) {
+  const {key, period} = input.dataset;
+  const id = key + "-" + period;
+  const {values, comments} = report.plan;
+  if (values[key][period] !== amount || (comments[id] || "") !== comment) {
+    trackValues();
+    values[key][period] = amount;
+    if (comment) comments[id] = comment;
+    else delete comments[id];
+  }
+  input.setCustomValidity("");
+  updateCell(input, input.readOnly);
 }
 
 function pasteRange(input, text) {
@@ -189,32 +284,26 @@ function pasteRange(input, text) {
   for (const [dy, row] of rows.entries()) {
     const targetRow = body.rows[start.parentElement.sectionRowIndex + dy];
     for (const [dx, raw] of row.entries()) {
-      const target = targetRow?.cells[start.cellIndex + dx]?.querySelector("input");
-      if (!target || target.readOnly) {
+      const target = targetRow?.cells[start.cellIndex + dx]?.querySelector("textarea");
+      if (!target) {
         throw new Error("Диапазон выходит за пределы редактируемых ячеек. Проверьте строки и столбцы итогов.");
       }
-      const {key, period} = target.dataset;
       try {
-        changes.push({target, key, period, amount: parseMoney(raw, inMillions(key))});
+        changes.push({target, value: parseCell(raw)});
       } catch (error) {
         throw new Error(target.getAttribute("aria-label") + ". " + error.message);
       }
     }
   }
-  for (const {target, key, period, amount} of changes) {
-    report.plan.values[key][period] = amount;
-    target.setCustomValidity("");
-    if (target === input) {
-      input.value = editAmount(amount, inMillions(key));
+  for (const {target, value} of changes) {
+    applyCell(target, value);
+    if (target === input && !input.readOnly) {
+      input.value = editText(input);
       input.select();
-    } else {
-      formatInput(target, amount);
     }
   }
-  valuesChanged = true;
-  markChanged();
   updateTotals();
-  status("Вставлено: " + rows.length + " × " + rows[0].length + ". Нажмите «Сохранить».");
+  updateDirty("Вставлено: " + rows.length + " × " + rows[0].length + ". Нажмите «Сохранить».");
   return changes.length;
 }
 
@@ -235,12 +324,34 @@ function offerExpenseFill(key, period) {
   const warning = replaced.length ? "\nБудут заменены введённые суммы: " + names(replaced) + "." : "";
   if (!confirm("Заполнить расходы «" + columns.expenses[key] + "» на следующие месяцы до декабря " + year +
       " года включительно?\n\nПо " + editAmount(amount, true) + " млн ₽ в месяц.\nИзменятся: " + names(targets) + "." + warning)) return;
+  trackValues();
   for (const m of targets) {
     values[m] = amount;
-    formatInput($("amount-" + key + "-" + m), amount);
+    updateCell($("amount-" + key + "-" + m));
   }
   updateTotals();
-  status("Расходы заполнены до декабря. Нажмите «Сохранить».");
+  updateDirty("Расходы заполнены до декабря. Нажмите «Сохранить».");
+}
+
+function navigateCell(event, cell) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
+  const directions = {ArrowUp: [-1, 0], ArrowDown: [1, 0], Enter: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1]};
+  if (!Object.hasOwn(directions, event.key)) return;
+  event.preventDefault();
+  if (!event.target.reportValidity()) return;
+  const [dy, dx] = directions[event.key];
+  const rows = cell.closest("tbody").rows;
+  let r = cell.parentElement.sectionRowIndex + dy, c = cell.cellIndex + dx;
+  while (rows[r]?.cells[c]) {
+    const next = rows[r].cells[c].querySelector("textarea");
+    if (next) {
+      next.focus({preventScroll: true});
+      next.scrollIntoView({block: "nearest", inline: "nearest"});
+      return;
+    }
+    r += dy;
+    c += dx;
+  }
 }
 
 function manualCell(key, period, label, end) {
@@ -250,35 +361,62 @@ function manualCell(key, period, label, end) {
     return cell;
   }
   const values = report.plan.values[key];
-  const cell = el("td", "", end ? "amount block-end" : "amount");
+  const cell = el("td", "", end ? "block-end" : "");
   if (period >= values.length) {
     cell.textContent = "—";
     return cell;
   }
-  const input = el("input");
+  if (!report.current) {
+    if (values[period] !== null) setAmount(cell, values[period]);
+    const comment = report.plan.comments[key + "-" + period];
+    if (comment) {
+      cell.classList.add("commented");
+      cell.title = [comment, cell.title].filter(Boolean).join("\n");
+    }
+    return cell;
+  }
+  cell.classList.add("amount");
+  const input = el("textarea");
+  input.rows = 1;
+  input.readOnly = true;
   input.id = "amount-" + key + "-" + period;
   input.dataset.key = key;
   input.dataset.period = period;
   input.setAttribute("aria-label", label);
-  input.setAttribute("aria-description", inMillions(key) ? "Ввод в миллионах рублей." : "Отображение в миллионах рублей, ввод в рублях.");
-  input.inputMode = "decimal";
-  input.readOnly = report.as_of !== report.today;
-  formatInput(input, values[period]);
+  input.setAttribute("aria-description", "Enter для редактирования. Сумма в млн ₽, после // можно добавить комментарий.");
+  cell.append(input);
+  updateCell(input);
   let original;
-  input.onfocus = () => {
-    if (!input.readOnly && input.validity.valid) {
-      original = values[period];
-      input.value = editAmount(values[period], inMillions(key));
-      input.select();
-    }
-  };
+  function startEdit() {
+    if (!input.readOnly) return;
+    original = {amount: values[period], comment: report.plan.comments[key + "-" + period] || ""};
+    input.readOnly = false;
+    input.value = editText(input);
+    input.select();
+    input.scrollIntoView({block: "nearest", inline: "nearest"});
+  }
+  function finishEdit() {
+    if (input.readOnly || !input.validity.valid) return;
+    input.readOnly = true;
+    updateCell(input);
+    if (values[period] !== original.amount) offerExpenseFill(key, period);
+  }
+  input.ondblclick = startEdit;
+  input.onblur = finishEdit;
   input.onpaste = event => {
+    const text = event.clipboardData.getData("text/plain");
+    if (!input.readOnly && !/[\t\r\n]/.test(text)) return;
     event.preventDefault();
-    if (busy || input.readOnly) return;
+    if (busy) return;
     $("error").textContent = "";
     try {
-      const count = pasteRange(input, event.clipboardData.getData("text/plain"));
-      if (count > 1) original = values[period];
+      const before = values[period];
+      const count = pasteRange(input, text);
+      if (input.readOnly && count === 1 && values[period] !== before) offerExpenseFill(key, period);
+      if (!input.readOnly && count > 1) {
+        input.readOnly = true;
+        updateCell(input);
+      }
     } catch (error) {
       $("error").textContent = "Ничего не вставлено. " + error.message;
       $("error").scrollIntoView({block: "nearest"});
@@ -286,31 +424,34 @@ function manualCell(key, period, label, end) {
   };
   input.oninput = () => {
     try {
-      values[period] = parseMoney(input.value, inMillions(key));
-      input.setCustomValidity("");
+      applyCell(input, parseCell(input.value));
       updateTotals();
     } catch (error) {
       input.setCustomValidity(error.message);
+      updateCell(input, false);
     }
-    valuesChanged = true;
-    markChanged();
-  };
-  input.onblur = () => {
-    if (input.readOnly || !input.validity.valid) return;
-    formatInput(input, values[period]);
-    if (values[period] !== original) offerExpenseFill(key, period);
+    updateDirty();
   };
   input.onkeydown = event => {
-    if (event.key === "Enter" && input.reportValidity()) {
-      event.preventDefault();
-      let nextRow = cell.parentElement.nextElementSibling;
-      if (nextRow?.classList.contains("annual")) nextRow = nextRow.nextElementSibling;
-      const next = nextRow?.cells[cell.cellIndex]?.querySelector("input");
-      if (next) next.focus();
-      else input.blur();
+    if (event.isComposing) return;
+    if (event.key === "Enter") event.preventDefault();
+    if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    if (event.key === "Enter") {
+      if (input.readOnly) return startEdit();
+      if (!input.reportValidity()) return;
+      finishEdit();
+    } else if (!input.readOnly) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        input.readOnly = true;
+        applyCell(input, original);
+        updateTotals();
+        updateDirty();
+      }
+      return;
     }
+    navigateCell(event, cell);
   };
-  cell.append(input);
   return cell;
 }
 
@@ -387,6 +528,7 @@ function draw(calculated = distribute(report.rows, report.plan.categories)) {
   }
   categories.forEach((category, i) => {
     const th = el("th", "", category.border ? "income thick" : "income");
+    th.classList.toggle("unsaved", JSON.stringify(category) !== JSON.stringify(saved.categories[i]));
     const button = el("button", category.name, "edit");
     button.title = "Изменить категорию: " + category.name;
     button.onclick = () => edit(i);
@@ -518,12 +660,12 @@ function preview() {
 
 function applyCategory() {
   $("category").close();
-  markChanged();
   draw();
+  updateDirty();
   if ($("askAgain").checked) setSkipPrompt(false);
   if (!skipPrompt) {
     $("saveMessage").textContent = "Будут сохранены все изменения категорий за " + report.year + " год" +
-      (valuesChanged ? " и введённые вручную суммы." : ".");
+      (editedOn ? " и введённые вручную суммы." : ".");
     $("skipPrompt").checked = false;
     $("savePrompt").returnValue = "";
     $("savePrompt").showModal();
@@ -666,6 +808,7 @@ $("filters").onsubmit = event => {
 $("today").onclick = () => { if ($("year").reportValidity()) load("today"); };
 $("addCategory").onclick = () => edit();
 $("save").onclick = save;
+$("export").onclick = exportExcel;
 window.addEventListener("beforeunload", event => {
   if (!dirty) return;
   event.preventDefault();
