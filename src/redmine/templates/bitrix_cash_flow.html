@@ -9,7 +9,7 @@
   <style>
 __BITRIX_TOP_NAV_CSS__
   </style>
-  <script type="module" src="/static/bdds.js?v=6"></script>
+  <script type="module" src="/static/bdds.js?v=7"></script>
 </head>
 <body>
   <main>
@@ -25,9 +25,9 @@ __BITRIX_TOP_NAV__
     </div>
     <form id="filters">
       <label>Год<input type="number" id="year" required min="2000" max="2100"></label>
-      <label>Дата среза<select id="snapshot"></select></label>
+      <label>Дата среза<select id="snapshot"><option value="today">На сегодня</option></select></label>
       <button class="button" type="submit">Показать</button>
-      <button class="button" id="today" type="button">На сегодня</button>
+      <button class="button" id="today" type="button" hidden>На сегодня</button>
       <button class="button primary" id="addCategory" type="button" disabled>+ Категория доходов</button>
       <button class="button" id="export" type="button" disabled>Экспорт в Excel</button>
       <div class="save-group">

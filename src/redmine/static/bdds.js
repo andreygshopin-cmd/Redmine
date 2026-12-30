@@ -1019,4 +1019,4 @@ window.addEventListener("beforeunload", event => {
   event.preventDefault();
   event.returnValue = "";
 });
-load();
+load("today");

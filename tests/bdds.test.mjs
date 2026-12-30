@@ -147,7 +147,7 @@ async function openBudget(t, categories = [], rows = [a,b]) {
       Object.assign(plan,payload,{revision:plan.revision+1});
       return route.fulfill({json:{revision:plan.revision}});
     }
-    const current = searchParams.has("current");
+    const current = searchParams.get("current") === "true";
     const today = "2026-12-29", snapshot = "2026-12-26";
     return route.fulfill({json:{year:2026,dates:[snapshot],today,as_of:current?today:snapshot,current,snapshot,
       server_time:"2026-12-29T19:58:00Z",timezone:"Europe/Samara",edit_token:current?"today-view":undefined,
@@ -158,8 +158,34 @@ async function openBudget(t, categories = [], rows = [a,b]) {
   return {page,errors,writes,exported};
 }
 
+async function showArchive(page) {
+  await page.selectOption("#snapshot","2026-12-26");
+  await page.click("#filters [type=submit]");
+  await page.waitForSelector("#version .archive");
+}
+
+test("BDDS: opens on today, allows read-only snapshots and resets to today on reload", {skip:!chromium}, async t => {
+  const {page,errors,writes} = await openBudget(t);
+  async function checkToday() {
+    await page.waitForSelector("#amount-credit-1");
+    assert.equal(await page.inputValue("#snapshot"),"today");
+    assert.equal(await page.isVisible("#today"),false);
+    assert.match(await page.innerText("#version"),/на 29\.12\.2026/);
+    assert.match(await page.innerText("#periodTitle"),/Срез счетов: 26\.12\.2026/);
+  }
+  await checkToday();
+  await showArchive(page);
+  assert.equal(await page.locator("#budget textarea").count(),0);
+  assert.match(await page.innerText("#version"),/на 26\.12\.2026/);
+  await page.reload();
+  await checkToday();
+  assert.deepEqual(writes,[]);
+  assert.deepEqual(errors,[]);
+});
+
 test("BDDS: historical view, picker, category changes, current version and persistence", {skip:!chromium}, async t => {
   const {page,errors,writes} = await openBudget(t);
+  await showArchive(page);
   assert.equal(await page.locator("#budget tbody tr").count(),15);
   assert.deepEqual((await page.locator("#budget tbody th").allTextContents()).slice(-3),["Декабрь","Итого за год","2027"]);
   assert.equal(await page.locator("#budget textarea").count(),0);
@@ -306,8 +332,6 @@ test("BDDS: insert, move and save categories, remember the prompt setting and pr
   await page.click("#savePrompt [value=save]");
   await page.getByText("Сохранено",{exact:true}).waitFor();
   assert.deepEqual(writes[1].categories.map(c => c.name),["Конец","КОТ","Сервис"]);
-  await page.click("#today");
-  await page.waitForSelector("#budget textarea");
   const salary = page.getByLabel("Январь: з/п");
   await salary.dblclick();
   await salary.fill("-1,23456789");
@@ -332,8 +356,6 @@ test("BDDS: offer to repeat only monthly expenses through December, with replace
     if (accept) await dialog.accept();
     else await dialog.dismiss();
   });
-  await page.click("#today");
-  await page.waitForSelector("#budget textarea");
   async function enter(label, value) {
     const input = page.getByLabel(label,{exact:true});
     await input.press("Enter");
@@ -386,7 +408,6 @@ async function pasteText(field, text) {
 
 test("BDDS: excess decimal places in an Excel block are truncated without losing comments or undo", {skip:!chromium}, async t => {
   const {page,errors,writes} = await openBudget(t);
-  await page.click("#today");
   const field = page.locator("#amount-unplanned-11");
   await field.click();
   await pasteText(field,"-1,2345678999 //План 0,123456789\t2.999999999\r\n0,000000009\t-0,000000019\r\n");
@@ -415,10 +436,8 @@ test("BDDS: Excel paste from active cell is atomic, respects units, and never fi
     await field.focus();
     await pasteText(field, text);
   }
-  assert.equal(await page.locator("#amount-credit-1").count(),0);
+  assert.equal(await page.locator("#amount-credit-1").count(),1);
   assert.equal(await page.isDisabled("#save"),true);
-  await page.click("#today");
-  await page.waitForSelector("#budget textarea");
   await page.press("#amount-credit-1","Enter");
   await page.fill("#amount-credit-1","1,25");
   await page.press("#amount-deposit-3","Enter");
@@ -457,6 +476,7 @@ test("BDDS: Excel paste from active cell is atomic, respects units, and never fi
   assert.deepEqual(prompts,[]);
   await page.reload();
   await page.waitForSelector("#budget tbody");
+  await showArchive(page);
   assert.match(await page.getAttribute("#budget td.commented","title"),/остаток/);
   assert.equal(await page.locator("#budget textarea").count(),0);
   await page.click("#today");
@@ -468,7 +488,6 @@ test("BDDS: Excel paste from active cell is atomic, respects units, and never fi
 
 test("BDDS: arrows select across totals, Enter and double click edit; Escape restores saved comments", {skip:!chromium}, async t => {
   const {page,errors,writes} = await openBudget(t);
-  await page.click("#today");
   const field = page.locator("#amount-sber-1");
   await field.click();
   assert.equal(await field.isEditable(),false);
@@ -523,7 +542,6 @@ test("BDDS: arrows select across totals, Enter and double click edit; Escape res
 
 test("BDDS: typing over a selected amount preserves the first digit and the comment", {skip:!chromium}, async t => {
   const {page,errors,writes} = await openBudget(t);
-  await page.click("#today");
   const field = page.locator("#amount-credit-1");
   await field.click();
   await page.keyboard.type("12,5");
@@ -555,7 +573,6 @@ test("BDDS: typing over a selected amount preserves the first digit and the comm
 
 test("BDDS: arrows commit direct number entry but keep invalid edits and explicit text editing in place", {skip:!chromium}, async t => {
   const {page,errors,writes} = await openBudget(t);
-  await page.click("#today");
   const field = page.locator("#amount-sber-1");
   await field.click();
   await page.keyboard.type("12,5");
@@ -592,7 +609,6 @@ test("BDDS: Shift selects a reversible range, paste fills all cells and Del clea
   const {page,errors,writes} = await openBudget(t);
   const prompts = [];
   page.on("dialog", async d => { prompts.push(d.message()); await d.dismiss(); });
-  await page.click("#today");
   const start = page.locator("#amount-salary-1");
   const end = page.locator("#amount-overtime-2");
   const selected = () => page.locator("#budget td.selected textarea").evaluateAll(fields => fields.map(e => e.id));
@@ -644,7 +660,6 @@ test("BDDS: Shift selects a reversible range, paste fills all cells and Del clea
 
 test("BDDS: Ctrl+C copies exact numbers for Excel and notes for pasting in another area", {skip:!chromium}, async t => {
   const {page,errors,writes} = await openBudget(t);
-  await page.click("#today");
   const first = page.locator("#amount-credit-1");
   await first.click();
   await pasteText(first,"1,23456789 //Аванс\t0\n\t-0,00000001 //Платёж\n");
@@ -687,7 +702,6 @@ test("BDDS: Ctrl+C copies exact numbers for Excel and notes for pasting in anoth
 
 test("BDDS: copying one value, blank rows and selected editor text", {skip:!chromium}, async t => {
   const {page,errors} = await openBudget(t);
-  await page.click("#today");
   const field = page.locator("#amount-credit-1");
   const copy = () => page.locator("#budget textarea:focus").evaluate(input => {
     const data = new DataTransfer();
@@ -710,7 +724,6 @@ test("BDDS: copying one value, blank rows and selected editor text", {skip:!chro
 
 test("BDDS: copy across totals skips calculated cells, without overwriting an absent balance", {skip:!chromium}, async t => {
   const {page,errors} = await openBudget(t);
-  await page.click("#today");
   await page.click("#amount-tax-12");
   await page.keyboard.type("-3");
   await page.keyboard.press("ArrowRight");
@@ -744,7 +757,6 @@ test("BDDS: copy across totals skips calculated cells, without overwriting an ab
 
 test("BDDS: selection skips calculated totals and never writes outside editable periods", {skip:!chromium}, async t => {
   const {page,errors} = await openBudget(t);
-  await page.click("#today");
   await page.click("#amount-tax-12");
   await page.keyboard.press("Shift+ArrowRight");
   assert.equal(await page.locator("td.selected").count(),2);
@@ -766,7 +778,6 @@ test("BDDS: selection skips calculated totals and never writes outside editable 
 test("BDDS: Ctrl+Z restores ranges, precision, comments, totals and saved state one action at a time", {skip:!chromium}, async t => {
   const {page,errors,writes} = await openBudget(t);
   const first = page.locator("#amount-credit-1"), last = page.locator("#amount-deposit-2");
-  await page.click("#today");
   await first.click();
   await pasteText(first,"1,23456789 //Аванс\t0\n\t-0,1 //Комиссия");
   await page.click("#save");
@@ -808,7 +819,6 @@ test("BDDS: Ctrl+Z restores ranges, precision, comments, totals and saved state 
 
 test("BDDS: Undo reverses typing, autofill, category changes and pasting into an open cell", {skip:!chromium}, async t => {
   const {page,errors,writes} = await openBudget(t);
-  await page.click("#today");
   const expense = page.locator("#amount-salary-10");
   await expense.click();
   await page.keyboard.type("-3,2");
@@ -854,7 +864,6 @@ test("BDDS: Undo reverses typing, autofill, category changes and pasting into an
 
 test("BDDS: Ctrl+Y replays range paste and deletion in order, preserving notes, precision and totals", {skip:!chromium}, async t => {
   const {page,errors,writes} = await openBudget(t);
-  await page.click("#today");
   const first = page.locator("#amount-credit-1"), last = page.locator("#amount-deposit-2");
   await first.click();
   await pasteText(first,"1,23456789 //Аванс\t0\n\t-0,1 //Комиссия");
@@ -891,7 +900,6 @@ test("BDDS: Ctrl+Y replays range paste and deletion in order, preserving notes, 
 
 test("BDDS: redo works after undoing active input; only a new change discards redo", {skip:!chromium}, async t => {
   const {page,errors} = await openBudget(t);
-  await page.click("#today");
   const field = page.locator("#amount-credit-1");
   await field.click();
   await page.keyboard.type("12,5");
@@ -922,7 +930,6 @@ test("BDDS: redo restores autofill and categories without prompting or saving", 
   const {page,errors,writes} = await openBudget(t);
   const prompts = [];
   page.on("dialog", async dialog => { prompts.push(dialog.message()); await dialog.accept(); });
-  await page.click("#today");
   await page.click("#amount-salary-10");
   await page.keyboard.type("-3,2");
   await page.keyboard.press("Enter");
@@ -947,8 +954,7 @@ test("BDDS: redo restores autofill and categories without prompting or saving", 
 
 test("BDDS: failed save keeps the undo stack and undo across midnight preserves the actual edit date", {skip:!chromium}, async t => {
   const {page,errors,writes} = await openBudget(t);
-  await page.clock.install({time:new Date("2026-12-29T19:58:00Z")});
-  await page.click("#today");
+  await page.clock.install();
   const field = page.locator("#amount-credit-1");
   await field.click();
   await pasteText(field,"1 //Вчера\t2");
@@ -970,8 +976,7 @@ test("BDDS: failed save keeps the undo stack and undo across midnight preserves 
 
 test("BDDS: export includes the current draft; edits across midnight keep both versions", {skip:!chromium}, async t => {
   const {page,errors,writes,exported} = await openBudget(t,[category("КОТ")]);
-  await page.clock.install({time:new Date("2026-12-29T19:58:00Z")});
-  await page.click("#today");
+  await page.clock.install();
   const field = page.locator("#amount-credit-1");
   await field.press("Enter");
   await field.fill("2 //Вчера");
