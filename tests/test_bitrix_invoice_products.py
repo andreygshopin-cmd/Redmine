@@ -137,6 +137,8 @@ def test_bdds_versioned_amounts_and_annual_categories(invoices, monkeypatch):
     initial = invoices.get(base).json()
     assert initial["year"] == 2026 and initial["snapshot"] == "2026-12-26"
     assert initial["plan"]["revision"] == 0
+    assert initial["columns"]["expenses"]["unplanned"] == "HR/ PR, неплановые"
+    assert initial["columns"]["expenses"]["hr"] == "Бонусы, премии"
     values = initial["plan"]["values"]
     assert len(values["sber"]) == len(values["raiff"]) == 13
     assert all(len(values[k]) == 14 for k in flow.EXPENSES | flow.FINANCE)
@@ -232,6 +234,7 @@ def test_bdds_excel_numeric_values_and_comments(invoices, monkeypatch):
     api = "/api/bitrix/bdds/export"
     rows = [[None] * 15 for _ in range(15)]
     rows[1][0] = rows[13][0] = 123456789
+    rows[1][6:8] = [-100000000, -200000000]
     rows[1][-1] = 1
     rows[1][-3] = 200000000
     data = {"year": 2026, "snapshot": "2026-12-26", "as_of": "2026-12-29",
@@ -244,6 +247,8 @@ def test_bdds_excel_numeric_values_and_comments(invoices, monkeypatch):
     assert sheet["B4"].value == "=1+1" and sheet["B4"].data_type == "s"
     assert sheet["B6"].border.right.style == "medium"
     assert sheet["B6"].value == sheet["B18"].value == 1.23456789
+    assert (sheet["H4"].value, sheet["H6"].value) == ("HR/ PR, неплановые", -1)
+    assert (sheet["I4"].value, sheet["I6"].value) == ("Бонусы, премии", -2)
     assert sheet["N6"].value == 2 and sheet["N6"].comment.text == "Сальдо"
     assert sheet["C19"].comment.text == "Будущий год" and sheet["C18"].comment is None
     assert sheet["L5"].comment.text == "Налог"

@@ -22,7 +22,7 @@ TEMPLATE = Path(__file__).with_name("templates") / "bitrix_cash_flow.html"
 FINANCE = {"credit": "Кредиты", "deposit": "Депозиты"}
 EXPENSES = {
     "salary": "з/п", "overtime": "переработки", "planned": "плановые",
-    "unplanned": "неплановые", "hr": "HR/ PR, бонусы", "fund": "НВФ СМС",
+    "unplanned": "HR/ PR, неплановые", "hr": "Бонусы, премии", "fund": "НВФ СМС",
     "interest": "% по кредиту", "tax": "НДС и др. налоги",
 }
 BALANCES = {"sber": "Сбер", "raiff": "Райф"}

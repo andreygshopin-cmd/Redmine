@@ -6,8 +6,8 @@ import {annualTotals, calculatePeriods, distribute, editAmount, excelRange, inco
 
 const columns = {
   finance: {credit: "Кредиты", deposit: "Депозиты"},
-  expenses: {salary: "з/п", overtime: "переработки", planned: "плановые", unplanned: "неплановые",
-    hr: "HR/ PR, бонусы", fund: "НВФ СМС", interest: "% по кредиту", tax: "НДС и др. налоги"},
+  expenses: {salary: "з/п", overtime: "переработки", planned: "плановые", unplanned: "HR/ PR, неплановые",
+    hr: "Бонусы, премии", fund: "НВФ СМС", interest: "% по кредиту", tax: "НДС и др. налоги"},
   balances: {sber: "Сбер", raiff: "Райф"}
 };
 const empty = () => Object.fromEntries(Object.keys({...columns.finance, ...columns.expenses, ...columns.balances})
