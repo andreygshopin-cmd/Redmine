@@ -1,4 +1,4 @@
-import {annualTotals, calculatePeriods, distribute, editAmount, excelRange, incomeDetails, parseCellValue, parseRules, periodAmount, yearSum} from "./bdds-calc.js?v=4";
+import {annualTotals, calculatePeriods, distribute, editAmount, excelRange, incomeDetails, parseCellValue, parseRules, periodAmount, yearSum} from "./bdds-calc.js?v=5";
 
 const $ = id => document.getElementById(id);
 const money = new Intl.NumberFormat("ru-RU", {minimumFractionDigits: 2, maximumFractionDigits: 2});
@@ -213,7 +213,7 @@ async function exportExcel() {
     const manual = keys => Object.keys(keys).map(key =>
       period === "year" ? annual.amounts[key] : plan.values[key][period] ?? null);
     return [...allocation.income.map(amounts => periodAmount(amounts, period) || null),
-      ...manual(columns.finance), ...manual(columns.expenses), total, ...manual(columns.balances), check];
+      ...manual(columns.finance), ...manual(columns.fund), ...manual(columns.expenses), total, ...manual(columns.balances), check];
   });
   const as_of = editedOn || report.as_of;
   const payload = {year, snapshot, as_of, rows, comments: plan.comments, report_total: snapshot ? report.report_total : null,
@@ -791,7 +791,15 @@ function draw(calculated = distribute(report.rows, report.plan.categories)) {
   }
   function manualHeaders(title, fields, cls) {
     group(title, Object.keys(fields).length, cls);
-    Object.values(fields).forEach(name => labels.append(el("th", name)));
+    for (const [key, name] of Object.entries(fields)) {
+      const th = el("th", name, cls);
+      if (key === "interest" || key === "deposit_interest") {
+        th.classList.add("interest");
+        const [first, second] = name.split(" и ");
+        th.replaceChildren(first + " и ", el("span", second));
+      }
+      labels.append(th);
+    }
     labels.lastElementChild.classList.add("block-end");
   }
   group("Период, млн ₽", 0, "period");
@@ -812,7 +820,9 @@ function draw(calculated = distribute(report.rows, report.plan.categories)) {
     th.append(button);
     labels.append(th);
   });
+  labels.lastElementChild.classList.add("block-end");
   manualHeaders("Финансы", columns.finance);
+  group(columns.fund.fund, 0, "fund");
   manualHeaders("Расходы", columns.expenses, "expense");
   group("Итого");
   manualHeaders("Остатки на счетах", columns.balances, "balance");
@@ -842,9 +852,11 @@ function draw(calculated = distribute(report.rows, report.plan.categories)) {
       const keys = Object.keys(fields);
       keys.forEach((key, index) => tr.append(manualCell(key, p, label + ": " + fields[key], index === keys.length - 1)));
     }
+    tr.lastElementChild.classList.add("block-end");
     manual(columns.finance);
+    manual(columns.fund);
     manual(columns.expenses);
-    const total = el("td", "", "total"), check = el("td");
+    const total = el("td", "", "total block-end"), check = el("td");
     total.id = "total" + p;
     check.id = "check" + p;
     tr.append(total);

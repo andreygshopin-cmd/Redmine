@@ -24,9 +24,11 @@ FINANCE = {
     "credit": "Кредиты", "interest": "% по кредиту и возвратные выплаты",
     "deposit": "Депозиты", "deposit_interest": "% по депозиту и возврат средств",
 }
+FUND = {"fund": "НВФ СМС"}
 EXPENSES = {
+    "license": "Лиценз. платежи",
     "salary": "з/п", "overtime": "переработки", "planned": "плановые",
-    "unplanned": "HR/ PR, неплановые", "hr": "Бонусы, премии", "fund": "НВФ СМС",
+    "unplanned": "HR/ PR, неплановые", "hr": "Бонусы, премии",
     "tax": "НДС и др. налоги",
 }
 BALANCES = {"sber": "Сбер", "raiff": "Райф"}
@@ -61,13 +63,14 @@ class Category(BaseModel):
 
 
 Kopecks = Annotated[StrictInt, Field(ge=-99999999999999, le=99999999999999)]
-PERIODS = {key: 13 if key in BALANCES else 14 for key in FINANCE | EXPENSES | BALANCES}
-LEGACY_PERIODS = {key: size for key, size in PERIODS.items() if key != "deposit_interest"}
+PERIODS = {key: 13 if key in BALANCES else 14 for key in FINANCE | FUND | EXPENSES | BALANCES}
+PRE_LICENSE_PERIODS = {key: size for key, size in PERIODS.items() if key != "license"}
+LEGACY_PERIODS = {key: size for key, size in PRE_LICENSE_PERIODS.items() if key != "deposit_interest"}
 CELL_IDS = {f"{key}-{period}" for key, size in PERIODS.items() for period in range(size)}
 
 
 def _validate_amounts(values):
-    if {key: len(amounts) for key, amounts in values.items()} not in (PERIODS, LEGACY_PERIODS):
+    if {key: len(amounts) for key, amounts in values.items()} not in (PERIODS, PRE_LICENSE_PERIODS, LEGACY_PERIODS):
         raise ValueError("Неверный набор столбцов или периодов БДДС.")
     return values
 
@@ -230,16 +233,16 @@ def save_plan(year, plan, actor, as_of, signer):
             raise conflict
         # Older tabs do not send formulas. Preserve them on unchanged cells only.
         previous = {}
-        if any(version and ("formulas" not in version.model_fields_set or "deposit_interest" not in version.values)
-               for _, version in versions):
+        missing = set(PERIODS) - plan.values.keys() if plan.values is not None else set()
+        if missing or any(version and "formulas" not in version.model_fields_set for _, version in versions):
             previous = conn.scalar(select(plans.c.amounts).where(
                 plans.c.year == year, plans.c.amounts.is_not(None),
             ).order_by(plans.c.revision.desc()).limit(1)) or {}
-        if any(version and "deposit_interest" not in version.values for _, version in versions):
-            if "deposit_interest" in previous or any(
-                    "deposit_interest" in version.values or any(k.startswith("deposit_interest-") for k in version.comments)
-                    for _, version in versions):
-                raise HTTPException(409, "Набор столбцов БДДС изменился. Сохраните копию в Excel и обновите страницу.")
+        if missing.intersection(previous) or any(
+                version and (version.values.keys() != plan.values.keys() or
+                             any(cell.split("-")[0] in missing for cell in version.comments))
+                for _, version in versions):
+            raise HTTPException(409, "Набор столбцов БДДС изменился. Сохраните копию в Excel и обновите страницу.")
         try:
             for day, version in versions:
                 revision += 1
@@ -300,7 +303,7 @@ def cash_flow(year, captured_for_date, current):
         "snapshot": snapshot, "as_of": as_of, "today": today, "current": current or not snapshot,
         "portal": db.config.bitrixPortalUrl.rstrip("/"),
         "rows": rows, "report_total": _kopecks(summary["totals"]["year_total"]),
-        "columns": {"finance": FINANCE, "expenses": EXPENSES, "balances": BALANCES},
+        "columns": {"finance": FINANCE, "fund": FUND, "expenses": EXPENSES, "balances": BALANCES},
         "plan": read_plan(year, as_of),
     }
 
@@ -321,13 +324,19 @@ class CashExport(BaseModel):
 
     @model_validator(mode="after")
     def check_columns(self):
-        size = len(self.categories) + len(FINANCE) + len(EXPENSES) + len(BALANCES) + 2
-        if all(len(row) == size - 1 for row in self.rows):
+        size = len(self.categories) + len(PERIODS) + 2
+        if all(len(row) == size - 2 for row in self.rows):
             # Previous tabs exported loan interest immediately before tax.
             first = len(self.categories)
             for row in self.rows:
                 row.insert(first + 1, row.pop(first + 8))
                 row.insert(first + 3, None)
+        if all(len(row) == size - 1 for row in self.rows):
+            # Before license payments, fund was the penultimate expense (before tax).
+            first = len(self.categories) + len(FINANCE)
+            for row in self.rows:
+                row.insert(first, row.pop(first + 5))
+                row.insert(first + 1, None)
         if any(len(row) != size for row in self.rows):
             raise ValueError("Неверное количество столбцов БДДС.")
         return self
@@ -348,20 +357,24 @@ def export_cash_flow(data: CashExport):
     sheet.column_dimensions["A"].width = 19
     count = len(data.rows[0]) + 1
     total_col = count - len(BALANCES) - 1
+    income_end = 1 + len(data.categories)
+    finance_end = income_end + len(FINANCE)
+    fund_end = finance_end + len(FUND)
+    interest_cols = {i for i, key in enumerate(FINANCE, income_end + 1) if key in ("interest", "deposit_interest")}
     edges = {i for i, c in enumerate(data.categories, 2) if c.border}
-    edges.update((1 + len(data.categories) + len(FINANCE), total_col - 1, count - 1))
+    edges.update((1, income_end, finance_end, fund_end, total_col - 1, total_col, count - 1))
     thin = Side(style="thin", color="C8D9E2")
     thick = Side(style="medium", color="A1B9CA")
 
-    def write(r, c, value, bg="FFFFFF", fg="16324A", bold=False):
+    def write(r, c, value, bg="FFFFFF", fg="16324A", bold=False, end_col=None):
         cell = sheet.cell(r, c, value)
         if isinstance(value, str):
             cell.data_type = "s"
         elif value is not None:
             cell.number_format = '#,##0.0;-#,##0.0;0.0'
         cell.border = Border(left=thin, top=thick if r == 18 else thin, bottom=thick if r == 5 else thin,
-                             right=thick if c in edges else thin)
-        cell.font = Font(name="Calibri", size=11, bold=bold, color=fg)
+                             right=thick if 3 <= r <= 19 and (end_col or c) in edges else thin)
+        cell.font = Font(name="Calibri", size=9 if r == 4 and c in interest_cols else 11, bold=bold, color=fg)
         cell.fill = PatternFill("solid", fgColor=bg)
         cell.alignment = Alignment(horizontal="center" if r in (3, 4) else "left" if c == 1 else "right",
                                    vertical="center", wrap_text=r == 4)
@@ -375,7 +388,7 @@ def export_cash_flow(data: CashExport):
     col = 1
     for label, names in [
         ("Период", None), ("Доходы", [c.name for c in data.categories]),
-        ("Финансы", list(FINANCE.values())), ("Расходы", list(EXPENSES.values())),
+        ("Финансы", list(FINANCE.values())), (FUND["fund"], None), ("Расходы", list(EXPENSES.values())),
         ("Итого", None), ("Остатки на счетах", list(BALANCES.values())), ("Проверка", None),
     ]:
         if names == []:
@@ -383,12 +396,13 @@ def export_cash_flow(data: CashExport):
         width = len(names) if names else 1
         if width > 1 or names is None:
             sheet.merge_cells(start_row=3, start_column=col, end_row=3 if names else 4, end_column=col + width - 1)
-        write(3, col, label, "166F77" if label == "Доходы" else "375D77", "FFFFFF", True)
+        write(3, col, label, "166F77" if label == "Доходы" else "375D77", "FFFFFF", True, end_col=col + width - 1)
         for i, name in enumerate(names or [], col):
             write(4, i, name, "E0F3F1" if label == "Доходы" else "EFF5F8", bold=True)
         col += width
     for c in range(2, count + 1):
-        sheet.column_dimensions[get_column_letter(c)].width = 21 if c <= len(data.categories) + 1 else 15
+        width = 21 if c <= income_end or c in interest_cols else 15
+        sheet.column_dimensions[get_column_letter(c)].width = 11 if fund_end < c < total_col else width
     labels = [str(data.year - 1), "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль",
               "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь", "Итого за год", str(data.year + 1)]
     for r, (label, row) in enumerate(zip(labels, data.rows), 5):

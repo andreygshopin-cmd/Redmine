@@ -70,14 +70,22 @@ th, td {
 #budget thead th { text-align: center; font-size: 12px; white-space: normal; }
 #budget thead tr:first-child th { background: var(--blue); color: white; padding: 6px 4px; }
 #budget thead tr:first-child .income { background: #166f77; }
+#budget thead tr:first-child .fund { background: #2b6276; }
 #budget thead tr:first-child .expense { background: #53687b; }
 #budget thead tr:first-child .balance { background: #254560; }
 #budget thead tr:nth-child(2) th { background: var(--pale); max-width: 10ch; overflow-wrap: anywhere; hyphens: auto; }
+#budget thead tr:nth-child(2) th.interest {
+  font-size: 10px; line-height: 1.3; white-space: nowrap; max-width: none; hyphens: none;
+}
+#budget th.interest span { display: block; }
+#budget thead tr:nth-child(2) th.expense { max-width: 8ch; font-size: 11px; }
 #budget thead tr:nth-child(2) .income { background: #e0f3f1; }
 #budget .period { position: sticky; left: 0; z-index: 1; background: #f3f7fa; text-align: left; padding-inline: 7px; }
 #budget .edit { text-decoration: underline dotted; text-underline-offset: 2px; font-weight: 600; max-width: 11ch; overflow-wrap: anywhere; }
 #budget .edit:hover { color: #006975; }
-#budget .thick, #budget .block-end { border-right: var(--section-border); }
+#budget thead tr:first-child th:not(:last-child), #budget .period, #budget .thick, #budget .block-end {
+  border-right: var(--section-border);
+}
 #budget td { min-width: 6ch; }
 #budget td.amount { padding: 0; }
 #budget textarea {

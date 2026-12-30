@@ -171,7 +171,7 @@ export function incomeDetails(sources, period) {
 export function calculatePeriods(income, values, columns) {
   const group = (keys, period) => sum(Object.keys(keys).map(key => values[key][period]));
   return income.map((amount, p) => {
-    const total = amount + group(columns.finance, p) + group(columns.expenses, p);
+    const total = amount + group(columns.finance, p) + group(columns.fund, p) + group(columns.expenses, p);
     const check = p > 0 && p <= 12
       ? group(columns.balances, p - 1) + total - group(columns.balances, p)
       : null;
