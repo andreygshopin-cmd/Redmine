@@ -118,7 +118,8 @@ catch (error) { if (error.code !== "MODULE_NOT_FOUND") throw error; }
 async function openBudget(t, categories = [], rows = [a,b]) {
   const browser = await chromium.launch({channel:"chrome"});
   t.after(() => browser.close());
-  const page = await browser.newPage({offline:true,viewport:{width:1366,height:800}});
+  const context = await browser.newContext({offline:true,viewport:{width:1366,height:800}});
+  const page = await context.newPage();
   const errors = [], writes = [], exported = [];
   page.on("pageerror", e => errors.push(e.message));
   page.setDefaultTimeout(5000);
@@ -371,6 +372,14 @@ test("BDDS: offer to repeat only monthly expenses through December, with replace
   assert.deepEqual(errors,[]);
 });
 
+async function pasteText(field, text) {
+  await field.evaluate((input, value) => {
+    const data = new DataTransfer();
+    data.setData("text/plain",value);
+    input.dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:data}));
+  },text);
+}
+
 test("BDDS: Excel paste from active cell is atomic, respects units, and never fills unrelated months", {skip:!chromium}, async t => {
   const {page,errors,writes} = await openBudget(t,[category("Категория")]);
   const prompts = [];
@@ -378,11 +387,7 @@ test("BDDS: Excel paste from active cell is atomic, respects units, and never fi
   async function paste(id, text) {
     const field = page.locator("#amount-" + id);
     await field.focus();
-    await field.evaluate((input, value) => {
-      const data = new DataTransfer();
-      data.setData("text/plain",value);
-      input.dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:data}));
-    },text);
+    await pasteText(field, text);
   }
   assert.equal(await page.locator("#amount-credit-1").count(),0);
   assert.equal(await page.isDisabled("#save"),true);
@@ -519,6 +524,116 @@ test("BDDS: typing over a selected amount preserves the first digit and the comm
   assert.equal(writes[0].values.credit[1],75000000);
   assert.equal(writes[0].comments["credit-1"],"Аванс");
   assert.equal(writes[0].values.salary[12],-325000000);
+  assert.deepEqual(errors,[]);
+});
+
+test("BDDS: arrows commit direct number entry but keep invalid edits and explicit text editing in place", {skip:!chromium}, async t => {
+  const {page,errors,writes} = await openBudget(t);
+  await page.click("#today");
+  const field = page.locator("#amount-sber-1");
+  await field.click();
+  await page.keyboard.type("12,5");
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await page.evaluate(() => document.activeElement.id),"amount-raiff-1");
+  assert.equal(await field.isEditable(),false);
+  assert.equal(await field.inputValue(),"12,5");
+  assert.deepEqual(await field.evaluate(e => [
+    getComputedStyle(e.parentElement).backgroundColor, getComputedStyle(e.parentElement).borderBottomWidth,
+    getComputedStyle(e).boxShadow
+  ]),["rgb(255, 248, 235)","1px","none"]);
+  await page.keyboard.type("-");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await page.evaluate(() => document.activeElement.id),"amount-raiff-1");
+  await page.keyboard.type("2");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.type("8");
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await page.evaluate(() => document.activeElement.id),"amount-tax-1");
+  await field.dblclick();
+  await field.fill("8 //Аванс");
+  await field.press("ArrowLeft");
+  assert.equal(await field.isEditable(),true);
+  await field.press("Enter");
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.equal(writes[0].values.sber[1],800000000);
+  assert.equal(writes[0].values.raiff[1],-200000000);
+  assert.equal(writes[0].comments["sber-1"],"Аванс");
+  assert.deepEqual(errors,[]);
+});
+
+test("BDDS: Shift selects a reversible range, paste fills all cells and Del clears only selected cells", {skip:!chromium}, async t => {
+  const {page,errors,writes} = await openBudget(t);
+  const prompts = [];
+  page.on("dialog", async d => { prompts.push(d.message()); await d.dismiss(); });
+  await page.click("#today");
+  const start = page.locator("#amount-salary-1");
+  const end = page.locator("#amount-overtime-2");
+  const selected = () => page.locator("#budget td.selected textarea").evaluateAll(fields => fields.map(e => e.id));
+  await end.click();
+  await page.keyboard.press("Shift+ArrowUp");
+  await page.keyboard.press("Shift+ArrowLeft");
+  assert.deepEqual(await selected(),["amount-salary-1","amount-overtime-1","amount-salary-2","amount-overtime-2"]);
+  await pasteText(page.locator("#budget textarea:focus"),"-1,5 //план\r\n");
+  assert.equal(await page.locator("td.commented.unsaved").count(),4);
+  assert.equal(await page.innerText("#total1"),"-3,0");
+  assert.equal(await page.innerText("#total2"),"-3,0");
+  await page.keyboard.press("Shift+ArrowRight");
+  assert.deepEqual(await selected(),["amount-overtime-1","amount-overtime-2"]);
+  await page.keyboard.press("Delete");
+  assert.equal(await page.locator("td.commented.unsaved").count(),2);
+  assert.equal(await page.innerText("#total1"),"-1,5");
+  await page.keyboard.press("Escape");
+  assert.deepEqual(await selected(),[]);
+  await start.click();
+  await end.click({modifiers:["Shift"]});
+  assert.equal((await selected()).length,4);
+  const other = await page.context().newPage();
+  await other.bringToFront();
+  await page.bringToFront();
+  assert.equal((await selected()).length,4);
+  await pasteText(page.locator("#budget textarea:focus"),"8\t7");
+  assert.match(await page.innerText("#error"),/не совпадает/);
+  assert.equal(await start.inputValue(),"-1,5");
+  await pasteText(page.locator("#budget textarea:focus"),"-1\t-2\n-3\tтекст");
+  assert.match(await page.innerText("#error"),/Ничего не вставлено/);
+  assert.equal(await start.inputValue(),"-1,5");
+  await pasteText(page.locator("#budget textarea:focus"),"-1\t-2\n-3\t-4");
+  assert.equal(await start.inputValue(),"-1,0");
+  assert.equal(await end.inputValue(),"-4,0");
+  await page.keyboard.press("ArrowRight");
+  assert.deepEqual(await selected(),[]);
+  await start.click();
+  await page.keyboard.press("Delete");
+  assert.equal(await start.inputValue(),"");
+  assert.equal(await end.inputValue(),"-4,0");
+  await page.click("#save");
+  await page.getByText("Сохранено",{exact:true}).waitFor();
+  assert.deepEqual(writes[0].values.salary.slice(1,3),[null,-300000000]);
+  assert.deepEqual(writes[0].values.overtime.slice(1,3),[-200000000,-400000000]);
+  assert.deepEqual(writes[0].comments,{});
+  assert.deepEqual(prompts,[]);
+  assert.deepEqual(errors,[]);
+});
+
+test("BDDS: selection skips calculated totals and never writes outside editable periods", {skip:!chromium}, async t => {
+  const {page,errors} = await openBudget(t);
+  await page.click("#today");
+  await page.click("#amount-tax-12");
+  await page.keyboard.press("Shift+ArrowRight");
+  assert.equal(await page.locator("td.selected").count(),2);
+  await pasteText(page.locator("#budget textarea:focus"),"3");
+  assert.equal(await page.innerText("#total12"),"3,0");
+  assert.equal(await page.inputValue("#amount-sber-12"),"3,0");
+  await page.click("#amount-credit-12");
+  await page.keyboard.press("Shift+ArrowDown");
+  await pasteText(page.locator("#budget textarea:focus"),"5");
+  assert.equal(await page.innerText("#annual-credit"),"5,0");
+  assert.equal(await page.inputValue("#amount-credit-13"),"5,0");
+  await page.keyboard.press("Delete");
+  assert.equal(await page.innerText("#annual-credit"),"0,0");
+  assert.equal(await page.inputValue("#amount-credit-13"),"");
+  assert.equal(await page.innerText("#total12"),"3,0");
   assert.deepEqual(errors,[]);
 });
 

@@ -275,21 +275,68 @@ function applyCell(input, {amount, comment}) {
   updateCell(input, input.readOnly);
 }
 
+let selection = null;
+
+function clearSelection() {
+  if (!selection) return;
+  for (const field of selection.rows.flat()) field.parentElement.classList.remove("selected");
+  selection = null;
+}
+
+function focusCell(next, extend) {
+  const anchor = selection?.anchor || document.activeElement;
+  clearSelection();
+  next.focus({preventScroll: true});
+  next.scrollIntoView({block: "nearest", inline: "nearest"});
+  if (!extend || anchor === next || !anchor.matches("#budget textarea")) return;
+  const first = anchor.closest("td"), last = next.closest("td");
+  const top = first.parentElement.sectionRowIndex, bottom = last.parentElement.sectionRowIndex;
+  const left = Math.min(first.cellIndex, last.cellIndex), right = Math.max(first.cellIndex, last.cellIndex);
+  const body = first.closest("tbody");
+  const rows = [];
+  // Keep the original anchor when reversing direction. Totals have no input.
+  for (let r = Math.min(top, bottom); r <= Math.max(top, bottom); r++) {
+    const row = [];
+    for (let c = left; c <= right; c++) {
+      const cell = body.rows[r].cells[c];
+      const field = cell.querySelector("textarea");
+      if (!field) continue;
+      cell.classList.add("selected");
+      row.push(field);
+    }
+    if (row.length) rows.push(row);
+  }
+  selection = {anchor, rows};
+}
+
+function deleteSelection(input) {
+  const fields = selection ? selection.rows.flat() : [input];
+  for (const field of fields) applyCell(field, {amount: null, comment: ""});
+  $("error").textContent = "";
+  updateTotals();
+  updateDirty();
+}
+
 function pasteRange(input, text) {
   const rows = excelRange(text);
   const start = input.closest("td");
   const body = start.closest("tbody");
   const changes = [];
-  // Follow the visible grid, including the read-only total column and annual row.
-  for (const [dy, row] of rows.entries()) {
-    const targetRow = body.rows[start.parentElement.sectionRowIndex + dy];
-    for (const [dx, raw] of row.entries()) {
-      const target = targetRow?.cells[start.cellIndex + dx]?.querySelector("textarea");
+  const range = selection?.rows;
+  const single = rows.length === 1 && rows[0].length === 1;
+  if (range && !single && (range.length !== rows.length || range.some(row => row.length !== rows[0].length))) {
+    throw new Error("Размер скопированного блока не совпадает с выделением. Выделите одну ячейку или диапазон того же размера.");
+  }
+  // With no explicit range, retain the Excel block's offsets in the visible grid.
+  for (const [dy, row] of (range || rows).entries()) {
+    for (let dx = 0; dx < row.length; dx++) {
+      const target = range ? range[dy][dx] :
+        body.rows[start.parentElement.sectionRowIndex + dy]?.cells[start.cellIndex + dx]?.querySelector("textarea");
       if (!target) {
         throw new Error("Диапазон выходит за пределы редактируемых ячеек. Проверьте строки и столбцы итогов.");
       }
       try {
-        changes.push({target, value: parseCell(raw)});
+        changes.push({target, value: parseCell(single ? rows[0][0] : rows[dy][dx])});
       } catch (error) {
         throw new Error(target.getAttribute("aria-label") + ". " + error.message);
       }
@@ -303,7 +350,7 @@ function pasteRange(input, text) {
     }
   }
   updateTotals();
-  updateDirty("Вставлено: " + rows.length + " × " + rows[0].length + ". Нажмите «Сохранить».");
+  updateDirty("Заполнено ячеек: " + changes.length + ". Нажмите «Сохранить».");
   return changes.length;
 }
 
@@ -333,20 +380,17 @@ function offerExpenseFill(key, period) {
   updateDirty("Расходы заполнены до декабря. Нажмите «Сохранить».");
 }
 
+const directions = {ArrowUp: [-1, 0], ArrowDown: [1, 0], Enter: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1]};
+
 function navigateCell(event, cell) {
-  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
-  const directions = {ArrowUp: [-1, 0], ArrowDown: [1, 0], Enter: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1]};
-  if (!Object.hasOwn(directions, event.key)) return;
-  event.preventDefault();
-  if (!event.target.reportValidity()) return;
   const [dy, dx] = directions[event.key];
+  if (!event.shiftKey) clearSelection();
   const rows = cell.closest("tbody").rows;
   let r = cell.parentElement.sectionRowIndex + dy, c = cell.cellIndex + dx;
   while (rows[r]?.cells[c]) {
     const next = rows[r].cells[c].querySelector("textarea");
     if (next) {
-      next.focus({preventScroll: true});
-      next.scrollIntoView({block: "nearest", inline: "nearest"});
+      focusCell(next, event.shiftKey);
       return;
     }
     r += dy;
@@ -386,13 +430,16 @@ function manualCell(key, period, label, end) {
   input.setAttribute("aria-description", "Начните вводить число для замены суммы или нажмите Enter для редактирования. Сумма в млн ₽, после // можно добавить комментарий.");
   cell.append(input);
   updateCell(input);
-  let original;
-  function startEdit() {
+  let original, typingNumber;
+  function startEdit(replaceNumber = false) {
     if (!input.readOnly) return;
+    clearSelection();
+    typingNumber = replaceNumber;
     original = {amount: values[period], comment: report.plan.comments[key + "-" + period] || ""};
     input.readOnly = false;
     input.value = editText(input);
-    input.select();
+    if (replaceNumber && original.comment) input.setSelectionRange(0, input.value.indexOf(" //"));
+    else input.select();
     input.scrollIntoView({block: "nearest", inline: "nearest"});
   }
   function finishEdit() {
@@ -401,8 +448,21 @@ function manualCell(key, period, label, end) {
     updateCell(input);
     if (values[period] !== original.amount) offerExpenseFill(key, period);
   }
-  input.ondblclick = startEdit;
-  input.onblur = finishEdit;
+  input.onmousedown = event => {
+    if (event.button !== 0 || !input.readOnly) return;
+    if (event.shiftKey && document.activeElement.matches("#budget textarea[readonly]")) {
+      event.preventDefault();
+      focusCell(input, true);
+    } else {
+      clearSelection();
+    }
+  };
+  input.ondblclick = () => startEdit();
+  input.onblur = event => {
+    // Keep the range when switching to another window to copy from Excel.
+    if (event.relatedTarget || document.hasFocus()) clearSelection();
+    finishEdit();
+  };
   input.onpaste = event => {
     const text = event.clipboardData.getData("text/plain");
     if (!input.readOnly && !/[\t\r\n]/.test(text)) return;
@@ -437,19 +497,18 @@ function manualCell(key, period, label, end) {
     if (event.key === "Enter") event.preventDefault();
     if (event.ctrlKey || event.altKey || event.metaKey) return;
     if (input.readOnly && /^[0-9.,+-]$/.test(event.key)) {
-      startEdit();
-      // Let the browser replace the selected number without overwriting the note.
-      if (original.comment) input.setSelectionRange(0, input.value.indexOf(" //"));
+      startEdit(true);
       return;
     }
-    if (event.shiftKey) return;
-    if (event.key === "Enter") {
-      if (input.readOnly) return startEdit();
-      if (!input.reportValidity()) return;
-      finishEdit();
-    } else if (!input.readOnly) {
-      if (event.key === "Escape") {
-        event.preventDefault();
+    if (input.readOnly && event.key === "Delete") {
+      event.preventDefault();
+      deleteSelection(input);
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (input.readOnly) clearSelection();
+      else {
         input.readOnly = true;
         applyCell(input, original);
         updateTotals();
@@ -457,6 +516,17 @@ function manualCell(key, period, label, end) {
       }
       return;
     }
+    if (!Object.hasOwn(directions, event.key)) return;
+    if (event.key === "Enter") {
+      if (event.shiftKey) return;
+      if (input.readOnly) return startEdit();
+    } else if (!input.readOnly && !typingNumber) {
+      // Enter and double-click open the full text editor, including comments.
+      return;
+    }
+    event.preventDefault();
+    if (!input.reportValidity()) return;
+    finishEdit();
     navigateCell(event, cell);
   };
   return cell;
@@ -507,6 +577,7 @@ function showIncome(index, period, label) {
 }
 
 function draw(calculated = distribute(report.rows, report.plan.categories)) {
+  clearSelection();
   allocation = calculated;
   const {year, columns, plan: {categories}} = report;
   const table = $("budget");
