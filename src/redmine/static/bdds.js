@@ -4,12 +4,13 @@ const $ = id => document.getElementById(id);
 const money = new Intl.NumberFormat("ru-RU", {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const fmt = value => money.format(value / 100);
 const millions = new Intl.NumberFormat("ru-RU", {minimumFractionDigits: 1, maximumFractionDigits: 1});
-function compact(amount) {
+const checkMillions = new Intl.NumberFormat("ru-RU", {minimumFractionDigits: 3, maximumFractionDigits: 3});
+function compact(amount, format = millions) {
   if (amount === null) return "—";
-  return millions.format(amount / 100_000_000);
+  return format.format(amount / 100_000_000);
 }
-function setAmount(cell, amount, hint = "") {
-  cell.textContent = compact(amount);
+function setAmount(cell, amount, hint = "", format = millions) {
+  cell.textContent = compact(amount, format);
   cell.title = [hint, amount === null ? "" : fmt(amount) + " ₽"].filter(Boolean).join(": ");
 }
 const dateLabel = value => value.split("-").reverse().join(".");
@@ -196,7 +197,7 @@ function updateTotals() {
   function display({total, check}, i) {
     setAmount($("total" + i), total);
     const cell = $("check" + i);
-    setAmount(cell, check);
+    setAmount(cell, check, "", checkMillions);
     cell.classList.toggle("invalid", Boolean(check));
   }
   periods.forEach(display);

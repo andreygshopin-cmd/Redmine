@@ -378,7 +378,7 @@ def export_cash_flow(data: CashExport):
         if isinstance(value, str):
             cell.data_type = "s"
         elif value is not None:
-            cell.number_format = '#,##0.0;-#,##0.0;0.0'
+            cell.number_format = '#,##0.000;-#,##0.000;0.000' if c == count else '#,##0.0;-#,##0.0;0.0'
         cell.border = Border(left=thin, top=thick if r == 18 else thin, bottom=thick if r == 5 else thin,
                              right=thick if 3 <= r <= 19 and (end_col or c) in edges else thin)
         compact = (r == 4 and income_end < c <= finance_end) or (r == 3 and c == total_col + 1)

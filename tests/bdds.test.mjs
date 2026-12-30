@@ -265,7 +265,7 @@ test("BDDS: both fund columns and license are independent and counted once in ev
   assert.equal(await page.innerText("#annual-expense_fund"),"-1,5");
   assert.equal(await page.innerText("#annual-license"),"-2,0");
   assert.equal(await page.innerText("#totalyear"),"-2,5");
-  assert.equal(await page.innerText("#checkyear"),"-2,5");
+  assert.equal(await page.innerText("#checkyear"),"-2,500");
   const download = page.waitForEvent("download");
   await page.click("#export");
   await download;
@@ -464,9 +464,11 @@ test("BDDS: historical view, picker, category changes, current version and persi
   assert.equal(await page.getAttribute("#total1","title"),"-0,01 ₽");
   assert.equal(await page.innerText("#total1"),"-0,0");
   assert.equal(await page.locator("#check1.invalid").count(),1);
+  assert.equal(await page.innerText("#check1"),"-0,000");
   await page.getByLabel("2025: Сбер").press("Enter");
   await page.getByLabel("2025: Сбер").fill("0,00000001");
   assert.equal(await page.locator("#check1.invalid").count(),0);
+  assert.equal(await page.innerText("#check1"),"0,000");
   await page.fill("#year", "2027");
   await page.click("#save");
   assert.equal(writes.length,1);
@@ -577,7 +579,7 @@ test("BDDS: offer to repeat only monthly expenses through December, with replace
   assert.equal(await page.inputValue("#amount-tax-12"),"-0,2");
   assert.equal(await page.innerText("#annual-tax"),"-0,5");
   assert.equal(await page.innerText("#total12"),"-0,2");
-  assert.equal(await page.innerText("#check12"),"-0,2");
+  assert.equal(await page.innerText("#check12"),"-0,155");
   await enter("Сентябрь: НДС и др. налоги","-0,15500012");
   await enter("Сентябрь: НДС и др. налоги","");
   assert.equal(prompts.length,2);
@@ -1048,7 +1050,7 @@ test("BDDS: Ctrl+Z restores ranges, precision, comments, totals and saved state 
   await page.keyboard.press("Control+z");
   assert.equal(await page.innerText("#error"),"");
   assert.equal(await page.innerText("#totalyear"),"1,1");
-  assert.equal(await page.innerText("#check2"),"-0,1");
+  assert.equal(await page.innerText("#check2"),"-0,100");
   assert.equal(await page.inputValue("#amount-interest-1"),"0,0");
   assert.equal(await page.inputValue("#amount-credit-2"),"");
   assert.match(await last.getAttribute("data-comment"),/Комиссия/);
@@ -1125,7 +1127,7 @@ test("BDDS: Ctrl+Y replays range paste and deletion in order, preserving notes, 
   assert.equal(await page.inputValue("#amount-interest-1"),"0,0");
   assert.equal(await page.inputValue("#amount-credit-2"),"");
   assert.equal(await page.innerText("#totalyear"),"1,1");
-  assert.equal(await page.innerText("#check2"),"-0,1");
+  assert.equal(await page.innerText("#check2"),"-0,100");
   assert.match(await last.getAttribute("data-comment"),/Комиссия/);
   await last.evaluate(input => input.dispatchEvent(new KeyboardEvent("keydown", {
     key:"н",code:"KeyY",ctrlKey:true,bubbles:true,cancelable:true

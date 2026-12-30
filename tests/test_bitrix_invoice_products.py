@@ -399,6 +399,7 @@ def test_bdds_excel_numeric_values_and_comments(invoices, monkeypatch):
     rows[1][5:7] = [50000000, -300000000]
     rows[1][9:14] = [-100000000, -200000000, -40000000, -70000000, -10000000]
     rows[1][-1] = 1
+    rows[13][-1] = -123456789
     rows[1][-3] = 200000000
     data = {"year": 2026, "snapshot": "2026-12-26", "as_of": "2026-12-29",
             "categories": [{"name": "=1+1", "border": False}], "rows": rows, "report_total": 123456789,
@@ -436,6 +437,9 @@ def test_bdds_excel_numeric_values_and_comments(invoices, monkeypatch):
     assert sheet["C19"].comment.text == "Будущий год" and sheet["C18"].comment is None
     assert sheet["O5"].comment.text == "Налог"
     assert sheet["S6"].fill.fgColor.rgb.endswith("FFDFDE")
+    assert sheet["S6"].value == 0.00000001 and sheet["S18"].value == -1.23456789
+    assert sheet["S6"].number_format == sheet["S18"].number_format == "#,##0.000;-#,##0.000;0.000"
+    assert sheet["B6"].number_format == sheet["B18"].number_format == "#,##0.0;-#,##0.0;0.0"
     assert sheet["B23"].value == 0
     single = [row[:6] + [row[12]] + row[6:11] + row[13:] for row in rows]
     single_export = invoices.post(api, json={**data, "rows": single, "comments": {"fund-1": "Фонд", "license-1": "Лицензия"}})
